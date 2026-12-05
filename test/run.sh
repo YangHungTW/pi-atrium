@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Runs every test against a throwaway HOME: installs pi-kit there with install.sh, then drives
+# real pi sessions with a scripted model, real git repos and fake `gh` / `hc` / `herdr-app`.
+# Nothing touches your own ~/.pi, AWS, GitHub or herdr.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+[ -x node_modules/.bin/pi ] || { echo "請先執行 npm install" >&2; exit 1; }
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+export PIKIT_TEST_HOME="$WORK/home" PIKIT_TEST_TMP="$WORK/tmp"
+mkdir -p "$PIKIT_TEST_HOME/shim" "$PIKIT_TEST_TMP"
+ln -s "$ROOT/node_modules/.bin/pi" "$PIKIT_TEST_HOME/shim/pi"
+
+if ! HOME="$PIKIT_TEST_HOME" PATH="$PIKIT_TEST_HOME/shim:$PATH" AWS_PROFILE=test AWS_REGION=us-east-1 \
+  PI_OWNER_MODEL=test-owner PI_WORKER_MODEL=test-worker PI_KIT_PROJECTS_ROOT="$PIKIT_TEST_TMP/projects" \
+  bash ./install.sh --yes --skip-herdr >"$WORK/install.log" 2>&1; then
+  echo "install.sh 失敗：" >&2
+  cat "$WORK/install.log" >&2
+  exit 1
+fi
+
+fail=0
+total=0
+for t in rules security approvals multi-project verification; do
+  printf '%-16s ' "$t"
+  if out="$(node --experimental-strip-types --no-warnings "test/$t.test.mjs" 2>&1)"; then
+    n="$(grep -c '^PASS' <<<"$out" || true)"
+    total=$((total + n))
+    echo "$n passed"
+  else
+    echo "FAILED"
+    grep -v '^PASS' <<<"$out" >&2
+    fail=1
+  fi
+done
+[ "$fail" = 0 ] && echo "全部通過：$total 項"
+exit "$fail"
