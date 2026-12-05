@@ -15,12 +15,30 @@ import { getRole, isTaskPath, type Role, TASK_DIR } from "./lib/common.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-const KIT_TOOLS = ["projects_list", "board", "req_update", "req_worktree", "req_verify", "open_pr", "memory_read", "memory_propose", "run_gate"];
+const KIT_TOOLS = [
+	"projects_list",
+	"board",
+	"req_update",
+	"req_define",
+	"req_worktree",
+	"req_verify",
+	"req_kill",
+	"open_pr",
+	"memory_read",
+	"memory_propose",
+	"run_gate",
+	"metrics",
+	"impossible",
+];
 
 /** Which pi-kit tools each role gets; `edit` / `write` handled separately. */
 const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean; noWrite: boolean }> = {
-	dispatcher: { kit: ["projects_list", "board", "req_verify"], noEdit: true, noWrite: true },
-	owner: { kit: ["board", "req_update", "req_worktree", "open_pr", "memory_read", "memory_propose", "run_gate"], noEdit: true, noWrite: false },
+	dispatcher: { kit: ["projects_list", "board", "req_verify", "req_kill", "metrics", "impossible"], noEdit: true, noWrite: true },
+	owner: {
+		kit: ["board", "req_update", "req_define", "req_worktree", "open_pr", "memory_read", "memory_propose", "run_gate", "impossible"],
+		noEdit: true,
+		noWrite: false,
+	},
 	worker: { kit: ["memory_read", "run_gate"], noEdit: false, noWrite: false },
 	reviewer: { kit: ["memory_read", "run_gate"], noEdit: true, noWrite: false },
 };

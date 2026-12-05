@@ -18,6 +18,8 @@ export const KIT_HOME = process.env.PI_KIT_HOME ?? join(homedir(), ".pi", "kit")
 export const MEMORY_ROOT = process.env.PI_KIT_MEMORY ?? join(homedir(), ".pi", "memory");
 export const LEDGER_DIR = process.env.PI_KIT_LEDGER ?? join(homedir(), ".pi", "ledger");
 export const STATE_DIR = process.env.PI_KIT_STATE ?? join(homedir(), ".pi", "kit-state");
+/** Tasks the agents could not do yet, kept outside client repos. */
+export const IMPOSSIBLE_FILE = process.env.PI_KIT_IMPOSSIBLE ?? join(homedir(), ".pi", "impossible.json");
 /** Cross-project requirement board: <BOARD_DIR>/<project>/<requirement id>.json */
 export const BOARD_DIR = process.env.PI_KIT_BOARD ?? join(homedir(), ".pi", "board");
 

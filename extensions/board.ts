@@ -7,11 +7,17 @@
  *   projects_list  (dispatcher)  git repos under PI_KIT_PROJECTS_ROOT, with a short description
  *   board          (everyone)    list requirements across projects
  *   req_update     (owner)       create a requirement / change its status; reports to the dispatcher
+ *   req_define     (owner)       the contract: goal, guardrails, definition of done, checks, real constraints
  *   req_worktree   (owner)       the requirement's worktree, in herdr's worktree folder
- *   open_pr        (owner)       size check + gate + your approval, then push and open the PR for one environment
+ *   open_pr        (owner)       backpressure + size check + gate & checks + your approval, then push and open the PR
  *   req_verify     (dispatcher)  you confirm an environment was verified; unlocks the next environment's PR
+ *   req_kill       (dispatcher)  you decide to kill a requirement or experiment
  * Command
- *   /status                      the board
+ *   /status                      what needs you first, then the rest of the board
+ *
+ * Verification, deciding and killing are the bottlenecks once building is cheap, so the board is
+ * built around them: every requirement has a written definition of done and checks, PRs carry
+ * evidence, and new PRs stop when too many are already waiting for you.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,105 +36,25 @@ import {
 	STATE_DIR,
 	slug,
 } from "./lib/common.ts";
+import {
+	awaitingPerson,
+	ID_RE,
+	isOpen,
+	listReqs,
+	overdueExperiment,
+	readReq,
+	renderBoard,
+	type Requirement,
+	STATUS_LABEL,
+	STATUSES,
+	recordEvidence,
+	type Status,
+	writeReq,
+} from "./lib/board-store.ts";
 import { runGate } from "./lib/gate-core.ts";
 import { loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
 
-export const STATUSES = ["planning", "plan_review", "implementing", "verifying", "in_pr", "blocked", "done", "cancelled"] as const;
-export type Status = (typeof STATUSES)[number];
-
-const STATUS_LABEL: Record<Status, string> = {
-	planning: "規劃中",
-	plan_review: "計畫待你確認",
-	implementing: "實作中",
-	verifying: "驗證中（閘門 / review）",
-	in_pr: "PR 階段",
-	blocked: "卡住，需要你決定",
-	done: "完成",
-	cancelled: "已取消",
-};
-
-export interface PrInfo {
-	url: string;
-	base: string;
-	opened: string;
-	lines: number;
-	files: number;
-}
-
-export interface Requirement {
-	id: string;
-	project: string;
-	projectPath: string;
-	title: string;
-	status: Status;
-	branch: string;
-	worktree?: string;
-	owner?: string;
-	created: string;
-	updated: string;
-	prs: Record<string, PrInfo>;
-	verified: Record<string, string>;
-	history: { ts: string; status: Status; note: string; by: Role }[];
-}
-
-const ID_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
 const DISPATCHER_FILE = join(STATE_DIR, "dispatcher.json");
-
-// --- storage ---------------------------------------------------------------------
-
-function reqFile(project: string, id: string): string {
-	return join(BOARD_DIR, project, `${id}.json`);
-}
-
-export function readReq(project: string, id: string): Requirement | undefined {
-	try {
-		return JSON.parse(readFileSync(reqFile(project, id), "utf8")) as Requirement;
-	} catch {
-		return undefined;
-	}
-}
-
-function writeReq(r: Requirement): void {
-	mkdirSync(join(BOARD_DIR, r.project), { recursive: true, mode: 0o700 });
-	writeFileSync(reqFile(r.project, r.id), JSON.stringify(r, null, 2), { mode: 0o600 });
-}
-
-export function listReqs(project?: string): Requirement[] {
-	if (!existsSync(BOARD_DIR)) return [];
-	const projects = project ? [project] : readdirSync(BOARD_DIR).filter((p) => statSync(join(BOARD_DIR, p)).isDirectory());
-	const out: Requirement[] = [];
-	for (const p of projects) {
-		const dir = join(BOARD_DIR, p);
-		if (!existsSync(dir)) continue;
-		for (const f of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
-			const r = readReq(p, f.slice(0, -5));
-			if (r) out.push(r);
-		}
-	}
-	return out.sort((a, b) => b.updated.localeCompare(a.updated));
-}
-
-function stageText(r: Requirement, envs: string[] = []): string {
-	if (r.status !== "in_pr") return STATUS_LABEL[r.status];
-	const parts: string[] = [];
-	for (const env of envs.length ? envs : Object.keys(r.prs)) {
-		if (r.verified[env]) parts.push(`${env} 已驗證`);
-		else if (r.prs[env]) parts.push(`${env} PR 已開，等驗證`);
-	}
-	return parts.join("，") || STATUS_LABEL[r.status];
-}
-
-function renderBoard(reqs: Requirement[]): string {
-	if (!reqs.length) return "看板上沒有需求。";
-	return reqs
-		.map((r) => {
-			const prs = Object.entries(r.prs)
-				.map(([env, p]) => `${env}: ${p.url}`)
-				.join("　");
-			return `• [${r.project}] ${r.id}　${r.title}\n  ${stageText(r)}　（${r.updated.slice(0, 16).replace("T", " ")}）${prs ? `\n  ${prs}` : ""}`;
-		})
-		.join("\n");
-}
 
 // --- herdr messaging (best effort, never blocks the tool) -------------------------
 
@@ -156,6 +82,17 @@ function hcSend(pi: ExtensionAPI, to: string | undefined, text: string): string 
 export default function board(pi: ExtensionAPI) {
 	const role = getRole();
 	const exec = pi.exec.bind(pi);
+
+	/** Keep .pi-task/ out of git in every checkout of this repo (shared info/exclude). */
+	async function excludeTaskDir(repo: string): Promise<void> {
+		const common = (await exec("git", ["-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"])).stdout.trim();
+		if (!common) return;
+		const exclude = join(common, "info", "exclude");
+		const current = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
+		if (current.split("\n").includes(".pi-task/")) return;
+		mkdirSync(dirname(exclude), { recursive: true });
+		writeFileSync(exclude, `${current}${current && !current.endsWith("\n") ? "\n" : ""}.pi-task/\n`);
+	}
 
 	async function currentProject(cwd: string): Promise<{ name: string; path: string }> {
 		const main = (await mainCheckout(exec, cwd)) ?? cwd;
@@ -199,7 +136,7 @@ export default function board(pi: ExtensionAPI) {
 					const key = slug(name);
 					const remote = (await exec("git", ["-C", path, "remote", "get-url", "origin"], { timeout: 5000 })).stdout.trim();
 					const desc = describe(path);
-					const open = listReqs(key).filter((r) => r.status !== "done" && r.status !== "cancelled").length;
+					const open = listReqs(key).filter(isOpen).length;
 					rows.push(`- ${key}　${path}${remote ? `　(${remote})` : ""}\n  負責人：owner-${key}　進行中需求：${open}\n  ${desc}`);
 				}
 			}
@@ -211,13 +148,16 @@ export default function board(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "board",
 		label: "Board",
-		description: "List requirements across projects with their stage and PR links.",
+		description:
+			"List requirements across projects with their stage, PR links and verification evidence. view=attention lists only what waits for the person (plans to approve, blocked work, PRs to verify, experiments past their kill date) — start with that.",
 		parameters: Type.Object({
 			project: Type.Optional(Type.String({ description: "Project name (as in projects_list)" })),
-			includeClosed: Type.Optional(Type.Boolean({ description: "Include done and cancelled requirements" })),
+			view: Type.Optional(Type.String({ description: "attention (what waits for the person), open (default) or all" })),
 		}),
 		async execute(_id, params) {
-			const reqs = listReqs(params.project).filter((r) => params.includeClosed || (r.status !== "done" && r.status !== "cancelled"));
+			const all = listReqs(params.project);
+			if (params.view === "attention") return text(renderAttention(all));
+			const reqs = params.view === "all" ? all : all.filter(isOpen);
 			return { content: [{ type: "text", text: renderBoard(reqs) }], details: { count: reqs.length } };
 		},
 	});
@@ -227,7 +167,7 @@ export default function board(pi: ExtensionAPI) {
 		name: "req_update",
 		label: "Requirement update",
 		description:
-			"Create a requirement in this project or move it to a new status, with a one-line note. Every call is reported to the dispatcher, so call it at every stage change, when blocked, and when you need a decision. Statuses: planning, plan_review (wait for the person's approval), implementing, verifying, in_pr (open_pr sets this), blocked, done (only after the last environment's PR is merged), cancelled.",
+			"Create a requirement in this project or move it to a new status, with a one-line note. Every call is reported to the dispatcher, so call it at every stage change, when blocked, and when you need a decision. Statuses: queued (accepted, waiting for a free slot), planning, plan_review (needs req_define first; wait for the person's approval), implementing, verifying, in_pr (open_pr sets this), blocked, done (only after the last environment's PR is merged), cancelled (duplicate / no longer needed). Killing is the person's decision: ask for it with status=blocked; the dispatcher records it with req_kill.",
 		parameters: Type.Object({
 			id: Type.String({ description: "Requirement id, lowercase, e.g. 20261204-coupon-expiry" }),
 			status: Type.String({ description: `One of: ${STATUSES.join(", ")}` }),
@@ -240,6 +180,7 @@ export default function board(pi: ExtensionAPI) {
 			if (!ID_RE.test(params.id)) return text(`需求 id 格式不對：${params.id}（小寫英數與 -，3 到 64 字）`);
 			if (!(STATUSES as readonly string[]).includes(params.status)) return text(`狀態不對：${params.status}。可用：${STATUSES.join(", ")}`);
 			const status = params.status as Status;
+			if (status === "killed") return text("殺掉是使用者的決定。請用 status=blocked 回報殺掉的理由，由總管請使用者決定。");
 			const proj = await currentProject(ctx.cwd);
 			const now = new Date().toISOString();
 			let r = readReq(proj.name, params.id);
@@ -260,6 +201,10 @@ export default function board(pi: ExtensionAPI) {
 					history: [],
 				};
 			}
+			if ((status === "plan_review" || status === "implementing") && !r.spec) {
+				return text("還沒有完成定義。請先用 req_define 寫下目標、護欄、驗收條件和檢查方式。");
+			}
+			if (!isOpen(r) && r.status !== "done") return text(`這個需求已經${STATUS_LABEL[r.status]}，不能再更新。`);
 			if (status === "done") {
 				const project = await loadProject(exec, r.worktree ?? proj.path);
 				const last = project.config.environments.at(-1)?.name;
@@ -272,6 +217,9 @@ export default function board(pi: ExtensionAPI) {
 			}
 			if (params.title) r.title = params.title;
 			if (params.worktree) r.worktree = absPath(ctx.cwd, params.worktree);
+			// work going back after a PR was opened, or after done, is the slop signal
+			const back: Status[] = ["planning", "implementing", "verifying"];
+			if ((r.status === "in_pr" || r.status === "done") && back.includes(status)) r.rework = (r.rework ?? 0) + 1;
 			r.status = status;
 			r.updated = now;
 			r.history.push({ ts: now, status, note: params.note, by: role });
@@ -279,6 +227,74 @@ export default function board(pi: ExtensionAPI) {
 			appendLedger({ type: "req", project: r.project, id: r.id, status: r.status });
 			const sent = hcSend(pi, dispatcherAddress(), `[${r.project}] ${r.id}「${r.title}」：${STATUS_LABEL[r.status]}。${params.note}`);
 			return text(`已更新 ${r.project}/${r.id} → ${STATUS_LABEL[r.status]}。${sent}`);
+		},
+	});
+
+	// req_define ---------------------------------------------------------------------
+	pi.registerTool({
+		name: "req_define",
+		label: "Requirement contract",
+		description:
+			"Write the requirement's contract before any code: goal, guardrails, definition of done, checks (shell commands that prove it, run by run_gate and open_pr after the person approves them), and the real constraints if it had to ship tomorrow. For an uncertain idea use kind=experiment with a metric, a kill date and a blast radius. Also writes .pi-task/req/<id>/REQ.md for the worker. Call again to change it; changes are reported.",
+		parameters: Type.Object({
+			id: Type.String({ description: "Requirement id" }),
+			kind: Type.Optional(Type.String({ description: "feature (default) or experiment" })),
+			goal: Type.String({ description: "The outcome, in one or two sentences. Not the steps." }),
+			guardrails: Type.Array(Type.String(), { description: "What must not change or break: files out of scope, APIs to keep, data never to touch" }),
+			done: Type.Array(Type.String(), { description: "Definition of done: concrete, checkable statements" }),
+			checks: Type.Array(Type.String(), {
+				description: "Shell commands, run in the worktree, that prove the definition of done (e.g. a specific test file). Empty only if nothing can be automated; say why in constraints.",
+			}),
+			constraints: Type.Array(Type.String(), {
+				description: "If this had to ship tomorrow: real constraints (security review, client sign-off, data migration window), each marked real / assumed / missing-verification",
+			}),
+			metric: Type.Optional(Type.String({ description: "experiment: the number that decides keep or kill" })),
+			killBy: Type.Optional(Type.String({ description: "experiment: decide by this date, YYYY-MM-DD" })),
+			scope: Type.Optional(Type.String({ description: "experiment: blast radius, who can see it (flag, % of users, internal only)" })),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			if (role !== "owner" && role !== "solo") return text("只有專案負責人能定義需求。");
+			const proj = await currentProject(ctx.cwd);
+			const r = readReq(proj.name, params.id);
+			if (!r) return text(`找不到需求 ${proj.name}/${params.id}，請先用 req_update 建立。`);
+			if (!isOpen(r)) return text(`這個需求已經${STATUS_LABEL[r.status]}。`);
+			const kind = params.kind === "experiment" ? "experiment" : "feature";
+			const clean = (a: string[]) => a.map((x) => x.trim()).filter(Boolean);
+			const done = clean(params.done);
+			if (!done.length) return text("完成定義至少要有一條可以檢查的條件。");
+			if (kind === "experiment") {
+				if (!params.metric?.trim()) return text("實驗要寫清楚用哪個指標決定留或殺（metric）。");
+				if (!params.scope?.trim()) return text("實驗要限制影響範圍（scope），例如 feature flag、內部使用者、5% 流量。");
+				if (!params.killBy || !/^\d{4}-\d{2}-\d{2}$/.test(params.killBy) || Number.isNaN(Date.parse(params.killBy))) {
+					return text("實驗要有殺掉日期（killBy，YYYY-MM-DD）。");
+				}
+				if (Date.parse(`${params.killBy}T23:59:59`) < Date.now()) return text("殺掉日期不能在過去。");
+			}
+			const before = r.spec;
+			r.spec = {
+				kind,
+				goal: params.goal.trim(),
+				guardrails: clean(params.guardrails),
+				done,
+				checks: clean(params.checks),
+				constraints: clean(params.constraints),
+				...(kind === "experiment" ? { metric: params.metric!.trim(), killBy: params.killBy!, scope: params.scope!.trim() } : {}),
+			};
+			const now = new Date().toISOString();
+			r.updated = now;
+			const changed = before ? "修改了完成定義" : "寫下完成定義";
+			r.history.push({ ts: now, status: r.status, note: changed, by: role });
+			writeReq(r);
+			await excludeTaskDir(proj.path);
+			const reqMd = join(proj.path, ".pi-task", "req", r.id, "REQ.md");
+			mkdirSync(dirname(reqMd), { recursive: true });
+			writeFileSync(reqMd, renderReqMd(r));
+			appendLedger({ type: "req-define", project: r.project, id: r.id, kind, checks: r.spec.checks.length });
+			let sent = "";
+			if (before && ["implementing", "verifying", "in_pr"].includes(r.status)) {
+				sent = hcSend(pi, dispatcherAddress(), `[${r.project}] ${r.id}「${r.title}」：實作開始後${changed}。新的驗收條件：${done.join("；")}`);
+			}
+			return text(`已${changed}：${reqMd}${r.spec.checks.length ? `\n${r.spec.checks.length} 個檢查指令第一次執行時會請使用者核准。` : "\n沒有自動檢查：驗證只能靠 review 與人工確認。"}${sent ? `\n${sent}` : ""}`);
 		},
 	});
 
@@ -312,16 +328,7 @@ export default function board(pi: ExtensionAPI) {
 			const res = await exec("git", add, { timeout: 600_000 });
 			if (res.code !== 0) return text(`git worktree add 失敗：${res.stdout}`);
 
-			// keep .pi-task/ out of git in every checkout of this repo
-			const common = (await exec("git", ["-C", proj.path, "rev-parse", "--path-format=absolute", "--git-common-dir"])).stdout.trim();
-			if (common) {
-				const exclude = join(common, "info", "exclude");
-				const current = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
-				if (!current.split("\n").includes(".pi-task/")) {
-					mkdirSync(dirname(exclude), { recursive: true });
-					writeFileSync(exclude, `${current}${current && !current.endsWith("\n") ? "\n" : ""}.pi-task/\n`);
-				}
-			}
+			await excludeTaskDir(proj.path);
 
 			// show it in Herdr App: an unnamed space nests under its repo (best effort)
 			let space = "";
@@ -345,7 +352,7 @@ export default function board(pi: ExtensionAPI) {
 		name: "open_pr",
 		label: "Open PR",
 		description:
-			"Open the pull request of a requirement for one environment (e.g. staging, then prod). Checks: environments in order (the previous one must be verified by the person), no uncommitted changes, PR size within the project limit, gate passes. Then the person approves, and it pushes the branch and runs gh pr create. If the PR is too large, split the requirement instead.",
+			"Open the pull request of a requirement for one environment (e.g. staging, then prod). Checks: a definition of done exists, environments in order (the previous one must be verified by the person), not too many PRs already waiting for the person, no uncommitted changes, PR size within the project limit, the project gate and the requirement's checks pass (recorded as evidence). Then the person approves, and it pushes the branch and runs gh pr create. If the PR is too large, split the requirement instead.",
 		parameters: Type.Object({
 			id: Type.String({ description: "Requirement id" }),
 			env: Type.String({ description: "Environment name from the project settings, e.g. staging or prod" }),
@@ -358,6 +365,7 @@ export default function board(pi: ExtensionAPI) {
 			const r = readReq(proj.name, params.id);
 			if (!r) return text(`找不到需求 ${proj.name}/${params.id}，請先用 req_update 建立。`);
 			if (!r.worktree || !existsSync(r.worktree)) return text("這個需求還沒有 worktree，請先用 req_worktree 建立。");
+			if (!r.spec) return text("這個需求沒有完成定義，不能開 PR。請先用 req_define。");
 			const wt = r.worktree;
 			const project = await loadProject(exec, wt);
 			if (project.error) return text(project.error);
@@ -369,6 +377,21 @@ export default function board(pi: ExtensionAPI) {
 			const prev = envs[idx - 1];
 			if (prev && !r.verified[prev.name]) {
 				return text(`還不能開 ${env.name} PR：${prev.name} 還沒有經過使用者確認驗證通過。請回報總管，等使用者核准。`);
+			}
+
+			// Backpressure: verification is the bottleneck. Do not pile up PRs nobody has checked yet.
+			const limitWaiting = Number(process.env.PI_KIT_MAX_AWAITING ?? 3);
+			const waiting = listReqs().filter((x) => !(x.project === r.project && x.id === r.id) && awaitingPerson(x).length > 0);
+			if (waiting.length >= limitWaiting) {
+				const list = waiting.map((x) => `${x.project}/${x.id}（${awaitingPerson(x).join("、")}）`).join("、");
+				hcSend(
+					pi,
+					dispatcherAddress(),
+					`[${r.project}] ${r.id}「${r.title}」準備好開 ${env.name} PR，但已經有 ${waiting.length} 個 PR 在等你驗證（上限 ${limitWaiting}）：${list}。請先驗證、要求修改或殺掉其中幾個。`,
+				);
+				return text(
+					`驗證佇列已滿：已有 ${waiting.length} 個 PR 在等使用者驗證（上限 ${limitWaiting}），先不開新的。已通知總管。等有空位再呼叫 open_pr；這段期間可以處理其他需求的規劃或實作。`,
+				);
 			}
 
 			const dirty = await exec("git", ["-C", wt, "status", "--porcelain", "--untracked-files=no"], { timeout: 10_000 });
@@ -388,14 +411,17 @@ export default function board(pi: ExtensionAPI) {
 				);
 			}
 
-			const gate = await runGate(pi, wt, ctx, signal);
-			if (!gate.pass) return text(`閘門沒過，不開 PR：\n${gate.report}`);
+			const gate = await runGate(pi, wt, ctx, signal, { key: `req:${r.project}/${r.id}`, commands: r.spec.checks });
+			recordEvidence(r, wt, gate);
+			if (!gate.pass) return text(`檢查沒過，不開 PR：\n${gate.report}`);
 
 			const title = `[${env.name}] ${params.title}`;
 			if (!ctx.hasUI) return text("沒有互動介面，無法請使用者核准 push 與開 PR。");
 			const ok = await ctx.ui.confirm(
 				`開 ${env.name} PR：${r.project} ${r.branch} → ${env.base}`,
-				`${title}\n+${size.added} / -${size.deleted}，${size.files} 個檔案（上限 ${limit.maxLines} 行 / ${limit.maxFiles} 檔）\n閘門：通過\n\n${params.body.split("\n").slice(0, 20).join("\n")}`,
+				`${title}\n+${size.added} / -${size.deleted}，${size.files} 個檔案（上限 ${limit.maxLines} 行 / ${limit.maxFiles} 檔）\n閘門：通過${
+					gate.reqChecks ? `　需求檢查：${gate.reqChecks.passed}/${gate.reqChecks.total}` : "　（沒有自動化的需求檢查）"
+				}\n\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}\n\n${params.body.split("\n").slice(0, 15).join("\n")}`,
 				{ blockedKind: "permission" },
 			);
 			appendLedger({ type: "pr-approval", project: r.project, id: r.id, env: env.name, decision: ok ? "approved" : "denied" });
@@ -404,7 +430,7 @@ export default function board(pi: ExtensionAPI) {
 			const push = await exec("git", ["-C", wt, "push", "-u", "origin", `HEAD:${r.branch}`], { timeout: 120_000 });
 			if (push.code !== 0) return text(`push 失敗：${push.stdout}`);
 			const bodyFile = join(tmpdir(), `pi-kit-pr-${process.pid}-${Date.now()}.md`);
-			writeFileSync(bodyFile, `${params.body}\n\n---\n需求：${r.project}/${r.id}　環境：${env.name}\n`, { mode: 0o600 });
+			writeFileSync(bodyFile, `${params.body}\n\n${prFooter(r, env.name, gate.commit, gate.reqChecks)}`, { mode: 0o600 });
 			const gh = await exec(
 				"gh",
 				["pr", "create", "--base", env.base, "--head", r.branch, "--title", title, "--body-file", bodyFile],
@@ -414,7 +440,7 @@ export default function board(pi: ExtensionAPI) {
 			if (gh.code !== 0 || !/^https?:\/\//.test(url)) return text(`分支已 push，但 gh pr create 失敗：${gh.stdout}`);
 
 			const now = new Date().toISOString();
-			r.prs[env.name] = { url, base: env.base, opened: now, lines: size.lines, files: size.files };
+			r.prs[env.name] = { url, base: env.base, opened: now, lines: size.lines, files: size.files, commit: gate.commit };
 			r.status = "in_pr";
 			r.updated = now;
 			r.history.push({ ts: now, status: "in_pr", note: `${env.name} PR：${url}`, by: role });
@@ -469,13 +495,54 @@ export default function board(pi: ExtensionAPI) {
 		},
 	});
 
+	// req_kill ---------------------------------------------------------------------
+	pi.registerTool({
+		name: "req_kill",
+		label: "Kill requirement",
+		description:
+			"Kill a requirement or an experiment, with the reason. Killing on time is healthy: it is how cheap building stays cheap to maintain. Asks the person to confirm; never call it on an agent's word. The owner is told to close its PRs and clean up.",
+		parameters: Type.Object({
+			project: Type.String({ description: "Project name" }),
+			id: Type.String({ description: "Requirement id" }),
+			reason: Type.String({ description: "Why, in one line (e.g. metric missed, superseded, too costly to maintain)" }),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			if (role !== "dispatcher" && role !== "solo") return text("只有總管能殺掉需求（由使用者決定）。");
+			const r = readReq(params.project, params.id);
+			if (!r) return text(`找不到需求 ${params.project}/${params.id}`);
+			if (!isOpen(r)) return text(`這個需求已經${STATUS_LABEL[r.status]}。`);
+			if (!ctx.hasUI) return text("沒有互動介面，無法請使用者確認。");
+			const ok = await ctx.ui.confirm(
+				`殺掉 ${r.project} / ${r.id}？`,
+				`${r.title}\n理由：${params.reason}${r.spec?.metric ? `\n指標：${r.spec.metric}` : ""}${
+					Object.keys(r.prs).length ? `\n會請負責人關閉：${Object.values(r.prs).map((p) => p.url).join("、")}` : ""
+				}`,
+				{ blockedKind: "permission" },
+			);
+			appendLedger({ type: "kill", project: r.project, id: r.id, decision: ok ? "approved" : "denied", reason: params.reason });
+			if (!ok) return text("使用者沒有確認殺掉。");
+			const now = new Date().toISOString();
+			r.status = "killed";
+			r.killed = { at: now, reason: params.reason };
+			r.updated = now;
+			r.history.push({ ts: now, status: "killed", note: `使用者決定殺掉：${params.reason}`, by: role });
+			writeReq(r);
+			const sent = hcSend(
+				pi,
+				`owner-${r.project}`,
+				`使用者決定殺掉 ${r.id}（${params.reason}）。請停掉它的 worker，關閉還開著的 PR（gh pr close），問使用者要不要移除 worktree；如果是因為 agent 做不到，用 impossible 記下來。`,
+			);
+			return text(`已殺掉 ${r.project}/${r.id}。${sent}`);
+		},
+	});
+
 	// /status ----------------------------------------------------------------------
 	pi.registerCommand("status", {
-		description: "Requirements across projects (add 'all' to include closed ones)",
+		description: "What waits for you, then the board (add 'all' to include closed ones)",
 		handler: async (args, ctx: ExtensionContext) => {
-			const all = args.trim() === "all";
-			const reqs = listReqs().filter((r) => all || (r.status !== "done" && r.status !== "cancelled"));
-			ctx.ui.notify(renderBoard(reqs), "info");
+			const all = listReqs();
+			const rest = args.trim() === "all" ? all : all.filter(isOpen);
+			ctx.ui.notify(`${renderAttention(all)}\n\n── 看板 ──\n${renderBoard(rest)}`, "info");
 		},
 	});
 }
@@ -520,4 +587,69 @@ export function measure(numstat: string, exclude: string[]) {
 		deleted += d === "-" ? 0 : Number(d);
 	}
 	return { added, deleted, lines: added + deleted, files, excluded };
+}
+
+/** What waits for the person, most urgent first. Verification is the bottleneck: show it first. */
+export function renderAttention(reqs: Requirement[]): string {
+	const open = reqs.filter(isOpen);
+	const sections: [string, string[]][] = [
+		["等你驗證的 PR", open.filter((r) => awaitingPerson(r).length).map((r) => `[${r.project}] ${r.id}　${r.title}：${awaitingPerson(r).map((e) => `${e} ${r.prs[e]!.url}`).join("、")}`)],
+		["已過殺掉日期的實驗", open.filter((r) => overdueExperiment(r) !== undefined).map((r) => `[${r.project}] ${r.id}　${r.title}：過期 ${overdueExperiment(r)} 天，指標：${r.spec!.metric}`)],
+		["計畫待你確認", open.filter((r) => r.status === "plan_review").map((r) => `[${r.project}] ${r.id}　${r.title}${r.spec ? `：${r.spec.goal}` : ""}`)],
+		["卡住，需要你決定", open.filter((r) => r.status === "blocked").map((r) => `[${r.project}] ${r.id}　${r.title}：${r.history.at(-1)?.note ?? ""}`)],
+	];
+	const lines = sections.filter(([, items]) => items.length).map(([title, items]) => `■ ${title}（${items.length}）\n${items.map((i) => `  • ${i}`).join("\n")}`);
+	return lines.length ? lines.join("\n") : "目前沒有在等你的事。";
+}
+
+function renderReqMd(r: Requirement): string {
+	const s = r.spec!;
+	const list = (xs: string[], empty = "（無）") => (xs.length ? xs.map((x) => `- ${x}`).join("\n") : empty);
+	return `# ${r.title}
+
+需求：${r.project}/${r.id}　分支：${r.branch}　類型：${s.kind === "experiment" ? "實驗" : "功能"}
+
+## 目標
+${s.goal}
+
+## 護欄（不能改變或破壞的）
+${list(s.guardrails)}
+
+## 完成定義
+${s.done.map((d) => `- [ ] ${d}`).join("\n")}
+
+## 檢查方式
+${s.checks.length ? s.checks.map((c) => `- \`${c}\``).join("\n") : "（沒有自動檢查，靠 review 與人工確認）"}
+跑 \`run_gate\`（帶 req=${r.id}）會依序執行專案閘門和上面的檢查。
+
+## 如果明天就要上線，真正的約束
+${list(s.constraints)}
+${
+	s.kind === "experiment"
+		? `
+## 實驗
+- 指標：${s.metric}
+- 影響範圍：${s.scope}
+- 殺掉日期：${s.killBy}（到期沒達標就殺掉）
+`
+		: ""
+}
+---
+這份由 req_define 產生。要改內容請負責人重新呼叫 req_define。做法由你決定；只要守住護欄、達成完成定義、檢查全過。
+`;
+}
+
+function prFooter(r: Requirement, env: string, commit: string, reqChecks?: { passed: number; total: number }): string {
+	const s = r.spec!;
+	return `---
+### 完成定義
+${s.done.map((d) => `- ${d}`).join("\n")}
+
+### 驗證證據
+- 專案閘門：通過
+- 需求檢查：${reqChecks ? `${reqChecks.passed}/${reqChecks.total} 通過` : "無自動檢查"}${s.checks.length ? `\n${s.checks.map((c) => `  - \`${c}\``).join("\n")}` : ""}
+- commit：${commit.slice(0, 12)}
+${s.kind === "experiment" ? `\n### 實驗\n- 指標：${s.metric}\n- 影響範圍：${s.scope}\n- 殺掉日期：${s.killBy}\n` : ""}
+需求：${r.project}/${r.id}　環境：${env}
+`;
 }

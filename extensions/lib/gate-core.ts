@@ -1,9 +1,13 @@
 /**
  * Gate core, shared by the `run_gate` tool and `open_pr` (which re-runs the gate before pushing).
  *
- * Gate commands are shell commands from a file, so they run only after you approve that exact
- * command list once. Any change asks again. This stops a client repo (or a prompt-injected agent)
- * from running arbitrary commands through the gate.
+ * Two layers of checks, run in order:
+ *   1. the project gate: `gate.commands` from the project settings (tests, lint)
+ *   2. the requirement's own checks: commands from its definition of done (req_define)
+ *
+ * Both are shell commands written down by someone else (a client repo, an agent), so each command
+ * list runs only after you approve that exact list once. Any change asks again. This stops a repo or
+ * a prompt-injected agent from running arbitrary commands through the gate.
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -33,19 +37,20 @@ function fingerprint(cfg: GateConfig): string {
 	return createHash("sha256").update(JSON.stringify({ c: cfg.commands, t: cfg.timeoutSec ?? null })).digest("hex");
 }
 
-async function approved(file: string, cfg: GateConfig, ctx: ExtensionContext | undefined): Promise<true | string> {
+/** `key` names where the commands came from: a gate file path, or "req:<project>/<id>". */
+async function approved(key: string, cfg: GateConfig, ctx: ExtensionContext | undefined, what = "閘門"): Promise<true | string> {
 	const approvals = loadApprovals();
 	const fp = fingerprint(cfg);
-	if (approvals[file] === fp) return true;
-	if (!ctx?.hasUI) return `閘門設定 ${file} 還沒經過使用者核准（或內容有變）。請使用者在互動模式執行 /gate 核准。`;
+	if (approvals[key] === fp) return true;
+	if (!ctx?.hasUI) return `${what}指令（${key}）還沒經過使用者核准，或內容有變。請在互動模式執行，讓使用者核准。`;
 	const ok = await ctx.ui.confirm(
-		approvals[file] ? "閘門指令有變更，要允許執行嗎？" : "第一次執行這個閘門，要允許這些指令嗎？",
-		`${file}\n\n${cfg.commands.map((c) => `$ ${c}`).join("\n")}`,
+		approvals[key] ? `${what}指令有變更，要允許執行嗎？` : `第一次執行這組${what}指令，要允許嗎？`,
+		`${key}\n\n${cfg.commands.map((c) => `$ ${c}`).join("\n")}`,
 		{ blockedKind: "permission" },
 	);
-	appendLedger({ type: "gate-approval", file, decision: ok ? "approved" : "denied", commands: cfg.commands });
-	if (!ok) return `使用者未核准閘門指令：${file}`;
-	approvals[file] = fp;
+	appendLedger({ type: "gate-approval", file: key, decision: ok ? "approved" : "denied", commands: cfg.commands });
+	if (!ok) return `使用者未核准${what}指令：${key}`;
+	approvals[key] = fp;
 	mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
 	writeFileSync(APPROVALS, JSON.stringify(approvals, null, 2), { mode: 0o600 });
 	return true;
@@ -57,8 +62,48 @@ function tail(text: string, lines = 40): string {
 
 export interface GateResult {
 	pass: boolean;
+	/** The project gate alone passed (requirement checks aside). */
+	gatePass: boolean;
 	report: string;
 	steps: StepResult[];
+	/** HEAD commit the checks ran against (empty when not a git checkout). */
+	commit: string;
+	/** Number of requirement checks that ran and passed / that exist. */
+	reqChecks?: { passed: number; total: number };
+}
+
+/** Requirement-level checks: from the requirement's definition of done. */
+export interface RequirementChecks {
+	key: string; // "req:<project>/<id>"
+	commands: string[];
+}
+
+async function runList(
+	pi: ExtensionAPI,
+	dir: string,
+	commands: string[],
+	timeoutSec: number,
+	signal: AbortSignal | undefined,
+): Promise<StepResult[]> {
+	const steps: StepResult[] = [];
+	for (const command of commands) {
+		const r = await pi.exec("sh", ["-c", command], { cwd: dir, timeout: timeoutSec * 1000, signal });
+		steps.push({ command, code: r.code, killed: r.killed, tail: tail(`${r.stdout}\n${r.stderr}`) });
+		if (r.code !== 0) break;
+	}
+	return steps;
+}
+
+function describeSteps(title: string, commands: string[], steps: StepResult[]): string[] {
+	const pass = steps.length === commands.length && steps.every((s) => s.code === 0);
+	const lines = [`${title}${pass ? "通過" : "未通過"}`];
+	for (const s of steps) {
+		lines.push(`$ ${s.command}\n→ exit ${s.code}${s.killed ? "（逾時或被中止）" : ""}`);
+		if (s.code !== 0) lines.push(s.tail);
+	}
+	const skipped = commands.slice(steps.length);
+	if (skipped.length) lines.push(`未執行：${skipped.join("、")}`);
+	return lines;
 }
 
 export async function runGate(
@@ -66,37 +111,55 @@ export async function runGate(
 	dir: string,
 	ctx: ExtensionContext | undefined,
 	signal?: AbortSignal,
+	req?: RequirementChecks,
 ): Promise<GateResult> {
-
+	const head = await pi.exec("git", ["-C", dir, "rev-parse", "HEAD"], { timeout: 5000 });
+	const commit = head.code === 0 ? head.stdout.trim() : "";
 	const project = await loadProject(pi.exec.bind(pi), dir);
-	if (project.error) return { pass: false, report: project.error, steps: [] };
+	if (project.error) return { pass: false, gatePass: false, report: project.error, steps: [], commit };
 	const cfg = project.config.gate;
 	if (!cfg || !project.gateFile || cfg.commands.length === 0) {
 		const where = project.mainRoot ? `${project.mainRoot}/.pi-task/project.json` : `${dir}/.pi-task/project.json`;
 		return {
 			pass: false,
+			gatePass: false,
 			report: `找不到閘門設定。請在 ${where} 加上 "gate"，例如 {"gate":{"commands":["bin/rails test"]}}`,
 			steps: [],
+			commit,
 		};
 	}
 	const ok = await approved(project.gateFile, cfg, ctx);
-	if (ok !== true) return { pass: false, report: ok, steps: [] };
+	if (ok !== true) return { pass: false, gatePass: false, report: ok, steps: [], commit };
 
-	const timeout = (cfg.timeoutSec ?? 900) * 1000;
-	const steps: StepResult[] = [];
-	for (const command of cfg.commands) {
-		const r = await pi.exec("sh", ["-c", command], { cwd: dir, timeout, signal });
-		steps.push({ command, code: r.code, killed: r.killed, tail: tail(`${r.stdout}\n${r.stderr}`) });
-		if (r.code !== 0) break;
+	const timeoutSec = cfg.timeoutSec ?? 900;
+	const steps = await runList(pi, dir, cfg.commands, timeoutSec, signal);
+	const gatePass = steps.length === cfg.commands.length && steps.every((s) => s.code === 0);
+	const lines = [`檢查目錄：${dir}`, ...describeSteps("專案閘門", cfg.commands, steps)];
+
+	let reqChecks: GateResult["reqChecks"];
+	let reqPass = true;
+	if (req && req.commands.length) {
+		if (!gatePass) {
+			lines.push("需求檢查：專案閘門沒過，先不跑");
+			reqPass = false;
+			reqChecks = { passed: 0, total: req.commands.length };
+		} else {
+			const okReq = await approved(req.key, { commands: req.commands, timeoutSec }, ctx, "需求檢查");
+			if (okReq !== true) {
+				lines.push(okReq);
+				reqPass = false;
+				reqChecks = { passed: 0, total: req.commands.length };
+			} else {
+				const rsteps = await runList(pi, dir, req.commands, timeoutSec, signal);
+				reqPass = rsteps.length === req.commands.length && rsteps.every((s) => s.code === 0);
+				reqChecks = { passed: rsteps.filter((s) => s.code === 0).length, total: req.commands.length };
+				lines.push(...describeSteps("需求檢查", req.commands, rsteps));
+				steps.push(...rsteps);
+			}
+		}
 	}
-	const pass = steps.length === cfg.commands.length && steps.every((s) => s.code === 0);
-	const lines = [`閘門${pass ? "通過" : "未通過"}：${dir}`];
-	for (const s of steps) {
-		lines.push(`\n$ ${s.command}\n→ exit ${s.code}${s.killed ? "（逾時或被中止）" : ""}`);
-		if (s.code !== 0) lines.push(s.tail);
-	}
-	const skipped = cfg.commands.slice(steps.length);
-	if (skipped.length) lines.push(`\n未執行：${skipped.join("、")}`);
-	appendLedger({ type: "gate-run", dir, pass, failed: steps.find((s) => s.code !== 0)?.command ?? null });
-	return { pass, report: lines.join("\n"), steps };
+	const pass = gatePass && reqPass;
+	lines[0] = `${pass ? "全部通過" : "沒有通過"}（${dir}${commit ? ` @ ${commit.slice(0, 8)}` : ""}）`;
+	appendLedger({ type: "gate-run", dir, pass, commit, reqChecks: reqChecks ?? null, failed: steps.find((s) => s.code !== 0)?.command ?? null });
+	return { pass, gatePass, report: lines.join("\n"), steps, commit, reqChecks };
 }

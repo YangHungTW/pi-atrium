@@ -11,7 +11,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { absPath, appendLedger, BOARD_DIR, getRole, isWithin, KIT_HOME, MEMORY_ROOT, STATE_DIR } from "./lib/common.ts";
+import { absPath, appendLedger, BOARD_DIR, getRole, IMPOSSIBLE_FILE, isWithin, KIT_HOME, MEMORY_ROOT, STATE_DIR } from "./lib/common.ts";
 
 interface BashRule {
 	id: string;
@@ -75,7 +75,7 @@ export const BASH_RULES: BashRule[] = [
 		id: "protected-config",
 		label: "用 shell 改 pi-kit、pi 設定、專案記憶或 herdr 設定",
 		pattern:
-			/(\.pi\/(memory|kit|kit-state|board|agent|kit\.env)|herdr-core\/|herdr-app\/)[^|;&]*(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)|(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)[^|;&]*(\.pi\/(memory|kit|kit-state|board|agent|kit\.env)|herdr-core\/|herdr-app\/)|\bpi\s+(install|remove|uninstall|update|config)\b/,
+			/(\.pi\/(memory|kit|kit-state|board|agent|kit\.env|impossible\.json)|herdr-core\/|herdr-app\/)[^|;&]*(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)|(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)[^|;&]*(\.pi\/(memory|kit|kit-state|board|agent|kit\.env|impossible\.json)|herdr-core\/|herdr-app\/)|\bpi\s+(install|remove|uninstall|update|config)\b/,
 	},
 ];
 
@@ -127,7 +127,7 @@ export default function permissionGate(pi: ExtensionAPI) {
 			const raw = String((event.input as { path?: unknown }).path ?? "");
 			const target = absPath(ctx.cwd, raw);
 
-			if (isWithin(target, STATE_DIR) || isWithin(target, KIT_HOME) || isWithin(target, BOARD_DIR)) {
+			if (isWithin(target, STATE_DIR) || isWithin(target, KIT_HOME) || isWithin(target, BOARD_DIR) || target === IMPOSSIBLE_FILE) {
 				appendLedger({ type: "gate", rule: "self-protect", decision: "blocked", detail: target });
 					return { block: true, reason: "pi-kit 本身、核准紀錄和需求看板不能由 agent 直接修改（看板請用 req_update）。" };
 			}
