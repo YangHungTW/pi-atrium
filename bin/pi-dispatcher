@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Dispatcher: the one agent you talk to. Routes requests to project owners, tracks the board.
+set -euo pipefail
+. "$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0")")/pi-kit-env.sh"
+export PI_KIT_ROLE=dispatcher
+if [ -z "${HC_TERMINAL_ID:-}" ]; then
+  echo "pi-kit: 提醒：不在 herdr 裡，總管無法啟動負責人。請在 Herdr App 開分頁執行，或：hc run --name dispatcher --cwd \"\$PI_KIT_PROJECTS_ROOT\" pi-dispatcher" >&2
+fi
+root="${PI_KIT_PROJECTS_ROOT%%:*}"
+[ -d "$root" ] && cd "$root"
+model="${PI_DISPATCHER_MODEL:-${PI_OWNER_MODEL:-${PI_LEAD_MODEL:?請在 kit.env 設定 PI_OWNER_MODEL}}}"
+exec pi --provider "$PI_KIT_PROVIDER" --model "$model" "$@"

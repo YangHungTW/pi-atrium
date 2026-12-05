@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Worker: implements one task in its own worktree. `--fast` uses the cheaper model.
+set -euo pipefail
+. "$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0")")/pi-kit-env.sh"
+export PI_KIT_ROLE=worker
+model="${PI_WORKER_MODEL:?請在 kit.env 設定 PI_WORKER_MODEL}"
+if [ "${1:-}" = "--fast" ]; then
+  shift
+  model="${PI_FAST_MODEL:-$model}"
+fi
+exec pi --provider "$PI_KIT_PROVIDER" --model "$model" "$@"

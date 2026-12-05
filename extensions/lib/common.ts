@@ -1,0 +1,140 @@
+/**
+ * pi-kit shared helpers: role, paths, ledger, project key.
+ * Not an extension (lives under lib/, which the package manifest does not load).
+ */
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
+
+export type Role = "dispatcher" | "owner" | "worker" | "reviewer" | "solo";
+
+/** Role comes from the launcher (pi-dispatcher / pi-owner / pi-worker / pi-reviewer). Plain `pi` is "solo". */
+export function getRole(): Role {
+	const r = process.env.PI_KIT_ROLE;
+	return r === "dispatcher" || r === "owner" || r === "worker" || r === "reviewer" ? r : "solo";
+}
+
+export const KIT_HOME = process.env.PI_KIT_HOME ?? join(homedir(), ".pi", "kit");
+export const MEMORY_ROOT = process.env.PI_KIT_MEMORY ?? join(homedir(), ".pi", "memory");
+export const LEDGER_DIR = process.env.PI_KIT_LEDGER ?? join(homedir(), ".pi", "ledger");
+export const STATE_DIR = process.env.PI_KIT_STATE ?? join(homedir(), ".pi", "kit-state");
+/** Cross-project requirement board: <BOARD_DIR>/<project>/<requirement id>.json */
+export const BOARD_DIR = process.env.PI_KIT_BOARD ?? join(homedir(), ".pi", "board");
+
+/** Folders that hold projects (each git repo directly inside is a project). Colon-separated. */
+export function projectRoots(): string[] {
+	return (process.env.PI_KIT_PROJECTS_ROOT ?? join(homedir(), "projects"))
+		.split(":")
+		.filter(Boolean)
+		.map((p) => resolve(expandHome(p)));
+}
+
+/**
+ * Where herdr keeps worktrees, so ours show up in Herdr App next to the ones you make there:
+ * `worktrees.directory` in herdr-app's settings.json, default ~/.herdr/worktrees.
+ * Same lookup as herdr-app (HERDR_APP_HOME, else $XDG_CONFIG_HOME/herdr-app, else ~/.config/herdr-app).
+ */
+export function herdrWorktreesRoot(): string {
+	const override = process.env.PI_KIT_WORKTREES;
+	if (override) return resolve(expandHome(override));
+	const appHome =
+		process.env.HERDR_APP_HOME ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "herdr-app");
+	let dir = "~/.herdr/worktrees";
+	try {
+		const settings = JSON.parse(readFileSync(join(appHome, "settings.json"), "utf8")) as { worktrees?: { directory?: unknown } };
+		const d = settings.worktrees?.directory;
+		if (typeof d === "string" && d.trim() && (d.startsWith("/") || d === "~" || d.startsWith("~/"))) dir = d.trim();
+	} catch {
+		// no herdr-app settings: use the default
+	}
+	return resolve(expandHome(dir)).replace(/\/+$/, "");
+}
+
+/** herdr-app's folder name for a branch: anything but letters, marks, digits, . _ - becomes "-". */
+export function herdrBranchSlug(branch: string): string {
+	const name = branch
+		.normalize("NFC")
+		.replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-")
+		.replace(/^-+|-+$/g, "");
+	return name || "branch";
+}
+
+/** Safe, stable name for a project: used for herdr names (owner-<name>) and board folders. */
+export function slug(text: string): string {
+	return (
+		text
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, "-")
+			.replace(/^-+|-+$/g, "")
+			.slice(0, 48) || "project"
+	);
+}
+
+/** Per-task scratch folder inside a checkout or worktree. Kept out of git via .git/info/exclude. */
+export const TASK_DIR = ".pi-task";
+
+export function expandHome(p: string): string {
+	return p === "~" || p.startsWith("~/") ? join(homedir(), p.slice(1)) : p;
+}
+
+export function absPath(cwd: string, p: string): string {
+	const e = expandHome(p.replace(/^@/, ""));
+	return isAbsolute(e) ? resolve(e) : resolve(cwd, e);
+}
+
+export function isWithin(child: string, parent: string): boolean {
+	const rel = relative(parent, child);
+	return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/** True when the path is inside some `.pi-task/` folder under cwd. */
+export function isTaskPath(cwd: string, p: string): boolean {
+	const abs = absPath(cwd, p);
+	return isWithin(abs, cwd) && abs.split(/[\\/]/).includes(TASK_DIR);
+}
+
+export interface LedgerRecord {
+	type: string;
+	[key: string]: unknown;
+}
+
+/** Append one JSON line to ~/.pi/ledger/YYYY-MM.jsonl. Never throws. */
+export function appendLedger(record: LedgerRecord): void {
+	try {
+		mkdirSync(LEDGER_DIR, { recursive: true, mode: 0o700 });
+		const now = new Date();
+		const file = join(LEDGER_DIR, `${now.toISOString().slice(0, 7)}.jsonl`);
+		const line = {
+			ts: now.toISOString(),
+			role: getRole(),
+			hc: process.env.HC_TERMINAL_ID ?? null,
+			...record,
+		};
+		appendFileSync(file, `${JSON.stringify(line)}\n`, { mode: 0o600 });
+	} catch {
+		// Ledger is best effort; never break the agent over it.
+	}
+}
+
+/**
+ * Turn a git remote URL into a folder-safe key.
+ *   git@github.com:acme/shop.git   -> github.com__acme__shop
+ *   https://user@gitlab.com/a/b.git -> gitlab.com__a__b
+ */
+export function remoteToKey(url: string): string {
+	let s = url.trim();
+	s = s.replace(/^[a-z+]+:\/\//i, ""); // protocol
+	s = s.replace(/^[^@/]+@/, ""); // user@
+	s = s.replace(/\.git$/i, "");
+	s = s.replace(/:(?!\d+\/)/, "/"); // scp-style host:path
+	s = s.replace(/:\d+\//, "/"); // port
+	return s
+		.split("/")
+		.filter(Boolean)
+		.map((part) => part.replace(/[^A-Za-z0-9._-]/g, "_"))
+		.join("__");
+}
+
+export function localKey(dir: string): string {
+	return `local__${basename(dir).replace(/[^A-Za-z0-9._-]/g, "_")}`;
+}

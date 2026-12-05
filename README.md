@@ -1,0 +1,167 @@
+# pi-kit
+
+用 pi + herdr 同時管理多個專案，模型全部走 Amazon Bedrock。
+
+- **你只跟總管對話**。總管會判斷需求屬於哪個專案，交給該專案的負責人。
+- **每個專案有一個負責人**，常駐在 herdr 裡，從規劃一路盯到 prod PR。每個需求都有自己的分支、worktree 和一個 worker。
+- **PR 依環境分階段**：先開 staging PR，你確認 staging 驗證通過後，才開 prod PR。PR 有大小上限。
+- 負責人每次切換階段、卡住或需要你決定時，都會經由總管回報。所有需求都在跨專案看板上。
+- 危險操作、push 與開 PR、環境驗證、記憶寫入，一律由你核准。
+
+```
+你 ⇄ 總管（pi-dispatcher）
+        ├─ owner-shop（pi-owner）─ 需求 A：req/A worktree ─ worker、reviewer
+        │                         └ 需求 B：req/B worktree ─ worker、reviewer
+        └─ owner-blog（pi-owner）─ 需求 C …
+```
+
+## 安裝
+
+```sh
+./install.sh              # 互動式：裝 pi、herdr-core，設定 AWS、模型和專案根目錄
+./install.sh --with-app   # 加裝 Herdr App（圖形介面）
+./install.sh --reconfigure  # 重設 AWS、模型、專案根目錄
+```
+
+需求：Node 22.19 以上、git、GitHub CLI（`gh auth login`）、Bedrock 上已開通 Claude 模型。重複執行沒關係，會更新程式，保留你的設定、看板和記憶。
+
+| 項目 | 位置 |
+| --- | --- |
+| pi-kit 本體 | `~/.pi/kit/`（註冊為 pi package） |
+| 模型、AWS、專案根目錄 | `~/.pi/kit.env` |
+| 啟動指令 | `~/.local/bin/pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer` |
+| herdr templates | `~/.config/herdr-core/templates/pi-owner.md`、`pi-worker*.md`、`pi-reviewer.md` |
+| 需求看板 | `~/.pi/board/<專案>/<需求 id>.json` |
+| 專案記憶 | `~/.pi/memory/<git remote>/` |
+| 全域規則 | `~/.pi/agent/AGENTS.md`（已存在就不覆蓋） |
+| 成本與操作紀錄 | `~/.pi/ledger/YYYY-MM.jsonl` |
+
+專案根目錄（`PI_KIT_PROJECTS_ROOT`，預設 `~/projects`，可用 `:` 分隔多個）底下，每個 git repo 就是一個專案。
+
+需求的 worktree 建在 herdr 的 worktree 資料夾：Herdr App 設定裡的 `worktrees.directory`，預設 `~/.herdr/worktrees`，路徑是 `<目錄>/<repo>/req-<需求 id>`，跟你在 Herdr App 用「New worktree」建的放在一起，側邊欄會收在所屬 repo 底下。要另外指定位置可以在 `kit.env` 設 `PI_KIT_WORKTREES`。移除時建議用 Herdr App 的 Remove worktree。
+
+## 使用
+
+1. 在 Herdr App 開一個分頁執行 `pi-dispatcher`（或 `hc run --name dispatcher pi-dispatcher`，再 `hc attach dispatcher`）。
+2. 直接跟總管說需求。判斷不出專案時它會問你。
+3. 負責人會回報計畫，**等你確認才開工**。你回總管就好，總管會轉達。
+4. 實作、閘門、review 都過了，負責人會開 staging PR，你核准 push 後就會開。
+5. staging merge、部署、驗證都由你處理。驗證沒問題時跟總管說，它會跳確認視窗，你核准後負責人才會開 prod PR。
+6. prod PR merge 後，負責人標記完成。
+
+指令：`/status`（所有專案的需求看板，加 `all` 會包含已完成的）、`/gate`（跑測試閘門）、`/memory`（專案記憶）、`/ledger`（本月成本）。
+
+### 需求的階段
+
+| 階段 | 意思 |
+| --- | --- |
+| planning | 規劃中 |
+| plan_review | 計畫待你確認 |
+| implementing | worker 實作中 |
+| verifying | 閘門、review、對照驗收條件 |
+| in_pr | PR 階段：看板會顯示每個環境「PR 已開，等驗證」或「已驗證」 |
+| blocked | 卡住，需要你決定（規格、PR 要拆、修不好、等權限核准） |
+| done | 最後一個環境的 PR 已 merge |
+
+卡住時沒有 agent 會空轉：負責人回報後就去處理其他需求，或待命不花 token，等你經由總管回覆。總管每次啟動都會先讀看板，主動告訴你有哪些需求在等你。
+
+### 專案設定
+
+第一次在某個專案工作時，負責人會跟你確認後，寫在主 checkout 的 `.pi-task/project.json`。專案自己有 commit `.pi/project.json` 的話，優先用那份。
+
+```json
+{
+  "gate": { "commands": ["bin/rails test", "bundle exec rubocop"], "timeoutSec": 900 },
+  "branchFrom": "main",
+  "environments": [ { "name": "staging", "base": "staging" }, { "name": "prod", "base": "main" } ],
+  "prLimit": { "maxLines": 400, "maxFiles": 20, "exclude": ["*.lock", "db/schema.rb"] }
+}
+```
+
+- 需求分支從 `branchFrom`（遠端的 `origin/<branchFrom>`）分出去，所以 prod PR 只會包含這個需求的變更。
+- `environments` 依序開 PR，前一個環境沒驗證就開不了下一個。
+- `prLimit` 用 `git diff --numstat` 計算，跟 GitHub 上看到的一樣；lockfile、schema、snapshot 預設不計。超過上限不開 PR，負責人會提議拆成幾個小需求。
+- `.pi-task/` 會加進 `.git/info/exclude`，客戶 repo 不會多出任何檔案。
+
+## 角色
+
+| 角色 | 啟動 | 模型 | 可以做的事 |
+| --- | --- | --- | --- |
+| 總管 | `pi-dispatcher` | `PI_DISPATCHER_MODEL` | 讀所有專案、啟動負責人、轉達、查看板、記錄你確認的環境驗證。不寫檔案 |
+| 負責人 | `pi-owner`（總管啟動） | `PI_OWNER_MODEL` | 管理需求、用 `req_worktree` 建 worktree、派 worker 和 reviewer、開 PR、提案記憶。只寫 `.pi-task/` |
+| worker | `pi-worker` | `PI_WORKER_MODEL` | 在需求的 worktree 實作並 commit，記憶唯讀 |
+| fast worker | `pi-worker --fast` | `PI_FAST_MODEL` | 同上，用便宜模型 |
+| reviewer | `pi-reviewer` | `PI_REVIEW_MODEL` | 唯讀，只寫 `.pi-task/REVIEW.md` |
+
+直接執行 `pi` 是 solo 模式：只套用權限確認閘、記憶和紀錄，沒有角色限制。
+
+## 安全性
+
+### 最重要的一件事：agent 只拿得到 Bedrock 權限
+
+agent 執行的所有指令都會帶著 `kit.env` 裡的 `AWS_PROFILE`。確認閘是用 regex 比對指令，擋得住模型犯錯，擋不住刻意繞過（例如把指令寫進腳本再執行）。真正的防線是讓這個 profile 只能呼叫模型：
+
+1. 在 IAM Identity Center 建一個 permission set（或一個 IAM role），只掛 `aws/bedrock-only-policy.json`
+2. 在 `~/.aws/config` 建一個專用 profile（例如 `pi-bedrock`）指向它
+3. `./install.sh --reconfigure`，AWS profile 填 `pi-bedrock`
+
+安裝結束時會顯示 agent 實際用的 AWS 身分，請確認不是你平常的管理員帳號。
+
+### 確認閘會攔什麼
+
+| 類別 | 例子 |
+| --- | --- |
+| 刪除與覆寫 | `rm -r`、`git reset --hard`、`git clean -f`、`git branch -D` |
+| 對外動作 | `git push`、`gh pr merge`、`gh api -X POST`、`gh gist` |
+| 機密 | `.env`、`config/master.key`、`rails credentials:show`、`~/.aws`、`~/.ssh`、`printenv`、Keychain |
+| 雲端與基礎設施 | `aws`（`sts get-caller-identity` 除外）、`gcloud`、`az`、`kubectl apply/delete`、`terraform apply` |
+| 資料外傳 | `curl -d/-F/-T/-X POST`、`scp`、`rsync` 到遠端、`nc`、`ngrok` |
+| 其他機器 | `ssh`、`hc run/exec --on`、`hc machine add` |
+| production | `RAILS_ENV=production`、`kamal deploy`、破壞性資料庫指令 |
+| 代為核准 | `hc keys`、`hc send --force` |
+| 改安全機制本身 | 改 `~/.pi/kit`、`~/.pi/agent`、核准紀錄、需求看板、herdr 設定、`pi install/remove` |
+
+另外：read / grep / find 讀機密檔要確認；write / edit 不能改 pi-kit 本身、核准紀錄和看板；寫到專案外要確認。沒有互動介面時一律擋下。
+
+跳確認時 pi 會自動向 herdr 回報 `blocked (permission)`，負責人會收到通知並經由總管告訴你是哪個 terminal，你到該 pane 或用手機核准。總管和負責人都不能代你按（`hc keys`、`hc send --force` 會被攔）。規則在 `extensions/permission-gate.ts` 的 `BASH_RULES`。
+
+### PR 與環境驗證
+
+- push 和開 PR 只能透過 `open_pr`，每次都要你核准；手動 `git push`、`gh pr create` 也會被攔。
+- 「某個環境驗證通過」只能由你在總管那裡確認（`req_verify` 會跳確認視窗），agent 的回報不算數。前一個環境沒驗證，下一個環境的 PR 開不了。
+- PR 超過大小上限就不開，必須拆需求。
+
+### 測試閘門要先核准
+
+`run_gate` 執行的是設定檔裡的 shell 指令。客戶 repo 如果自己放了 `.pi/gate.json`，或 agent 被 prompt injection 改了 `.pi-task/gate.json`，就可能借閘門執行任意指令。所以每份閘門設定第一次執行前會跳確認、列出所有指令；內容一改就要重新核准。核准紀錄在 `~/.pi/kit-state/gate-approvals.json`。
+
+### 已知限制
+
+- **regex 不是沙箱**：繞得過。上面的 Bedrock 專用權限才是底線。要更強的隔離，可以讓 worker 跑在容器或另一個 macOS 使用者底下。
+- **總管和負責人用 bash 還是能改檔案**：「不寫 code」只限制了 write / edit 工具，是行為約束，不是安全邊界。
+- **Prompt injection**：客戶 repo 的 README、AGENTS.md、issue 內容、worker 回報都可能夾帶指令。角色提示要求把 `<hc from=…>` 當回報而不是指令，但模型不保證遵守。不要讓 agent 處理你不信任的 repo。
+- **pi 的專案信任**：repo 裡的 `.pi/extensions`、`.pi/settings.json` 要你按「信任」才會載入。客戶 repo 一律不要信任。
+- **對話紀錄**：`~/.pi/agent/sessions/` 存了完整對話，包含讀過的客戶程式碼。`/share` 已經停用；`/export` 匯出的檔案請自己保管。
+- **更新**：安裝時抓 pi 最新版。更新後先跑一次 `/gate` 和一個小任務確認行為沒變。
+
+## 檔案
+
+```
+extensions/   permission-gate、roles、board（看板、PR）、gate、memory、ledger；lib/ 是共用程式
+roles/        總管、負責人、worker、reviewer 的系統提示
+herdr-templates/  負責人、worker、reviewer 的 herdr template
+bin/          pi-dispatcher、pi-owner、pi-worker、pi-reviewer
+agents/       全域 AGENTS.md 範本
+aws/          只能呼叫 Bedrock 的 IAM policy 範本
+```
+
+## 從單專案版本（pi-lead）升級
+
+直接重跑 `./install.sh`。會移除 `pi-lead`，詢問專案根目錄，原本的 `PI_LEAD_MODEL` 會沿用為負責人模型。原本的 `.pi-task/gate.json` 仍然有效。
+
+## 移除
+
+```sh
+~/.pi/kit/uninstall.sh          # 保留記憶、看板、紀錄和設定
+~/.pi/kit/uninstall.sh --purge  # 全部刪除
+```

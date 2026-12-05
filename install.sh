@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# pi-kit installer: pi + herdr-core + the pi-kit package, configured for Amazon Bedrock.
+# Roles: pi-dispatcher (you talk to it) -> pi-owner (one per project) -> pi-worker / pi-reviewer.
+#
+#   ./install.sh                 interactive
+#   ./install.sh --with-app      also install the Herdr App (GUI)
+#   ./install.sh --skip-herdr    do not install herdr
+#   ./install.sh --reconfigure   ask for AWS profile / models again
+#   ./install.sh --yes           no questions; reads AWS_PROFILE, AWS_REGION,
+#                                PI_KIT_PROJECTS_ROOT, PI_OWNER_MODEL, PI_DISPATCHER_MODEL,
+#                                PI_WORKER_MODEL, PI_FAST_MODEL, PI_REVIEW_MODEL from env
+#
+# Safe to run again: it updates the package and keeps your kit.env, AGENTS.md and memory.
+set -euo pipefail
+
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+KIT_HOME="${PI_KIT_HOME:-$HOME/.pi/kit}"
+KIT_ENV="${PI_KIT_ENV:-$HOME/.pi/kit.env}"
+BIN_DIR="${PI_KIT_BIN:-$HOME/.local/bin}"
+HC_TEMPLATES="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates"
+PI_AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+NODE_MIN="22.19.0"
+
+YES=0; WITH_APP=0; SKIP_HERDR=0; RECONFIGURE=0
+for arg in "$@"; do
+  case "$arg" in
+    --yes|-y) YES=1 ;;
+    --with-app) WITH_APP=1 ;;
+    --skip-herdr) SKIP_HERDR=1 ;;
+    --reconfigure) RECONFIGURE=1 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    *) echo "未知參數：$arg" >&2; exit 2 ;;
+  esac
+done
+
+say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+ok()   { printf '\033[1;32m ok\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m  !\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31m  x\033[0m %s\n' "$*" >&2; exit 1; }
+
+# ask "question" "default" -> echoes answer (reads from the terminal even when piped)
+ask() {
+  local q="$1" def="${2:-}" ans=""
+  if [ "$YES" = 1 ]; then printf '%s' "$def"; return; fi
+  if [ -n "$def" ]; then q="$q [$def]"; fi
+  read -r -p "$q: " ans </dev/tty || true
+  printf '%s' "${ans:-$def}"
+}
+confirm() { # confirm "question" -> 0 if yes
+  [ "$YES" = 1 ] && return 0
+  local ans; read -r -p "$1 [y/N]: " ans </dev/tty || true
+  [[ "$ans" =~ ^[Yy] ]]
+}
+version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }
+
+ORIG_PATH="$PATH"
+export PATH="$BIN_DIR:$HOME/.local/bin:$PATH"
+
+# 1. prerequisites -------------------------------------------------------------
+say "檢查必要工具"
+for cmd in git node npm; do command -v "$cmd" >/dev/null || die "缺少 $cmd，請先安裝"; done
+if ! command -v gh >/dev/null; then
+  warn "沒有 GitHub CLI（gh）。負責人開 PR 需要它：brew install gh && gh auth login"
+elif ! gh auth status >/dev/null 2>&1; then
+  warn "gh 還沒登入，負責人開不了 PR。請執行：gh auth login"
+fi
+node_v="$(node -p 'process.versions.node')"
+version_ge "$node_v" "$NODE_MIN" || die "pi 需要 Node $NODE_MIN 以上，目前是 $node_v"
+ok "git、node $node_v、npm"
+
+# 2. pi ------------------------------------------------------------------------
+if command -v pi >/dev/null; then
+  ok "pi 已安裝（$(pi --version 2>/dev/null | head -n1)）"
+else
+  say "安裝 pi"
+  npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+  command -v pi >/dev/null || die "pi 安裝後找不到，請確認 npm 全域 bin 在 PATH 裡"
+  ok "pi $(pi --version 2>/dev/null | head -n1)"
+fi
+
+# 3. herdr ---------------------------------------------------------------------
+if [ "$SKIP_HERDR" = 0 ]; then
+  if command -v hc >/dev/null; then
+    ok "herdr-core 已安裝（$(hc --version 2>/dev/null | head -n1)）"
+  else
+    say "安裝 herdr-core（hc）"
+    echo "    將執行官方安裝腳本：curl -fsSL https://releases.herdr.dev/core/install.sh | sh"
+    if confirm "    繼續？"; then
+      curl -fsSL https://releases.herdr.dev/core/install.sh | sh
+      command -v hc >/dev/null || die "hc 安裝後找不到，請確認 ~/.local/bin 在 PATH 裡"
+      ok "herdr-core $(hc --version 2>/dev/null | head -n1)"
+    else
+      warn "略過 herdr-core。總管和負責人需要 hc 才能派工。"
+    fi
+  fi
+
+  if [ "$WITH_APP" = 0 ] && [ "$YES" = 0 ] && ! command -v herdr-app >/dev/null; then
+    confirm "要一起安裝 Herdr App（圖形介面，可看所有 agent 狀態）嗎？" && WITH_APP=1
+  fi
+  if [ "$WITH_APP" = 1 ] && ! command -v herdr-app >/dev/null; then
+    say "安裝 Herdr App"
+    if [ "$(uname -s)" = Darwin ] && command -v brew >/dev/null; then
+      brew install --cask herdr-app
+    else
+      curl -fsSL https://releases.herdr.dev/app/install.sh | sh
+    fi
+    ok "Herdr App"
+  fi
+fi
+
+# 4. copy the kit --------------------------------------------------------------
+say "安裝 pi-kit 到 $KIT_HOME"
+if [ "$SRC" != "$KIT_HOME" ]; then
+  mkdir -p "$KIT_HOME"
+  if command -v rsync >/dev/null; then
+    rsync -a --delete --exclude node_modules --exclude .git "$SRC/" "$KIT_HOME/"
+  else
+    find "$KIT_HOME" -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +
+    (cd "$SRC" && tar --exclude node_modules --exclude .git -cf - .) | (cd "$KIT_HOME" && tar -xf -)
+  fi
+fi
+chmod +x "$KIT_HOME"/bin/pi-*
+ok "檔案已複製"
+
+mkdir -p "$BIN_DIR"
+for b in pi-dispatcher pi-owner pi-worker pi-reviewer; do ln -sfn "$KIT_HOME/bin/$b" "$BIN_DIR/$b"; done
+# remove the launcher of the old single-project layout
+if [ -L "$BIN_DIR/pi-lead" ]; then rm -f "$BIN_DIR/pi-lead"; fi
+ok "啟動指令：$BIN_DIR/{pi-dispatcher,pi-owner,pi-worker,pi-reviewer}"
+case ":$ORIG_PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *) warn "$BIN_DIR 不在你的 PATH。請加到 ~/.zprofile（macOS）或 ~/.profile：export PATH=\"$BIN_DIR:\$PATH\"" ;;
+esac
+
+# 5. Bedrock + models ----------------------------------------------------------
+if [ -f "$KIT_ENV" ] && [ "$RECONFIGURE" = 0 ]; then
+  ok "沿用既有設定 $KIT_ENV（要重設請加 --reconfigure）"
+  if ! grep -q PI_KIT_PROJECTS_ROOT "$KIT_ENV"; then
+    projects="$(ask "專案根目錄（底下每個 git repo 就是一個專案，可用 : 分隔多個）" "${PI_KIT_PROJECTS_ROOT:-$HOME/projects}")"
+    printf "export PI_KIT_PROJECTS_ROOT='%s'\n" "$projects" >>"$KIT_ENV"
+    ok "已加入 PI_KIT_PROJECTS_ROOT=$projects"
+  fi
+else
+  say "設定 Amazon Bedrock"
+  profile="$(ask "AWS profile" "${AWS_PROFILE:-default}")"
+  def_region="${AWS_REGION:-}"
+  if [ -z "$def_region" ] && command -v aws >/dev/null; then
+    def_region="$(aws configure get region --profile "$profile" 2>/dev/null || true)"
+  fi
+  region="$(ask "AWS region" "$def_region")"
+  [ -n "$region" ] || die "需要 AWS region"
+
+  if command -v aws >/dev/null; then
+    if aws configure get sso_session --profile "$profile" >/dev/null 2>&1 \
+       || aws configure get sso_start_url --profile "$profile" >/dev/null 2>&1; then
+      warn "這是 SSO profile。token 過期時請執行：aws sso login --profile $profile"
+    fi
+  fi
+
+  if [ "$YES" = 0 ]; then
+    say "這個帳號在 Bedrock 上可用的模型（Anthropic）"
+    AWS_PROFILE="$profile" AWS_REGION="$region" pi --list-models amazon-bedrock 2>/dev/null | grep -i -E 'anthropic|claude' | head -40 \
+      || warn "列不出模型。可能是認證失敗，或這個區域沒有開通模型；可以先填，之後用 pi --list-models amazon-bedrock 確認。"
+    echo "    請填完整的模型 ID（例如上表第一欄），或 pi 能模糊比對到唯一模型的關鍵字。"
+  fi
+  owner="$(ask "負責人模型（規劃、盯需求與驗證，建議最強）" "${PI_OWNER_MODEL:-${PI_LEAD_MODEL:-}}")"
+  dispatcher="$(ask "總管模型（判斷專案、轉達進度，可以用中階）" "${PI_DISPATCHER_MODEL:-$owner}")"
+  worker="$(ask "Worker 模型（一般實作，建議中階）" "${PI_WORKER_MODEL:-}")"
+  fast="$(ask "Fast worker 模型（機械性工作，建議便宜）" "${PI_FAST_MODEL:-$worker}")"
+  review="$(ask "Reviewer 模型（建議跟負責人一樣）" "${PI_REVIEW_MODEL:-$owner}")"
+  [ -n "$owner" ] && [ -n "$worker" ] || die "負責人和 Worker 模型必填（--yes 模式請用環境變數 PI_OWNER_MODEL、PI_WORKER_MODEL）"
+  projects="$(ask "專案根目錄（底下每個 git repo 就是一個專案，可用 : 分隔多個）" "${PI_KIT_PROJECTS_ROOT:-$HOME/projects}")"
+
+  mkdir -p "$(dirname "$KIT_ENV")"
+  umask 077
+  cat >"$KIT_ENV" <<ENV
+# pi-kit settings. Edit and restart the agents to apply.
+export AWS_PROFILE='$profile'
+export AWS_REGION='$region'
+export PI_KIT_PROVIDER='amazon-bedrock'
+export PI_KIT_PROJECTS_ROOT='$projects'
+export PI_OWNER_MODEL='$owner'
+export PI_DISPATCHER_MODEL='$dispatcher'
+export PI_WORKER_MODEL='$worker'
+export PI_FAST_MODEL='$fast'
+export PI_REVIEW_MODEL='$review'
+ENV
+  umask 022
+  ok "已寫入 $KIT_ENV"
+fi
+
+# 6. register the pi package ---------------------------------------------------
+say "註冊 pi package"
+if pi list 2>/dev/null | grep -qF "$KIT_HOME"; then
+  ok "已註冊（檔案已更新，執行中的 pi 用 /reload 套用）"
+else
+  pi install "$KIT_HOME"
+  ok "pi install $KIT_HOME"
+fi
+
+# 7. herdr templates -----------------------------------------------------------
+if command -v hc >/dev/null || [ -d "$(dirname "$HC_TEMPLATES")" ]; then
+  say "寫入 herdr templates 到 $HC_TEMPLATES"
+  mkdir -p "$HC_TEMPLATES"
+  for t in "$KIT_HOME"/herdr-templates/*.md; do
+    dest="$HC_TEMPLATES/$(basename "$t")"
+    tmp="$(mktemp)"
+    sed "s#@KIT_BIN@#$KIT_HOME/bin#g" "$t" >"$tmp"
+    if [ -f "$dest" ] && ! cmp -s "$tmp" "$dest" && ! grep -qF "$KIT_HOME/bin" "$dest"; then
+      cp "$dest" "$dest.bak"
+      warn "已備份你原本的 $(basename "$dest") 為 .bak"
+    fi
+    mv "$tmp" "$dest"
+  done
+  ok "templates：pi-owner、pi-worker、pi-worker-fast、pi-reviewer"
+fi
+
+# 8. global AGENTS.md, memory, ledger, safer pi settings ---------------------------
+mkdir -p "$PI_AGENT_DIR"
+mkdir -p "$HOME/.pi/memory" "$HOME/.pi/ledger" "$HOME/.pi/kit-state" "$HOME/.pi/board"
+chmod 700 "$HOME/.pi/memory" "$HOME/.pi/ledger" "$HOME/.pi/kit-state" "$HOME/.pi/board"
+
+# /share uploads the whole session (client code, command output) without asking.
+# Pointing it at "radius" (which needs a separate login and never falls back to a gist)
+# turns it off unless you deliberately sign in. Only changed when still on the default.
+SETTINGS="$PI_AGENT_DIR/settings.json" node -e '
+  const fs = require("fs"); const f = process.env.SETTINGS;
+  let s = {}; try { s = JSON.parse(fs.readFileSync(f, "utf8")); } catch {}
+  if (s.sessionShareDestination === undefined || s.sessionShareDestination === "auto") {
+    s.sessionShareDestination = "radius";
+    fs.writeFileSync(f, JSON.stringify(s, null, 2) + "\n");
+    console.log("changed");
+  }' | grep -q changed && ok "已停用 /share 自動上傳成 gist（sessionShareDestination=radius）" || true
+if [ ! -f "$PI_AGENT_DIR/AGENTS.md" ]; then
+  cp "$KIT_HOME/agents/AGENTS.md" "$PI_AGENT_DIR/AGENTS.md"
+  ok "已建立 $PI_AGENT_DIR/AGENTS.md"
+elif ! cmp -s "$KIT_HOME/agents/AGENTS.md" "$PI_AGENT_DIR/AGENTS.md"; then
+  cp "$KIT_HOME/agents/AGENTS.md" "$PI_AGENT_DIR/AGENTS.pi-kit.md"
+  warn "你已經有 AGENTS.md，沒有覆蓋。pi-kit 版本放在 AGENTS.pi-kit.md，需要的話自己合併。"
+fi
+ok "記憶：~/.pi/memory　看板：~/.pi/board　紀錄：~/.pi/ledger"
+
+# 9. verify ----------------------------------------------------------------------
+say "驗證"
+# shellcheck disable=SC1090
+. "$KIT_ENV"
+models="$(pi --list-models amazon-bedrock 2>/dev/null || true)"
+for var in PI_OWNER_MODEL PI_DISPATCHER_MODEL PI_WORKER_MODEL PI_FAST_MODEL PI_REVIEW_MODEL; do
+  val="${!var:-}"
+  [ -z "$val" ] && continue
+  if printf '%s' "$models" | grep -qiF "$val"; then ok "$var=$val"
+  else warn "$var=$val 沒出現在 pi --list-models amazon-bedrock，請確認 ID、區域和模型存取權限"; fi
+done
+if command -v hc >/dev/null; then ok "hc $(hc --version 2>/dev/null | head -n1)"; else warn "沒有 hc，總管和負責人無法派工"; fi
+
+# The single most effective safeguard: the agents' AWS identity can only call Bedrock.
+if command -v aws >/dev/null; then
+  who="$(aws sts get-caller-identity --query Arn --output text 2>/dev/null || true)"
+  if [ -n "$who" ]; then
+    ok "agent 使用的 AWS 身分：$who"
+    case "$who" in
+      *:root) warn "這是 root 帳號！請改用只有 Bedrock 權限的 profile（見 README 安全性一節）" ;;
+      *) echo "    請確認這個身分只有 bedrock:InvokeModel* 權限（見 README 安全性一節）" ;;
+    esac
+  else
+    warn "取不到 AWS 身分。SSO 的話先執行 aws sso login --profile $AWS_PROFILE"
+  fi
+fi
+
+IFS=: read -r first_root _ <<<"${PI_KIT_PROJECTS_ROOT:-$HOME/projects}"
+if [ -d "$first_root" ]; then
+  n=$(find "$first_root" -mindepth 2 -maxdepth 2 -name .git -type d 2>/dev/null | wc -l | tr -d ' ')
+  ok "專案根目錄 $first_root：找到 $n 個 git repo"
+else
+  warn "專案根目錄 $first_root 不存在"
+fi
+
+cat <<DONE
+
+完成。開始使用：
+  1. 在 Herdr App 開一個分頁執行 pi-dispatcher（總管）
+     （或在終端機：hc run --name dispatcher pi-dispatcher，再用 hc attach dispatcher 接上）
+  2. 直接跟總管說需求。它會判斷是哪個專案，交給該專案的負責人（owner-<專案>）
+  3. 負責人每次切換階段、卡住或需要你決定時，都會經由總管回報
+  4. staging 驗證沒問題時告訴總管，它會請你確認，之後才會開 prod PR
+  5. /status 看所有專案的需求看板；/ledger 看本月成本
+
+設定檔：$KIT_ENV
+DONE

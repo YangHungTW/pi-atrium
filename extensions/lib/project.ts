@@ -1,0 +1,148 @@
+/**
+ * Per-project settings shared by every worktree of the project.
+ *
+ * First match wins:
+ *   1. <dir>/.pi/project.json                committed with the project
+ *   2. <dir>/.pi-task/project.json           this checkout only
+ *   3. <main checkout>/.pi-task/project.json shared by every worktree (via git common dir)
+ * A legacy gate.json at the same places still provides `gate`.
+ *
+ * {
+ *   "gate": { "commands": ["bin/rails test"], "timeoutSec": 900 },
+ *   "branchFrom": "main",
+ *   "environments": [ { "name": "staging", "base": "staging" }, { "name": "prod", "base": "main" } ],
+ *   "prLimit": { "maxLines": 400, "maxFiles": 20, "exclude": ["*.lock", "db/schema.rb"] }
+ * }
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+
+export interface GateConfig {
+	commands: string[];
+	timeoutSec?: number;
+}
+
+export interface Environment {
+	name: string;
+	base: string;
+}
+
+export interface PrLimit {
+	maxLines: number;
+	maxFiles: number;
+	exclude: string[];
+}
+
+export interface ProjectConfig {
+	gate?: GateConfig;
+	branchFrom: string;
+	environments: Environment[];
+	prLimit: PrLimit;
+}
+
+export const DEFAULT_PR_LIMIT: PrLimit = {
+	maxLines: 400,
+	maxFiles: 20,
+	exclude: [
+		"*.lock",
+		"package-lock.json",
+		"pnpm-lock.yaml",
+		"yarn.lock",
+		"Gemfile.lock",
+		"go.sum",
+		"db/schema.rb",
+		"db/structure.sql",
+		"*.snap",
+		"*.min.js",
+		"*.min.css",
+	],
+};
+
+export const DEFAULT_ENVIRONMENTS: Environment[] = [
+	{ name: "staging", base: "staging" },
+	{ name: "prod", base: "main" },
+];
+
+type Exec = (cmd: string, args: string[], opts?: { cwd?: string; timeout?: number }) => Promise<{ stdout: string; code: number }>;
+
+/** The main checkout of a repo, from any of its worktrees. */
+export async function mainCheckout(exec: Exec, dir: string): Promise<string | undefined> {
+	const r = await exec("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], { timeout: 5000 });
+	const common = r.code === 0 ? r.stdout.trim() : "";
+	return common && basename(common) === ".git" ? dirname(common) : undefined;
+}
+
+function candidates(dir: string, main: string | undefined, name: string): string[] {
+	const list = [join(dir, ".pi", name), join(dir, ".pi-task", name)];
+	if (main && main !== dir) list.push(join(main, ".pi-task", name));
+	return list;
+}
+
+export interface LoadedProject {
+	/** File the settings came from (undefined: defaults only). */
+	file?: string;
+	/** File the gate came from, if any. */
+	gateFile?: string;
+	config: ProjectConfig;
+	mainRoot?: string;
+	error?: string;
+}
+
+export async function loadProject(exec: Exec, dir: string): Promise<LoadedProject> {
+	const main = await mainCheckout(exec, dir);
+	const file = candidates(dir, main, "project.json").find((f) => existsSync(f));
+	let raw: Partial<ProjectConfig> = {};
+	if (file) {
+		try {
+			raw = JSON.parse(readFileSync(file, "utf8")) as Partial<ProjectConfig>;
+		} catch (e) {
+			return { file, config: defaults(), mainRoot: main, error: `${file} 不是合法 JSON：${(e as Error).message}` };
+		}
+	}
+	const config: ProjectConfig = {
+		branchFrom: typeof raw.branchFrom === "string" && raw.branchFrom ? raw.branchFrom : "main",
+		environments: validEnvs(raw.environments) ?? DEFAULT_ENVIRONMENTS,
+		prLimit: { ...DEFAULT_PR_LIMIT, ...(raw.prLimit ?? {}) },
+	};
+	let gateFile: string | undefined;
+	if (raw.gate) {
+		config.gate = raw.gate;
+		gateFile = file;
+	} else {
+		const legacy = candidates(dir, main, "gate.json").find((f) => existsSync(f));
+		if (legacy) {
+			try {
+				config.gate = JSON.parse(readFileSync(legacy, "utf8")) as GateConfig;
+				gateFile = legacy;
+			} catch (e) {
+				return { file: legacy, config, mainRoot: main, error: `${legacy} 不是合法 JSON：${(e as Error).message}` };
+			}
+		}
+	}
+	if (config.gate && (!Array.isArray(config.gate.commands) || !config.gate.commands.every((c) => typeof c === "string"))) {
+		return { file: gateFile, config, mainRoot: main, error: `${gateFile} 的 gate.commands 必須是字串陣列` };
+	}
+	return { file, gateFile, config, mainRoot: main };
+}
+
+function defaults(): ProjectConfig {
+	return { branchFrom: "main", environments: DEFAULT_ENVIRONMENTS, prLimit: DEFAULT_PR_LIMIT };
+}
+
+function validEnvs(v: unknown): Environment[] | undefined {
+	if (!Array.isArray(v) || v.length === 0) return undefined;
+	const ok = v.every((e) => e && typeof e.name === "string" && typeof e.base === "string");
+	return ok ? (v as Environment[]) : undefined;
+}
+
+/** Glob with * and ** only, matched against a repo-relative path or its basename. */
+export function matchesGlob(path: string, glob: string): boolean {
+	const re = new RegExp(
+		`^${glob
+			.replace(/[.+^${}()|[\]\\]/g, "\\$&")
+			.replace(/\*\*/g, "\u0000")
+			.replace(/\*/g, "[^/]*")
+			.replace(/\u0000/g, ".*")}$`,
+	);
+	return re.test(path) || (!glob.includes("/") && re.test(basename(path)));
+}

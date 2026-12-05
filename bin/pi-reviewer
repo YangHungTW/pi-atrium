@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Reviewer: read-only review of a branch. Writes only .pi-task/REVIEW.md.
+set -euo pipefail
+. "$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0")")/pi-kit-env.sh"
+export PI_KIT_ROLE=reviewer
+exec pi --provider "$PI_KIT_PROVIDER" --model "${PI_REVIEW_MODEL:-${PI_OWNER_MODEL:-${PI_LEAD_MODEL:?請在 kit.env 設定 PI_OWNER_MODEL}}}" "$@"
