@@ -113,10 +113,10 @@ say "安裝 pi-kit 到 $KIT_HOME"
 if [ "$SRC" != "$KIT_HOME" ]; then
   mkdir -p "$KIT_HOME"
   if command -v rsync >/dev/null; then
-    rsync -a --delete --exclude node_modules --exclude .git "$SRC/" "$KIT_HOME/"
+    rsync -a --delete --exclude node_modules --exclude .git --exclude test "$SRC/" "$KIT_HOME/"
   else
     find "$KIT_HOME" -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +
-    (cd "$SRC" && tar --exclude node_modules --exclude .git -cf - .) | (cd "$KIT_HOME" && tar -xf -)
+    (cd "$SRC" && tar --exclude node_modules --exclude .git --exclude test -cf - .) | (cd "$KIT_HOME" && tar -xf -)
   fi
 fi
 chmod +x "$KIT_HOME"/bin/pi-*
@@ -184,6 +184,8 @@ export PI_DISPATCHER_MODEL='$dispatcher'
 export PI_WORKER_MODEL='$worker'
 export PI_FAST_MODEL='$fast'
 export PI_REVIEW_MODEL='$review'
+# How many PRs may wait for your verification before owners stop opening new ones.
+export PI_KIT_MAX_AWAITING='${PI_KIT_MAX_AWAITING:-3}'
 ENV
   umask 022
   ok "已寫入 $KIT_ENV"
@@ -283,7 +285,7 @@ cat <<DONE
   2. 直接跟總管說需求。它會判斷是哪個專案，交給該專案的負責人（owner-<專案>）
   3. 負責人每次切換階段、卡住或需要你決定時，都會經由總管回報
   4. staging 驗證沒問題時告訴總管，它會請你確認，之後才會開 prod PR
-  5. /status 看所有專案的需求看板；/ledger 看本月成本
+  5. /status 先看等你處理的事；/metrics 每週看一次三個訊號；/impossible 看 agent 還做不到的事
 
 設定檔：$KIT_ENV
 DONE

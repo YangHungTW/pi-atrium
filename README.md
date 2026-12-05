@@ -4,7 +4,11 @@
 
 - **你只跟總管對話**。總管會判斷需求屬於哪個專案，交給該專案的負責人。
 - **每個專案有一個負責人**，常駐在 herdr 裡，從規劃一路盯到 prod PR。每個需求都有自己的分支、worktree 和一個 worker。
+- **先寫合約再寫程式**：每個需求都有目標、護欄、完成定義和檢查指令。worker 只拿到合約，做法自己決定。
+- **PR 帶著證據**：專案閘門加上需求自己的檢查都過了才能開 PR，結果記在看板和 PR 內文裡。
 - **PR 依環境分階段**：先開 staging PR，你確認 staging 驗證通過後，才開 prod PR。PR 有大小上限。
+- **驗證是瓶頸，所以有背壓**：等你驗證的 PR 太多時，就不再開新的。
+- **實驗要能殺掉**：不確定的點子用實驗的方式做，附指標、殺掉日期和影響範圍，到期由你決定留或殺。
 - 負責人每次切換階段、卡住或需要你決定時，都會經由總管回報。所有需求都在跨專案看板上。
 - 危險操作、push 與開 PR、環境驗證、記憶寫入，一律由你核准。
 
@@ -14,6 +18,21 @@
         │                         └ 需求 B：req/B worktree ─ worker、reviewer
         └─ owner-blog（pi-owner）─ 需求 C …
 ```
+
+## 設計理念
+
+建造已經很便宜，瓶頸轉移到三件事：**驗證做對了沒、決定要不要上線、決定要不要殺掉**。pi-kit 的設計都是為了讓這三件事又快又清楚，而不只是把舊流程跑快一點。
+
+| 原則 | 在 pi-kit 裡怎麼做 |
+| --- | --- |
+| 給目標、護欄、完成定義和檢查方式，不要預先寫好步驟 | 負責人用 `req_define` 寫合約，worker 只拿到合約，做法自己決定 |
+| 垃圾也會規模化；真正的速度是你能負責上線的數量 | 每個需求都要有可檢查的完成定義；檢查要你核准才會執行；PR 附上證據 |
+| 驗證是瓶頸 | 等你驗證的 PR 超過上限（預設 3 個，`PI_KIT_MAX_AWAITING`），就不再開新 PR；總管每次都先列出等你處理的事 |
+| 把估計除以 30，問「明天要上線需要什麼」 | 合約要寫「真正的約束 / 假設的約束 / 缺少的驗證」；真正的約束（安全審查、客戶簽核）在計畫確認時就請你開始處理 |
+| 先定指標、殺掉日期和影響範圍，並慶祝殺掉 | 實驗型需求必須有 metric、killBy、scope；過期會一直列在最上面；`req_kill` 由你決定 |
+| 追蹤三個訊號 | `/metrics`：回退率、從證據到決策的時間、準時殺掉的比例。回退率上升就先補驗證，再加野心 |
+| 記下 agent 做不到的事，定期重跑 | `impossible` 記錄任務、prompt、檢查方式和當時的模型；換模型後總管會提醒重試 |
+| 模型會低估自己 | 角色提示要求不用人類的時間估計、不自行縮小範圍、卡住時先換做法 |
 
 ## 安裝
 
@@ -32,6 +51,7 @@
 | 啟動指令 | `~/.local/bin/pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer` |
 | herdr templates | `~/.config/herdr-core/templates/pi-owner.md`、`pi-worker*.md`、`pi-reviewer.md` |
 | 需求看板 | `~/.pi/board/<專案>/<需求 id>.json` |
+| 做不到的事 | `~/.pi/impossible.json` |
 | 專案記憶 | `~/.pi/memory/<git remote>/` |
 | 全域規則 | `~/.pi/agent/AGENTS.md`（已存在就不覆蓋） |
 | 成本與操作紀錄 | `~/.pi/ledger/YYYY-MM.jsonl` |
@@ -44,24 +64,33 @@
 
 1. 在 Herdr App 開一個分頁執行 `pi-dispatcher`（或 `hc run --name dispatcher pi-dispatcher`，再 `hc attach dispatcher`）。
 2. 直接跟總管說需求。判斷不出專案時它會問你。
-3. 負責人會回報計畫，**等你確認才開工**。你回總管就好，總管會轉達。
-4. 實作、閘門、review 都過了，負責人會開 staging PR，你核准 push 後就會開。
+3. 負責人會回報計畫（目標、完成定義，以及需要你先開始處理的真正約束），**等你確認才開工**。你回總管就好，總管會轉達。
+4. 實作、專案閘門、需求檢查、review 都過了，負責人會開 staging PR，你核准 push 後就會開。PR 內文會附上完成定義和驗證證據。
 5. staging merge、部署、驗證都由你處理。驗證沒問題時跟總管說，它會跳確認視窗，你核准後負責人才會開 prod PR。
 6. prod PR merge 後，負責人標記完成。
 
-指令：`/status`（所有專案的需求看板，加 `all` 會包含已完成的）、`/gate`（跑測試閘門）、`/memory`（專案記憶）、`/ledger`（本月成本）。
+指令：
+- `/status`：先列出等你處理的事（等驗證的 PR、過期的實驗、待確認的計畫、卡住的需求），再列出整個看板；加 `all` 會包含已結束的
+- `/metrics [天數]`：三個訊號，預設看過去 30 天
+- `/impossible`：agent 還做不到的事，★ 代表模型更新過、可以重試
+- `/gate`：跑測試閘門；`/memory`：專案記憶；`/ledger`：本月成本
+
+每週看一次 `/metrics`。回退率偏高，就先補檢查、把 PR 切小，再加量；等你決策的時間偏長，就先清掉 `/status` 上的項目，再開新需求。
 
 ### 需求的階段
 
 | 階段 | 意思 |
 | --- | --- |
-| planning | 規劃中 |
+| queued | 已接下，等空出位置（每個負責人同時最多 3 個） |
+| planning | 規劃中，正在寫合約 |
 | plan_review | 計畫待你確認 |
 | implementing | worker 實作中 |
-| verifying | 閘門、review、對照驗收條件 |
+| verifying | 專案閘門、需求檢查、review、逐條對照完成定義 |
 | in_pr | PR 階段：看板會顯示每個環境「PR 已開，等驗證」或「已驗證」 |
 | blocked | 卡住，需要你決定（規格、PR 要拆、修不好、等權限核准） |
-| done | 最後一個環境的 PR 已 merge |
+| done | 最後一個環境的 PR 已 merge（實驗的 done 代表留下來） |
+| killed | 你決定殺掉（附理由） |
+| cancelled | 重複或不再需要 |
 
 卡住時沒有 agent 會空轉：負責人回報後就去處理其他需求，或待命不花 token，等你經由總管回覆。總管每次啟動都會先讀看板，主動告訴你有哪些需求在等你。
 
@@ -87,8 +116,8 @@
 
 | 角色 | 啟動 | 模型 | 可以做的事 |
 | --- | --- | --- | --- |
-| 總管 | `pi-dispatcher` | `PI_DISPATCHER_MODEL` | 讀所有專案、啟動負責人、轉達、查看板、記錄你確認的環境驗證。不寫檔案 |
-| 負責人 | `pi-owner`（總管啟動） | `PI_OWNER_MODEL` | 管理需求、用 `req_worktree` 建 worktree、派 worker 和 reviewer、開 PR、提案記憶。只寫 `.pi-task/` |
+| 總管 | `pi-dispatcher` | `PI_DISPATCHER_MODEL` | 讀所有專案、啟動負責人、轉達、查看板和指標、記錄你確認的驗證（`req_verify`）與殺掉（`req_kill`）。不寫檔案 |
+| 負責人 | `pi-owner`（總管啟動） | `PI_OWNER_MODEL` | 寫合約（`req_define`）、建 worktree（`req_worktree`）、派 worker 和 reviewer、開 PR（`open_pr`）、記錄做不到的事、提案記憶。只寫 `.pi-task/` |
 | worker | `pi-worker` | `PI_WORKER_MODEL` | 在需求的 worktree 實作並 commit，記憶唯讀 |
 | fast worker | `pi-worker --fast` | `PI_FAST_MODEL` | 同上，用便宜模型 |
 | reviewer | `pi-reviewer` | `PI_REVIEW_MODEL` | 唯讀，只寫 `.pi-task/REVIEW.md` |
@@ -125,10 +154,14 @@ agent 執行的所有指令都會帶著 `kit.env` 裡的 `AWS_PROFILE`。確認�
 
 跳確認時 pi 會自動向 herdr 回報 `blocked (permission)`，負責人會收到通知並經由總管告訴你是哪個 terminal，你到該 pane 或用手機核准。總管和負責人都不能代你按（`hc keys`、`hc send --force` 會被攔）。規則在 `extensions/permission-gate.ts` 的 `BASH_RULES`。
 
+### 檢查指令也要先核准
+
+合約裡的 `checks` 是 agent 寫的 shell 指令，所以跟專案閘門一樣：每組指令第一次執行前會列給你看、等你核准，內容改了要重新核准。
+
 ### PR 與環境驗證
 
 - push 和開 PR 只能透過 `open_pr`，每次都要你核准；手動 `git push`、`gh pr create` 也會被攔。
-- 「某個環境驗證通過」只能由你在總管那裡確認（`req_verify` 會跳確認視窗），agent 的回報不算數。前一個環境沒驗證，下一個環境的 PR 開不了。
+- 「某個環境驗證通過」和「殺掉」只能由你在總管那裡確認（`req_verify`、`req_kill` 會跳確認視窗），agent 的回報不算數。前一個環境沒驗證，下一個環境的 PR 開不了。
 - PR 超過大小上限就不開，必須拆需求。
 
 ### 測試閘門要先核准
@@ -147,13 +180,32 @@ agent 執行的所有指令都會帶著 `kit.env` 裡的 `AWS_PROFILE`。確認�
 ## 檔案
 
 ```
-extensions/   permission-gate、roles、board（看板、PR）、gate、memory、ledger；lib/ 是共用程式
+extensions/   permission-gate、roles、board（看板、合約、PR、驗證、殺掉）、gate、metrics、impossible、memory、ledger；lib/ 是共用程式
 roles/        總管、負責人、worker、reviewer 的系統提示
 herdr-templates/  負責人、worker、reviewer 的 herdr template
 bin/          pi-dispatcher、pi-owner、pi-worker、pi-reviewer
 agents/       全域 AGENTS.md 範本
 aws/          只能呼叫 Bedrock 的 IAM policy 範本
 ```
+
+## 開發與測試
+
+```sh
+npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
+npm test           # 211 項：權限規則 98 項、行為 113 項
+npm run typecheck
+npm run lint:sh    # 需要 shellcheck
+```
+
+`npm test` 會在臨時的 HOME 裡跑一次 `install.sh`，再用 pi 的 SDK 搭配腳本化的假模型、真的 git repo，以及假的 `gh`、`hc`、`herdr-app` 跑完整流程。不會碰到你自己的 `~/.pi`、AWS、GitHub 或 herdr。
+
+| 測試 | 涵蓋 |
+| --- | --- |
+| `rules` | 58 條危險指令會被攔、40 條一般開發指令不會被誤攔 |
+| `security` | 角色的工具限制、機密檔、自我保護、記憶、紀錄 |
+| `approvals` | 確認視窗的核准與拒絕、閘門核准、worker 回報改成 follow-up |
+| `multi-project` | 總管、負責人、worktree、PR 環境順序、PR 大小、驗證、完成 |
+| `verification` | 合約、需求檢查與證據、驗證背壓、回退次數、實驗與殺掉、指標、IMPOSSIBLE |
 
 ## 從單專案版本（pi-lead）升級
 
