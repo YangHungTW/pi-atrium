@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # Owner: one per project, long-lived. Runs each requirement from plan to prod PR.
 set -euo pipefail
-. "$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0")")/pi-kit-env.sh"
+# resolve the symlink in ~/.local/bin without readlink -f (missing on older macOS)
+self="$0"
+while [ -L "$self" ]; do
+  target="$(readlink "$self")"
+  case "$target" in /*) self="$target" ;; *) self="$(dirname "$self")/$target" ;; esac
+done
+. "$(cd "$(dirname "$self")" && pwd)/pi-kit-env.sh"
 export PI_KIT_ROLE=owner
 exec pi --provider "$PI_KIT_PROVIDER" --model "${PI_OWNER_MODEL:-${PI_LEAD_MODEL:?請在 kit.env 設定 PI_OWNER_MODEL}}" "$@"

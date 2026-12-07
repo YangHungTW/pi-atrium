@@ -7,7 +7,7 @@ if [ -f "$PI_KIT_ENV" ]; then
   # shellcheck disable=SC1090
   . "$PI_KIT_ENV"
 else
-  echo "pi-kit: 找不到 $PI_KIT_ENV，請先執行 install.sh" >&2
+  echo "pi-kit: 找不到 ${PI_KIT_ENV}，請先執行 install.sh" >&2
   exit 1
 fi
 : "${PI_KIT_PROVIDER:=amazon-bedrock}"

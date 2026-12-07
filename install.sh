@@ -51,14 +51,18 @@ confirm() { # confirm "question" -> 0 if yes
   local ans; read -r -p "$1 [y/N]: " ans </dev/tty || true
   [[ "$ans" =~ ^[Yy] ]]
 }
-version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }
+# version_ge A B: A >= B, compared numerically by dot-separated parts (no sort -V, which older macOS lacks)
+version_ge() {
+  node -e 'const [a, b] = process.argv.slice(1).map((v) => v.split(".").map(Number));
+    for (let i = 0; i < 3; i++) { const x = a[i] || 0, y = b[i] || 0; if (x !== y) process.exit(x > y ? 0 : 1); }' "$1" "$2"
+}
 
 ORIG_PATH="$PATH"
 export PATH="$BIN_DIR:$HOME/.local/bin:$PATH"
 
 # 1. prerequisites -------------------------------------------------------------
 say "檢查必要工具"
-for cmd in git node npm; do command -v "$cmd" >/dev/null || die "缺少 $cmd，請先安裝"; done
+for cmd in git node npm; do command -v "$cmd" >/dev/null || die "缺少 ${cmd}，請先安裝"; done
 if ! command -v gh >/dev/null; then
   warn "沒有 GitHub CLI（gh）。負責人開 PR 需要它：brew install gh && gh auth login"
 elif ! gh auth status >/dev/null 2>&1; then
@@ -66,7 +70,7 @@ elif ! gh auth status >/dev/null 2>&1; then
 fi
 node_v="$(node -p 'process.versions.node')"
 version_ge "$node_v" "$NODE_MIN" || die "pi 需要 Node $NODE_MIN 以上，目前是 $node_v"
-ok "git、node $node_v、npm"
+ok "git、node ${node_v}、npm"
 
 # 2. pi ------------------------------------------------------------------------
 if command -v pi >/dev/null; then
@@ -134,7 +138,7 @@ esac
 
 # 5. Bedrock + models ----------------------------------------------------------
 if [ -f "$KIT_ENV" ] && [ "$RECONFIGURE" = 0 ]; then
-  ok "沿用既有設定 $KIT_ENV（要重設請加 --reconfigure）"
+  ok "沿用既有設定 ${KIT_ENV}（要重設請加 --reconfigure）"
   if ! grep -q PI_KIT_PROJECTS_ROOT "$KIT_ENV"; then
     projects="$(ask "專案根目錄（底下每個 git repo 就是一個專案，可用 : 分隔多個）" "${PI_KIT_PROJECTS_ROOT:-$HOME/projects}")"
     printf "export PI_KIT_PROJECTS_ROOT='%s'\n" "$projects" >>"$KIT_ENV"
@@ -272,7 +276,7 @@ fi
 IFS=: read -r first_root _ <<<"${PI_KIT_PROJECTS_ROOT:-$HOME/projects}"
 if [ -d "$first_root" ]; then
   n=$(find "$first_root" -mindepth 2 -maxdepth 2 -name .git -type d 2>/dev/null | wc -l | tr -d ' ')
-  ok "專案根目錄 $first_root：找到 $n 個 git repo"
+  ok "專案根目錄 ${first_root}：找到 $n 個 git repo"
 else
   warn "專案根目錄 $first_root 不存在"
 fi

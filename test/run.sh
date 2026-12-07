@@ -23,6 +23,19 @@ fi
 
 fail=0
 total=0
+
+# macOS /bin/bash 3.2 reads non-ASCII bytes as part of a variable name: a variable written right
+# before a CJK character (e.g. "$var" then "、") turns into an unknown name and breaks under
+# set -u. Every variable right before non-ASCII text must be written ${var}.
+printf '%-16s ' "shell-vars"
+if bad="$(grep -nP '\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]' install.sh uninstall.sh bin/* test/run.sh)"; then
+  echo "FAILED"
+  echo "$bad" >&2
+  fail=1
+else
+  echo "ok"
+fi
+
 for t in rules security approvals multi-project verification; do
   printf '%-16s ' "$t"
   if out="$(node --experimental-strip-types --no-warnings "test/$t.test.mjs" 2>&1)"; then
