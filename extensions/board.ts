@@ -20,7 +20,6 @@
  * evidence, and new PRs stop when too many are already waiting for you.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -55,6 +54,7 @@ import { runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, dispatcherAddress, hcSend } from "./lib/herdr.ts";
 import { approveFlow, blockedBy, completeStage, isStageDone, pointTo, renderFlow, type Stage, stageName, WHO } from "./lib/flow.ts";
 import { type LoadedProject, loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
+import { callProvider, type ProviderSetting, resolveProvider } from "./lib/providers.ts";
 import { BASH_RULES } from "./lib/rules.ts";
 
 // --- tools -----------------------------------------------------------------------
@@ -86,9 +86,12 @@ export default function board(pi: ExtensionAPI) {
 	}
 
 	/** The PR's state (OPEN, MERGED, CLOSED); undefined when it cannot be checked. */
-	async function prState(url: string): Promise<string | undefined> {
-		const state = await exec("gh", ["pr", "view", url, "--json", "state", "-q", ".state"], { timeout: 30_000 });
-		return state.code === 0 ? state.stdout.trim() : undefined;
+	async function prState(dir: string, setting: ProviderSetting | undefined, url: string, ctx: ExtensionContext): Promise<{ state: string } | { error: string }> {
+		const p = await resolveProvider(exec, dir, setting);
+		if ("error" in p) return p;
+		const res = await callProvider<{ state?: unknown }>(p, "pr_status", { dir, url }, ctx, 60_000);
+		if (!res.ok) return { error: res.error };
+		return { state: String(res.data.state ?? "").toUpperCase() };
 	}
 
 	/** Tell the dispatcher when the next stage is the person's. */
@@ -226,8 +229,9 @@ export default function board(pi: ExtensionAPI) {
 					if (s.type !== "wait") break;
 					const pr = r.prs[s.pr!];
 					if (!pr) break;
-					const state = await prState(pr.url);
-					if (state === undefined) return text(`還不能標記完成：查不到 ${pr.url} 的狀態（gh 失敗），請確認 gh 已登入。`);
+					const st = await prState(r.worktree ?? proj.path, f.project.config.provider, pr.url, ctx);
+					if ("error" in st) return text(`還不能標記完成：查不到 ${pr.url} 的狀態。${st.error}`);
+					const state = st.state;
 					if (state !== "MERGED") return text(`還不能標記完成：${pr.url} 的狀態是 ${state}，要 merge 之後才算完成。`);
 					completeStage(r, f.stages, s, role, "PR 已 merge");
 				}
@@ -378,7 +382,7 @@ export default function board(pi: ExtensionAPI) {
 		name: "open_pr",
 		label: "Open PR",
 		description:
-			"Open the pull request of a requirement for one environment (e.g. staging, then prod). Checks: a definition of done exists, environments in order (the previous one must be verified by the person), not too many PRs already waiting for the person, no uncommitted changes, PR size within the project limit, the project gate and the requirement's checks pass (recorded as evidence). Then the person approves, and it pushes the branch and runs gh pr create. If the PR is too large, split the requirement instead.",
+			"Open the pull request of a requirement for one environment (e.g. staging, then prod). Checks: a definition of done exists, environments in order (the previous one must be verified by the person), not too many PRs already waiting for the person, no uncommitted changes, PR size within the project limit, the project gate and the requirement's checks pass (recorded as evidence). Then the person approves, and it pushes the branch and opens the PR on the project's platform (GitHub, GitLab, Bitbucket, or the project's own provider). If the PR is too large, split the requirement instead.",
 		parameters: Type.Object({
 			id: Type.String({ description: "Requirement id" }),
 			env: Type.String({ description: "Environment name from the project settings, e.g. staging or prod" }),
@@ -421,6 +425,8 @@ export default function board(pi: ExtensionAPI) {
 
 			const dirty = await exec("git", ["-C", wt, "status", "--porcelain", "--untracked-files=no"], { timeout: 10_000 });
 			if (dirty.stdout.trim()) return text(`worktree 有未 commit 的變更，請先讓 worker commit：\n${dirty.stdout.trim()}`);
+			const provider = await resolveProvider(exec, wt, project.config.provider);
+			if ("error" in provider) return text(provider.error);
 
 			const fetch = await exec("git", ["-C", wt, "fetch", "origin", env.base], { timeout: 120_000 });
 			if (fetch.code !== 0) return text(`git fetch origin ${env.base} 失敗：${fetch.stdout}`);
@@ -447,7 +453,7 @@ export default function board(pi: ExtensionAPI) {
 			const title = `[${env.name}] ${params.title}`;
 			if (!ctx.hasUI) return text("沒有互動介面，無法請使用者核准 push 與開 PR。");
 			const ok = await ctx.ui.confirm(
-				`開 ${env.name} PR：${r.project} ${r.branch} → ${env.base}`,
+				`開 ${env.name} PR：${r.project} ${r.branch} → ${env.base}（${provider.name}）`,
 				`${title}\n+${size.added} / -${size.deleted}，${size.files} 個檔案（上限 ${limit.maxLines} 行 / ${limit.maxFiles} 檔）\n閘門：通過${
 					gate.reqChecks ? `　需求檢查：${gate.reqChecks.passed}/${gate.reqChecks.total}` : "　（沒有自動化的需求檢查）"
 				}\n\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}\n\n${params.body.split("\n").slice(0, 15).join("\n")}`,
@@ -458,15 +464,14 @@ export default function board(pi: ExtensionAPI) {
 
 			const push = await exec("git", ["-C", wt, "push", "-u", "origin", `HEAD:${r.branch}`], { timeout: 120_000 });
 			if (push.code !== 0) return text(`push 失敗：${push.stdout}`);
-			const bodyFile = join(tmpdir(), `pi-atrium-pr-${process.pid}-${Date.now()}.md`);
-			writeFileSync(bodyFile, `${params.body}\n\n${prFooter(r, env.name, gate.commit, gate.reqChecks)}`, { mode: 0o600 });
-			const gh = await exec(
-				"gh",
-				["pr", "create", "--base", env.base, "--head", r.branch, "--title", title, "--body-file", bodyFile],
-				{ cwd: wt, timeout: 120_000 },
+			const created = await callProvider<{ url?: unknown }>(
+				provider,
+				"create_pr",
+				{ dir: wt, base: env.base, head: r.branch, title, body: `${params.body}\n\n${prFooter(r, env.name, gate.commit, gate.reqChecks)}` },
+				ctx,
 			);
-			const url = gh.stdout.trim().split("\n").filter(Boolean).at(-1) ?? "";
-			if (gh.code !== 0 || !/^https?:\/\//.test(url)) return text(`分支已 push，但 gh pr create 失敗：${gh.stdout}`);
+			const url = created.ok && typeof created.data.url === "string" ? created.data.url : "";
+			if (!/^https?:\/\//.test(url)) return text(`分支已 push，但開 PR 失敗：${created.ok ? `沒有拿到網址：${JSON.stringify(created.data)}` : created.error}`);
 
 			const now = new Date().toISOString();
 			r.prs[env.name] = { url, base: env.base, opened: now, lines: size.lines, files: size.files, commit: gate.commit };
@@ -568,7 +573,7 @@ export default function board(pi: ExtensionAPI) {
 					: hcSend(
 							pi,
 							`owner-${r.project}`,
-							`使用者決定殺掉 ${r.id}（${params.reason}）。請停掉它的 worker，關閉還開著的 PR（gh pr close），問使用者要不要移除 worktree；如果是因為 agent 做不到，用 impossible 記下來。`,
+							`使用者決定殺掉 ${r.id}（${params.reason}）。請停掉它的 worker，關閉還開著的 PR（會跳確認視窗請使用者核准），問使用者要不要移除 worktree；如果是因為 agent 做不到，用 impossible 記下來。`,
 						);
 			return text(`已殺掉 ${r.project}/${r.id}。${sent}`);
 		},
@@ -616,8 +621,9 @@ export default function board(pi: ExtensionAPI) {
 			} else if (stage.type === "wait") {
 				const pr = r.prs[stage.pr!];
 				if (!pr) return text(`${stage.pr} 的 PR 還沒開。`);
-				const state = await prState(pr.url);
-				if (state === undefined) return text(`查不到 ${pr.url} 的狀態（gh 失敗），請確認 gh 已登入。`);
+				const st = await prState(dir ?? r.projectPath, f.project.config.provider, pr.url, ctx);
+				if ("error" in st) return text(`查不到 ${pr.url} 的狀態。${st.error}`);
+				const state = st.state;
 				if (state !== "MERGED") return text(`${pr.url} 的狀態是 ${state}，還沒 merge。merge 之後再呼叫一次。`);
 				note = "PR 已 merge";
 			} else if (stage.type === "hook") {

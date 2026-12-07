@@ -35,7 +35,7 @@ export const BASH_RULES: BashRule[] = [
 		id: "secrets",
 		label: "讀寫機密檔（.env、金鑰、雲端憑證）",
 		pattern:
-			/(^|[\s'"=/<>])\.env(?!\.(example|sample|template|dist)\b)(\.[\w.-]+)?(\s|$|['"])|\.aws\/(credentials|config|sso)|\.ssh\/|\.netrc\b|\.docker\/config\.json|\.config\/gh\/|\.pi\/agent\/auth\.json|\.pi\/(atrium|kit)\.env|\bmaster\.key\b|config\/credentials\/[\w.-]+\.key\b|\.(pem|p12|pfx)\b|\bid_(rsa|ed25519|ecdsa)\b|\bsecurity\s+find-(generic|internet)-password\b|\bcredentials:(show|edit)\b|\bprintenv\b|^\s*env\s*($|\|)/,
+			/(^|[\s'"=/<>])\.env(?!\.(example|sample|template|dist)\b)(\.[\w.-]+)?(\s|$|['"])|\.aws\/(credentials|config|sso)|\.ssh\/|\.netrc\b|\.docker\/config\.json|\.config\/gh\/|\.pi\/agent\/auth\.json|\.pi\/(atrium|kit|atrium-credentials)\.env|\bmaster\.key\b|config\/credentials\/[\w.-]+\.key\b|\.(pem|p12|pfx)\b|\bid_(rsa|ed25519|ecdsa)\b|\bsecurity\s+find-(generic|internet)-password\b|\bcredentials:(show|edit)\b|\bprintenv\b|^\s*env\s*($|\|)/,
 	},
 	{
 		id: "cloud-cli",
@@ -45,9 +45,9 @@ export const BASH_RULES: BashRule[] = [
 	},
 	{
 		id: "github-write",
-		label: "在 GitHub 上做寫入動作",
+		label: "在 GitHub、GitLab 上做寫入動作",
 		pattern:
-			/\bgh\s+(repo\s+(create|delete|edit|rename|archive|fork)|pr\s+(create|merge|close|edit|comment|review)|issue\s+(create|close|delete|edit|comment)|release|secret|variable|workflow\s+(run|enable|disable)|run\s+(rerun|cancel|delete)|gist|ssh-key|auth\s+(token|refresh)|api\b.*(-X|--method)\s*(POST|PUT|PATCH|DELETE))\b/,
+			/\bglab\s+(mr\s+(create|merge|close|approve|update|note|delete)|repo\s+(create|delete|archive|fork)|release|variable|auth\s+login|api\b.*(-X|--method)\s*(POST|PUT|PATCH|DELETE))\b|\bgh\s+(repo\s+(create|delete|edit|rename|archive|fork)|pr\s+(create|merge|close|edit|comment|review)|issue\s+(create|close|delete|edit|comment)|release|secret|variable|workflow\s+(run|enable|disable)|run\s+(rerun|cancel|delete)|gist|ssh-key|auth\s+(token|refresh)|api\b.*(-X|--method)\s*(POST|PUT|PATCH|DELETE))\b/,
 	},
 	{
 		id: "exfiltration",
@@ -67,7 +67,7 @@ export const BASH_RULES: BashRule[] = [
 		id: "protected-config",
 		label: "用 shell 改 pi-atrium、pi 設定、專案記憶或 herdr 設定",
 		pattern:
-			/(\.pi\/(memory|atrium|atrium-state|atrium\.env|kit|kit-state|kit\.env|board|agent|impossible\.json)|herdr-core\/|herdr-app\/)[^|;&]*(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)|(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)[^|;&]*(\.pi\/(memory|atrium|atrium-state|atrium\.env|kit|kit-state|kit\.env|board|agent|impossible\.json)|herdr-core\/|herdr-app\/)|\bpi\s+(install|remove|uninstall|update|config)\b/,
+			/(\.pi\/(memory|atrium|atrium-state|atrium-plugins|atrium\.env|atrium-credentials\.env|kit|kit-state|kit\.env|board|agent|impossible\.json)|herdr-core\/|herdr-app\/)[^|;&]*(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)|(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)[^|;&]*(\.pi\/(memory|atrium|atrium-state|atrium-plugins|atrium\.env|atrium-credentials\.env|kit|kit-state|kit\.env|board|agent|impossible\.json)|herdr-core\/|herdr-app\/)|\bpi\s+(install|remove|uninstall|update|config)\b/,
 	},
 ];
 
@@ -77,7 +77,7 @@ export function isSecretPath(abs: string): boolean {
 	if (/(^|\/)\.env(\.[\w.-]+)?$/.test(abs) && !/\.env\.(example|sample|template|dist)$/.test(abs)) return true;
 	if (/\.(pem|p12|pfx|key)$/.test(abs) || /(^|\/)id_(rsa|ed25519|ecdsa)(\.pub)?$/.test(abs)) return true;
 	if (/(^|\/)config\/master\.key$/.test(abs) || /(^|\/)config\/credentials\/[^/]+\.key$/.test(abs)) return true;
-	const homeSecrets = [".aws", ".ssh", ".netrc", ".docker/config.json", ".config/gh", ".pi/agent/auth.json", ".pi/atrium.env", ".pi/kit.env", ".kube", ".gnupg"];
+	const homeSecrets = [".aws", ".ssh", ".netrc", ".docker/config.json", ".config/gh", ".pi/agent/auth.json", ".pi/atrium.env", ".pi/kit.env", ".pi/atrium-credentials.env", ".kube", ".gnupg"];
 	return homeSecrets.some((p) => isWithin(abs, join(home, p)));
 }
 

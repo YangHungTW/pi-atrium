@@ -22,20 +22,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import {
-	absPath,
-	appendLedger,
-	BOARD_DIR,
-	expandHome,
-	getRole,
-	IMPOSSIBLE_FILE,
-	isWithin,
-	ATRIUM_HOME,
-	LEDGER_DIR,
-	MEMORY_ROOT,
-	STATE_DIR,
-	TASKS_ROOT,
-} from "./lib/common.ts";
+import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, expandHome, getRole, IMPOSSIBLE_FILE, isWithin, LEDGER_DIR, MEMORY_ROOT, PLUGINS_DIR, STATE_DIR, TASKS_ROOT } from "./lib/common.ts";
 import { BASH_RULES, isSecretPath } from "./lib/rules.ts";
 
 export const BACKUP_DIR = join(STATE_DIR, "backups");
@@ -59,6 +46,7 @@ export function adminZones(): string[] {
 		expandHome(process.env.PI_ATRIUM_ENV ?? join(homedir(), ".pi", "atrium.env")),
 		join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "herdr-core"),
 		herdrAppHome(),
+		PLUGINS_DIR,
 		...extra,
 	];
 }
@@ -82,6 +70,7 @@ function impact(abs: string): string | undefined {
 	if (abs === join(a, "settings.json")) return "⚠ 全域 pi 設定：會影響所有 agent，packages 欄位會載入新的程式";
 	if (abs === join(a, "SYSTEM.md")) return "⚠ 這會取代所有 agent 的系統提示，包括 pi-atrium 的角色規則";
 	if (abs === join(a, "APPEND_SYSTEM.md") || abs.endsWith("/AGENTS.md")) return "這會加進所有 agent 的系統提示";
+	if (isWithin(abs, PLUGINS_DIR)) return "⚠ PR 外掛：會用你的憑證連到 PR 平台；第一次執行前還會再請你核准一次";
 	if (abs === join(a, "mcp.json")) return "⚠ 全域 MCP：每個 agent 都會連上這些服務";
 	if (isWithin(abs, join(a, "skills")) || isWithin(abs, join(homedir(), ".agents", "skills"))) return "全域 skill：所有 agent 都看得到";
 	return undefined;

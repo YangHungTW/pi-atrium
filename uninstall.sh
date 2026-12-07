@@ -21,8 +21,8 @@ done
 rm -rf "$ATRIUM_HOME"
 echo "已移除 pi-atrium。"
 if [ "$PURGE" = 1 ]; then
-  rm -rf "$HOME/.pi/memory" "$HOME/.pi/ledger" "$HOME/.pi/board" "$HOME/.pi/atrium-state" "${PI_ATRIUM_ENV:-$HOME/.pi/atrium.env}"
-  echo "也已刪除記憶、看板、紀錄、核准紀錄和 atrium.env。"
+  rm -rf "$HOME/.pi/memory" "$HOME/.pi/ledger" "$HOME/.pi/board" "$HOME/.pi/atrium-state" "${PI_ATRIUM_ENV:-$HOME/.pi/atrium.env}" "${PI_ATRIUM_CREDENTIALS:-$HOME/.pi/atrium-credentials.env}"
+  echo "也已刪除記憶、看板、紀錄、核准紀錄、atrium.env 和 atrium-credentials.env。"
 else
-  echo "保留了 ~/pi-tasks、~/.pi/memory、~/.pi/board、~/.pi/ledger、~/.pi/atrium.env 和 ~/.pi/agent/AGENTS.md（要一起刪請加 --purge）。"
+  echo "保留了 ~/pi-tasks、~/.pi/memory、~/.pi/board、~/.pi/ledger、~/.pi/atrium.env、~/.pi/atrium-credentials.env、~/.pi/atrium-plugins 和 ~/.pi/agent/AGENTS.md（要一起刪請加 --purge）。"
 fi

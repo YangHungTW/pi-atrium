@@ -13,11 +13,13 @@
  *   "environments": [ { "name": "staging", "base": "staging" }, { "name": "prod", "base": "main" } ],
  *   "prLimit": { "maxLines": 400, "maxFiles": 20, "exclude": ["*.lock", "db/schema.rb"] },
  *   "flow": [ ... ]   optional, see lib/flow.ts; when present, it decides the environments
+ *   "provider": "gitlab"   optional, see lib/providers.ts; default: from the origin remote
  * }
  */
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { defaultFlow, flowEnvironments, parseFlow, type Stage } from "./flow.ts";
+import { parseProviderSetting, type ProviderSetting } from "./providers.ts";
 
 export interface GateConfig {
 	commands: string[];
@@ -44,6 +46,8 @@ export interface ProjectConfig {
 	flow: Stage[];
 	/** true: written in the settings file (needs the person's approval); false: derived from environments. */
 	flowWritten: boolean;
+	/** Where PRs are opened (undefined: detect from the remote). */
+	provider?: ProviderSetting;
 }
 
 export const DEFAULT_PR_LIMIT: PrLimit = {
@@ -113,6 +117,9 @@ export async function loadProject(exec: Exec, dir: string): Promise<LoadedProjec
 		flow: defaultFlow(environments),
 		flowWritten: false,
 	};
+	const provider = parseProviderSetting((raw as { provider?: unknown }).provider);
+	if (provider && "error" in provider) return { file, config, mainRoot: main, error: `${file}：${provider.error}` };
+	if (provider) config.provider = provider;
 	if ((raw as { flow?: unknown }).flow !== undefined) {
 		const parsed = parseFlow((raw as { flow?: unknown }).flow);
 		if ("error" in parsed) return { file, config, mainRoot: main, error: `${file}：${parsed.error}` };

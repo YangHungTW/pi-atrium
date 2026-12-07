@@ -50,7 +50,7 @@ sh("git add . && git commit -qm init && git push -q origin main && git push -q o
 writeFileSync(`${SHOP}/README.md`, "# Shop\n");
 sh("git add . && git commit -qm 'Revert \"bad change\"' --allow-empty && git push -q origin main", SHOP);
 mkdirSync(`${SHOP}/.pi-task`, { recursive: true });
-writeFileSync(`${SHOP}/.pi-task/project.json`, JSON.stringify({ gate: { commands: ["test -f README.md"] } }));
+writeFileSync(`${SHOP}/.pi-task/project.json`, JSON.stringify({ provider: "github", gate: { commands: ["test -f README.md"] } }));
 
 let failures = 0;
 const check = (name, cond, extra = "") => {

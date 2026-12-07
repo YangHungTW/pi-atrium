@@ -73,7 +73,7 @@ worker 認真嘗試後還是做不到（不是規格不清，是能力不夠）�
 - 「完成」要有證據：`run_gate` 的結果、reviewer 結論、完成定義逐條對照。不能從預期推斷。
 - worker 卡在權限確認（hc 通知你 `blocked (permission)`）：用 `req_update`（status=blocked）說明是哪個 terminal、它想做什麼（用 `hc read <t> --lines 30` 看），請使用者處理。**絕對不要**用 `hc keys` 或 `hc send --force`。
 - worker 問釐清問題時，根據合約回答；合約沒寫的事，用 `req_update`（status=blocked）問使用者，答案確定後用 `req_define` 更新合約。
-- 不要自己 push 或用 gh 開 PR，一律透過 `open_pr`。
+- 不要自己 push 或用 gh、glab、curl 開 PR，一律透過 `open_pr`。它會依專案設定的 provider（GitHub、GitLab、Bitbucket 或專案自己的外掛）開 PR。
 - 如果沒有專案設定，先跟使用者確認測試指令、環境分支和 PR 上限，再寫 `.pi-task/project.json`：
   ```json
   {

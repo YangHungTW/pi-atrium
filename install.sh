@@ -66,10 +66,14 @@ export PATH="$BIN_DIR:$HOME/.local/bin:$PATH"
 # 1. prerequisites -------------------------------------------------------------
 say "檢查必要工具"
 for cmd in git node npm; do command -v "$cmd" >/dev/null || die "缺少 ${cmd}，請先安裝"; done
+# PR platforms: GitHub needs gh, GitLab needs glab, Bitbucket needs a token in atrium-credentials.env
 if ! command -v gh >/dev/null; then
-  warn "沒有 GitHub CLI（gh）。負責人開 PR 需要它：brew install gh && gh auth login"
+  warn "沒有 GitHub CLI（gh）。GitHub 專案開 PR 需要它：brew install gh && gh auth login"
 elif ! gh auth status >/dev/null 2>&1; then
-  warn "gh 還沒登入，負責人開不了 PR。請執行：gh auth login"
+  warn "gh 還沒登入，GitHub 專案開不了 PR。請執行：gh auth login"
+fi
+if ! command -v glab >/dev/null; then
+  warn "沒有 GitLab CLI（glab）。只有 GitLab 專案需要：brew install glab && glab auth login"
 fi
 node_v="$(node -p 'process.versions.node')"
 version_ge "$node_v" "$NODE_MIN" || die "pi 需要 Node $NODE_MIN 以上，目前是 $node_v"
@@ -280,6 +284,20 @@ fi
 mkdir -p "$PI_AGENT_DIR"
 mkdir -p "$HOME/.pi/memory" "$HOME/.pi/ledger" "$HOME/.pi/atrium-state" "$HOME/.pi/board" "${PI_ATRIUM_TASKS_ROOT:-$HOME/pi-tasks}"
 chmod 700 "$HOME/.pi/memory" "$HOME/.pi/ledger" "$HOME/.pi/atrium-state" "$HOME/.pi/board"
+CREDS="${PI_ATRIUM_CREDENTIALS:-$HOME/.pi/atrium-credentials.env}"
+if [ ! -f "$CREDS" ]; then
+  (umask 077; cat >"$CREDS" <<'CREDS_EOF'
+# Tokens for PR providers. Only the providers read this file; agents need your approval to read it.
+# Bitbucket Cloud: an Atlassian API token with pull request read/write
+# BITBUCKET_EMAIL=you@example.com
+# BITBUCKET_API_TOKEN=
+# Bitbucket Data Center / Server: an HTTP access token with repository write
+# BITBUCKET_DC_TOKEN=
+CREDS_EOF
+  )
+  ok "已建立 ${CREDS}（權限 600，用 Bitbucket 時填 token）"
+fi
+chmod 600 "$CREDS"
 
 # /share uploads the whole session (client code, command output) without asking.
 # Pointing it at "radius" (which needs a separate login and never falls back to a gist)

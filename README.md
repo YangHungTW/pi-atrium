@@ -191,7 +191,33 @@
 
 - 關卡一定依序完成；`id` 可以省略，會自動產生。
 - 寫錯或不認得的欄位會直接報錯，不會默默忽略。
-- 外部系統（GitLab、Bitbucket、Jira、Linear、外部 reviewer 核准、部署檢查、release 分支、企業預設）之後會以外掛和 preset 加進來。
+- PR 平台見下一節。工單系統（Jira、Linear）、外部 reviewer 核准、部署檢查、release 分支、企業預設之後會加進來。
+
+### PR 平台
+
+`open_pr` 開 PR、`stage_done` / `req_update done` 查 merge 狀態，都透過 PR 外掛。內建四個，沒設定時依 origin remote 的網域判斷：
+
+| provider | 平台 | 認證 |
+| --- | --- | --- |
+| `github` | github.com、GitHub Enterprise | `gh auth login` |
+| `gitlab` | gitlab.com、自架 GitLab | `glab auth login` |
+| `bitbucket` | Bitbucket Cloud（bitbucket.org） | `~/.pi/atrium-credentials.env`：`BITBUCKET_EMAIL`、`BITBUCKET_API_TOKEN` |
+| `bitbucket-dc` | Bitbucket Data Center / Server | `~/.pi/atrium-credentials.env`：`BITBUCKET_DC_TOKEN` |
+
+判斷不出來（例如公司自架的網域）時，在專案設定指定：
+
+```json
+"provider": { "name": "bitbucket-dc", "url": "https://bitbucket.example.com" }
+```
+
+**自己的外掛**：放一個可執行檔在 `~/.pi/atrium-plugins/pr/<名稱>`，專案設定寫 `"provider": "<名稱>"`。介面：
+
+- 執行 `<外掛> create_pr` 或 `<外掛> pr_status`，stdin 是一個 JSON 物件，stdout 回一個 JSON 物件，成功 exit 0，失敗時原因寫在 stderr
+- `create_pr` 收到 `{ dir, remote, base, head, title, body, options }`，回 `{ "url": "..." }`
+- `pr_status` 收到 `{ dir, remote, url, options }`，回 `{ "state": "OPEN" | "MERGED" | "CLOSED" }`
+- `options` 是專案設定裡的 provider（例如 `url`）
+
+內建外掛的寫法可以參考 `plugins/pr/`。
 
 ## 角色
 
@@ -246,6 +272,12 @@
 - push 和開 PR 只能透過 `open_pr`，每次都要你核准；手動 `git push`、`gh pr create` 也會被攔。
 - 「某個環境驗證通過」和「殺掉」只能由你在總管那裡確認（`req_verify`、`req_kill` 會跳確認視窗），agent 的回報不算數。前一個環境沒驗證，下一個環境的 PR 開不了。
 - PR 超過大小上限就不開，必須拆需求。
+
+### PR 外掛與 token
+
+- token 放在 `~/.pi/atrium-credentials.env`（權限 600），只有外掛自己會讀；agent 要讀這個檔會跳確認。token 不會出現在專案設定、repo 或指令參數裡。
+- 你自己的外掛會用你的憑證連到 PR 平台，所以每個外掛檔第一次執行前會列出內容等你核准，內容一改就要重新核准。agent 不能寫進 `~/.pi/atrium-plugins`；管理員可以，但每個寫入都要你核准。
+- 不管用哪個平台，push 和開 PR 每次都要你核准；手動 `glab mr create`、`gh pr create` 一樣會被攔。
 
 ### 流程要先核准
 

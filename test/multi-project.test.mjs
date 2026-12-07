@@ -58,7 +58,7 @@ sh("git add . && git commit -qm init && git push -q origin main && git push -q o
 mkdirSync(`${SHOP}/.pi-task`, { recursive: true });
 writeFileSync(
 	`${SHOP}/.pi-task/project.json`,
-	JSON.stringify({ gate: { commands: ["test -f README.md"] }, prLimit: { maxLines: 100, maxFiles: 5 } }),
+	JSON.stringify({ provider: "github", gate: { commands: ["test -f README.md"] }, prLimit: { maxLines: 100, maxFiles: 5 } }),
 );
 mkdirSync(`${ROOT}/blog`, { recursive: true });
 sh("git init -q -b main", `${ROOT}/blog`);

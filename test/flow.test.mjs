@@ -51,7 +51,7 @@ writeFileSync(`${SHOP}/README.md`, "# Shop\n");
 sh("git add . && git commit -qm init && git push -q origin main", SHOP);
 mkdirSync(`${SHOP}/.pi-task`, { recursive: true });
 const setFlow = (flow) =>
-	writeFileSync(`${SHOP}/.pi-task/project.json`, JSON.stringify({ gate: { commands: ["test -f README.md"] }, flow }));
+	writeFileSync(`${SHOP}/.pi-task/project.json`, JSON.stringify({ provider: "github", gate: { commands: ["test -f README.md"] }, flow }));
 
 // one PR straight to main, plan approval first, a hook to tell QA, done when merged
 const FLOW = [
@@ -227,7 +227,7 @@ check("risky hook asks before running", o5.dialogs[1]?.title.includes("有風險
 check("denied hook does not run, stage not done", o5.results[1].text.includes("沒有核准這個指令") && !board("20261207-gamma").stages, o5.results[1].text);
 
 // 6. projects without a flow behave as before -----------------------------------------------
-writeFileSync(`${SHOP}/.pi-task/project.json`, JSON.stringify({ gate: { commands: ["test -f README.md"] } }));
+writeFileSync(`${SHOP}/.pi-task/project.json`, JSON.stringify({ provider: "github", gate: { commands: ["test -f README.md"] } }));
 const o6 = await run("owner", SHOP, [call("req_update", { id: "20261207-delta", status: "planning", title: "Delta", note: "n" })], { terminal: "t2" });
 check("default flow needs no approval, starts at the staging PR", o6.dialogs.length === 0 && board("20261207-delta").stage?.id === "staging-pr", o6.results[0].text);
 

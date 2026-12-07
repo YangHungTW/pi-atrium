@@ -9,7 +9,7 @@
  * Every decision is written to the ledger.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { absPath, appendLedger, BOARD_DIR, getRole, IMPOSSIBLE_FILE, isWithin, ATRIUM_HOME, MEMORY_ROOT, STATE_DIR } from "./lib/common.ts";
+import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, getRole, IMPOSSIBLE_FILE, isWithin, MEMORY_ROOT, PLUGINS_DIR, STATE_DIR } from "./lib/common.ts";
 import { BASH_RULES, isSecretPath } from "./lib/rules.ts";
 
 export { BASH_RULES, isSecretPath } from "./lib/rules.ts";
@@ -55,9 +55,9 @@ export default function permissionGate(pi: ExtensionAPI) {
 			const raw = String((event.input as { path?: unknown }).path ?? "");
 			const target = absPath(ctx.cwd, raw);
 
-			if (isWithin(target, STATE_DIR) || isWithin(target, ATRIUM_HOME) || isWithin(target, BOARD_DIR) || target === IMPOSSIBLE_FILE) {
+			if (isWithin(target, STATE_DIR) || isWithin(target, ATRIUM_HOME) || isWithin(target, PLUGINS_DIR) || isWithin(target, BOARD_DIR) || target === IMPOSSIBLE_FILE) {
 				appendLedger({ type: "gate", rule: "self-protect", decision: "blocked", detail: target });
-					return { block: true, reason: "pi-atrium 本身、核准紀錄和需求看板不能由 agent 直接修改（看板請用 req_update）。" };
+					return { block: true, reason: "pi-atrium 本身、外掛、核准紀錄和需求看板不能由 agent 直接修改（看板請用 req_update）。" };
 			}
 			if (isWithin(target, MEMORY_ROOT)) {
 				appendLedger({ type: "gate", rule: "memory-direct", decision: "blocked", detail: target });

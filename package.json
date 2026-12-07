@@ -1,6 +1,6 @@
 {
   "name": "pi-atrium",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Multi-project workflow for the pi coding agent on herdr-core: a dispatcher, one owner per project, a worktree and worker per requirement, staged PRs, permission gate, project memory, ledger.",
   "private": true,
   "type": "module",

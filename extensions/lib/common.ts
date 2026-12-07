@@ -20,6 +20,10 @@ export const ATRIUM_HOME = process.env.PI_ATRIUM_HOME ?? join(homedir(), ".pi", 
 export const MEMORY_ROOT = process.env.PI_ATRIUM_MEMORY ?? join(homedir(), ".pi", "memory");
 export const LEDGER_DIR = process.env.PI_ATRIUM_LEDGER ?? join(homedir(), ".pi", "ledger");
 export const STATE_DIR = process.env.PI_ATRIUM_STATE ?? join(homedir(), ".pi", "atrium-state");
+/** Your own plugins (PR providers...): <PLUGINS_DIR>/pr/<name>. Run only after you approve each file. */
+export const PLUGINS_DIR = process.env.PI_ATRIUM_PLUGINS ?? join(homedir(), ".pi", "atrium-plugins");
+/** Tokens for plugins (Bitbucket...). Read by the plugins themselves, never by the model. */
+export const CREDENTIALS_FILE = process.env.PI_ATRIUM_CREDENTIALS ?? join(homedir(), ".pi", "atrium-credentials.env");
 /** Tasks the agents could not do yet, kept outside client repos. */
 export const IMPOSSIBLE_FILE = process.env.PI_ATRIUM_IMPOSSIBLE ?? join(homedir(), ".pi", "impossible.json");
 /** Cross-project requirement board: <BOARD_DIR>/<project>/<requirement id>.json */
