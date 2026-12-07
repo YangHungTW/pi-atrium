@@ -8,10 +8,10 @@ PURGE=0
 [ "${1:-}" = "--purge" ] && PURGE=1
 
 if command -v pi >/dev/null; then pi remove "$KIT_HOME" 2>/dev/null || true; fi
-for b in pi-dispatcher pi-owner pi-lead pi-worker pi-reviewer pi-assistant; do
+for b in pi-dispatcher pi-owner pi-lead pi-worker pi-reviewer pi-assistant pi-admin; do
   [ -L "$BIN_DIR/$b" ] && rm -f "$BIN_DIR/$b"
 done
-for t in pi-owner pi-worker pi-worker-fast pi-reviewer pi-assistant; do
+for t in pi-owner pi-worker pi-worker-fast pi-reviewer pi-assistant pi-admin; do
   f="$HC_TEMPLATES/$t.md"
   if [ -f "$f" ] && grep -qF "$KIT_HOME/bin" "$f"; then
     rm -f "$f"

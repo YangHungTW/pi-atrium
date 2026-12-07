@@ -6,12 +6,14 @@ import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 
-export type Role = "dispatcher" | "owner" | "worker" | "reviewer" | "assistant" | "solo";
+export type Role = "dispatcher" | "owner" | "worker" | "reviewer" | "assistant" | "admin" | "solo";
 
-/** Role comes from the launcher (pi-dispatcher / pi-owner / pi-worker / pi-reviewer / pi-assistant). Plain `pi` is "solo". */
+const ROLES: readonly Role[] = ["dispatcher", "owner", "worker", "reviewer", "assistant", "admin"];
+
+/** Role comes from the launcher (pi-dispatcher, pi-owner, pi-worker, pi-reviewer, pi-assistant, pi-admin). Plain `pi` is "solo". */
 export function getRole(): Role {
-	const r = process.env.PI_KIT_ROLE;
-	return r === "dispatcher" || r === "owner" || r === "worker" || r === "reviewer" || r === "assistant" ? r : "solo";
+	const r = process.env.PI_KIT_ROLE as Role | undefined;
+	return r && ROLES.includes(r) ? r : "solo";
 }
 
 export const KIT_HOME = process.env.PI_KIT_HOME ?? join(homedir(), ".pi", "kit");

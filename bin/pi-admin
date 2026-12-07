@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Admin: changes global settings and skills; every write and command waits for your approval.
+set -euo pipefail
+# resolve the symlink in ~/.local/bin without readlink -f (missing on older macOS)
+self="$0"
+while [ -L "$self" ]; do
+  target="$(readlink "$self")"
+  case "$target" in /*) self="$target" ;; *) self="$(dirname "$self")/$target" ;; esac
+done
+. "$(cd "$(dirname "$self")" && pwd)/pi-kit-env.sh"
+export PI_KIT_ROLE=admin
+run_pi "${PI_ADMIN_MODEL:-${PI_OWNER_MODEL:-${PI_LEAD_MODEL:-}}}" "$@"

@@ -49,6 +49,7 @@ const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean
 	worker: { kit: ["memory_read", "run_gate"], noEdit: false, noWrite: false },
 	reviewer: { kit: ["memory_read", "run_gate"], noEdit: true, noWrite: false },
 	assistant: { kit: ["task_update"], noEdit: false, noWrite: false },
+	admin: { kit: ["task_update"], noEdit: false, noWrite: false },
 };
 
 const LABEL: Record<Role, string> = {
@@ -57,6 +58,7 @@ const LABEL: Record<Role, string> = {
 	worker: "WORKER",
 	reviewer: "REVIEWER",
 	assistant: "助理",
+	admin: "管理員",
 	solo: "SOLO",
 };
 
@@ -94,7 +96,7 @@ export default function roles(pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (role === "solo" || role === "worker" || role === "assistant") {
+		if (role === "solo" || role === "worker" || role === "assistant" || role === "admin") {
 			if (role !== "solo" && KIT_TOOLS.includes(event.toolName) && !ROLE_TOOLS[role].kit.includes(event.toolName)) {
 				return { block: true, reason: `${LABEL[role]} 不能使用 ${event.toolName}。` };
 			}

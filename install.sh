@@ -2,7 +2,7 @@
 # pi-kit installer: pi + herdr-core + the pi-kit package. Models come from any provider pi
 # supports (Amazon Bedrock, Anthropic, OpenAI, OpenRouter...), or from pi's own defaults.
 # Roles: pi-dispatcher (you talk to it) -> pi-owner (one per project) -> pi-worker / pi-reviewer,
-#        and pi-assistant for tasks that belong to no project.
+#        pi-assistant for tasks that belong to no project, pi-admin for global settings and skills.
 #
 #   ./install.sh                 interactive
 #   ./install.sh --with-app      also install the Herdr App (GUI)
@@ -130,10 +130,10 @@ chmod +x "$KIT_HOME"/bin/pi-*
 ok "檔案已複製"
 
 mkdir -p "$BIN_DIR"
-for b in pi-dispatcher pi-owner pi-worker pi-reviewer pi-assistant; do ln -sfn "$KIT_HOME/bin/$b" "$BIN_DIR/$b"; done
+for b in pi-dispatcher pi-owner pi-worker pi-reviewer pi-assistant pi-admin; do ln -sfn "$KIT_HOME/bin/$b" "$BIN_DIR/$b"; done
 # remove the launcher of the old single-project layout
 if [ -L "$BIN_DIR/pi-lead" ]; then rm -f "$BIN_DIR/pi-lead"; fi
-ok "啟動指令：$BIN_DIR/{pi-dispatcher,pi-owner,pi-worker,pi-reviewer,pi-assistant}"
+ok "啟動指令：$BIN_DIR/{pi-dispatcher,pi-owner,pi-worker,pi-reviewer,pi-assistant,pi-admin}"
 case ":$ORIG_PATH:" in
   *":$BIN_DIR:"*) ;;
   *) warn "$BIN_DIR 不在你的 PATH。請加到 ~/.zprofile（macOS）或 ~/.profile：export PATH=\"$BIN_DIR:\$PATH\"" ;;
@@ -162,6 +162,7 @@ else
   fast=""
   review=""
   assistant=""
+  admin=""
   if [ "$provider" = "amazon-bedrock" ]; then
     profile="$(ask "AWS profile" "${AWS_PROFILE:-default}")"
     def_region="${AWS_REGION:-}"
@@ -194,6 +195,7 @@ else
     fast="$(ask "Fast worker 模型（機械性工作，建議便宜）" "${PI_FAST_MODEL:-$worker}")"
     review="$(ask "Reviewer 模型（建議跟負責人一樣）" "${PI_REVIEW_MODEL:-$owner}")"
     assistant="$(ask "助理模型（無專案任務：查資料、整理、維運）" "${PI_ASSISTANT_MODEL:-$worker}")"
+    admin="$(ask "管理員模型（全域設定與 skills，建議跟負責人一樣）" "${PI_ADMIN_MODEL:-$owner}")"
   fi
   projects="$(ask "專案根目錄（底下每個 git repo 就是一個專案，可用 : 分隔多個）" "${PI_KIT_PROJECTS_ROOT:-$HOME/projects}")"
 
@@ -214,6 +216,9 @@ else
     echo "export PI_FAST_MODEL='$fast'"
     echo "export PI_REVIEW_MODEL='$review'"
     echo "export PI_ASSISTANT_MODEL='$assistant'"
+    echo "export PI_ADMIN_MODEL='$admin'"
+    echo "# Extra folders the admin may change (each change still needs your approval), colon-separated."
+    echo "export PI_KIT_ADMIN_ZONES='${PI_KIT_ADMIN_ZONES:-}'"
     echo "# How many PRs may wait for your verification before owners stop opening new ones."
     echo "export PI_KIT_MAX_AWAITING='${PI_KIT_MAX_AWAITING:-3}'"
   } >"$KIT_ENV"
@@ -244,7 +249,7 @@ if command -v hc >/dev/null || [ -d "$(dirname "$HC_TEMPLATES")" ]; then
     fi
     mv "$tmp" "$dest"
   done
-  ok "templates：pi-owner、pi-worker、pi-worker-fast、pi-reviewer、pi-assistant"
+  ok "templates：pi-owner、pi-worker、pi-worker-fast、pi-reviewer、pi-assistant、pi-admin"
 fi
 
 # 8. global AGENTS.md, memory, ledger, safer pi settings ---------------------------
@@ -278,7 +283,7 @@ say "驗證"
 . "$KIT_ENV"
 if [ -n "${PI_KIT_PROVIDER:-}" ]; then
   models="$(pi --list-models "$PI_KIT_PROVIDER" 2>/dev/null || true)"
-  for var in PI_OWNER_MODEL PI_DISPATCHER_MODEL PI_WORKER_MODEL PI_FAST_MODEL PI_REVIEW_MODEL PI_ASSISTANT_MODEL; do
+  for var in PI_OWNER_MODEL PI_DISPATCHER_MODEL PI_WORKER_MODEL PI_FAST_MODEL PI_REVIEW_MODEL PI_ASSISTANT_MODEL PI_ADMIN_MODEL; do
     val="${!var:-}"
     [ -z "$val" ] && continue
     if printf '%s' "$models" | grep -qiF "$val"; then ok "$var=$val"
@@ -317,7 +322,8 @@ cat <<DONE
   1. 在 Herdr App 開一個分頁執行 pi-dispatcher（總管）
      （或在終端機：hc run --name dispatcher pi-dispatcher，再用 hc attach dispatcher 接上）
   2. 直接跟總管說需求。專案的事交給該專案的負責人（owner-<專案>）；
-     不屬於任何專案的事（查資料、整理檔案、腳本、維運）由助理在 ~/pi-tasks/ 裡直接做
+     不屬於任何專案的事（查資料、整理檔案、腳本、維運）由助理在 ~/pi-tasks/ 裡直接做；
+     全域設定與 skills 由管理員處理，每個變更都要你核准
   3. 負責人每次切換階段、卡住或需要你決定時，都會經由總管回報
   4. staging 驗證沒問題時告訴總管，它會請你確認，之後才會開 prod PR
   5. /status 先看等你處理的事；/metrics 每週看一次三個訊號；/impossible 看 agent 還做不到的事

@@ -10,6 +10,7 @@
 - **驗證是瓶頸，所以有背壓**：等你驗證的 PR 太多時，就不再開新的。
 - **實驗要能殺掉**：不確定的點子用實驗的方式做，附指標、殺掉日期和影響範圍，到期由你決定留或殺。
 - 負責人每次切換階段、卡住或需要你決定時，都會經由總管回報。所有需求都在跨專案看板上。
+- **全域設定與 skills 由管理員處理**，它做的每一件事都要你核准。
 - 危險操作、push 與開 PR、環境驗證、記憶寫入，一律由你核准。
 
 ```
@@ -17,7 +18,8 @@
         ├─ owner-shop（pi-owner）─ 需求 A：req/A worktree ─ worker、reviewer
         │                         └ 需求 B：req/B worktree ─ worker、reviewer
         ├─ owner-blog（pi-owner）─ 需求 C …
-        └─ 助理（pi-assistant）── 無專案任務：~/pi-tasks/<id>/
+        ├─ 助理（pi-assistant）── 無專案任務：~/pi-tasks/<id>/
+        └─ 管理員（pi-admin）──── 全域設定與 skills，每個動作都要你核准
 ```
 
 ## 設計理念
@@ -56,11 +58,12 @@
 | --- | --- |
 | pi-kit 本體 | `~/.pi/kit/`（註冊為 pi package） |
 | 模型來源、模型、專案根目錄 | `~/.pi/kit.env` |
-| 啟動指令 | `~/.local/bin/pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer`、`pi-assistant` |
-| herdr templates | `~/.config/herdr-core/templates/pi-owner.md`、`pi-worker*.md`、`pi-reviewer.md`、`pi-assistant.md` |
+| 啟動指令 | `~/.local/bin/pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer`、`pi-assistant`、`pi-admin` |
+| herdr templates | `~/.config/herdr-core/templates/pi-owner.md`、`pi-worker*.md`、`pi-reviewer.md`、`pi-assistant.md`、`pi-admin.md` |
 | 需求看板 | `~/.pi/board/<專案>/<需求 id>.json` |
 | 做不到的事 | `~/.pi/impossible.json` |
 | 無專案任務的資料夾 | `~/pi-tasks/<任務 id>/`（`PI_KIT_TASKS_ROOT` 可改） |
+| 管理員改過的檔案備份 | `~/.pi/kit-state/backups/<時間>/` |
 | 專案記憶 | `~/.pi/memory/<git remote>/` |
 | 全域規則 | `~/.pi/agent/AGENTS.md`（已存在就不覆蓋） |
 | 成本與操作紀錄 | `~/.pi/ledger/YYYY-MM.jsonl` |
@@ -96,6 +99,27 @@
 4. 你說「收下」就完成；要修改就直接說，總管會轉給助理。不需要了就說「這個不用了」。
 
 單純的問題，總管會直接回答，不會開任務。
+
+### 全域設定與 skills：管理員
+
+跟總管說就好，例如「新增一個 Rails code review 的全域 skill」「把 worker 的模型換成 X」「全域 AGENTS.md 加一條規則」：
+
+1. 總管會先跳確認視窗，問你要不要請管理員處理。
+2. 管理員先唯讀檢查現況（讀檔、`ls`、`grep`、`git log` 不用核准），然後**每一個寫入都顯示 diff 等你核准**，每一個不是唯讀的指令也一樣。你拒絕時它會停下來問你要怎麼改，不會換個方式再試。
+3. 核准的寫入會先把舊檔備份到 `~/.pi/kit-state/backups/<時間>/`。
+4. 做完寫 `RESULT.md`（改了什麼、為什麼、怎麼確認、怎麼還原），你說收下就完成。改動通常要重開 agent 或在 pi 裡執行 `/reload` 才會生效。
+
+| 管理員可以改（每次都要核准） | 管理員也不能改 |
+| --- | --- |
+| `~/.pi/agent/`：AGENTS.md、settings.json、skills、prompts、extensions、MCP、models | `~/.pi/agent/auth.json`、對話紀錄 |
+| `~/.agents/skills/`：共用的 Agent Skills | pi-kit 本身的程式（`~/.pi/kit`） |
+| `~/.pi/kit.env`：模型與資料夾 | 核准紀錄、需求看板、成本紀錄、IMPOSSIBLE |
+| herdr 的設定：templates、Herdr App 的設定 | 專案記憶（由負責人提案） |
+| 你自己加在 `PI_KIT_ADMIN_ZONES` 的資料夾 | 所有憑證與機密檔 |
+
+影響特別大的檔案（全域 extension、settings.json、SYSTEM.md、MCP），確認視窗最上面會有 ⚠ 提醒：這些會在每一個 agent 裡生效，甚至可能影響安全機制。
+
+**要改 pi-kit 本身**（權限規則、角色規則、extensions）不經過管理員，而是把 `~/Projects/pi-kit` 當成一個專案：負責人寫合約、`npm test` 當閘門、review、開 PR，merge 之後由你執行 `./install.sh` 套用。這樣安全機制的每次修改都有測試和紀錄。
 
 ### 需求的階段
 
@@ -143,6 +167,7 @@
 | fast worker | `pi-worker --fast` | `PI_FAST_MODEL` | 同上，用便宜模型 |
 | reviewer | `pi-reviewer` | `PI_REVIEW_MODEL` | 唯讀，只寫 `.pi-task/REVIEW.md` |
 | 助理 | `pi-assistant`（總管啟動） | `PI_ASSISTANT_MODEL` | 無專案任務：在任務資料夾裡讀寫、執行指令，交付 RESULT.md。不能碰專案的需求和 PR |
+| 管理員 | `pi-admin`（總管啟動，先經你確認） | `PI_ADMIN_MODEL` | 全域設定與 skills。每個寫入（附 diff）和每個非唯讀指令都要你核准，改之前自動備份 |
 
 直接執行 `pi` 是 solo 模式：只套用權限確認閘、記憶和紀錄，沒有角色限制。
 
@@ -170,7 +195,7 @@
 | 其他機器 | `ssh`、`hc run/exec --on`、`hc machine add` |
 | production | `RAILS_ENV=production`、`kamal deploy`、破壞性資料庫指令 |
 | 代為核准 | `hc keys`、`hc send --force` |
-| 改安全機制本身 | 改 `~/.pi/kit`、`~/.pi/agent`、核准紀錄、需求看板、herdr 設定、`pi install/remove` |
+| 改安全機制本身 | 改 `~/.pi/kit`、`~/.pi/agent`、核准紀錄、需求看板、herdr 設定、`pi install/remove`（全域設定只有管理員能改，而且每次都要你核准） |
 
 另外：read / grep / find 讀機密檔要確認；write / edit 不能改 pi-kit 本身、核准紀錄和看板；寫到專案外要確認。沒有互動介面時一律擋下。
 
@@ -202,10 +227,10 @@
 ## 檔案
 
 ```
-extensions/   permission-gate、roles、board（看板、合約、PR、驗證、殺掉）、tasks（無專案任務）、gate、metrics、impossible、memory、ledger；lib/ 是共用程式
-roles/        總管、負責人、worker、reviewer、助理的系統提示
-herdr-templates/  負責人、worker、reviewer、助理的 herdr template
-bin/          pi-dispatcher、pi-owner、pi-worker、pi-reviewer、pi-assistant
+extensions/   permission-gate、roles、board（看板、合約、PR、驗證、殺掉）、tasks（無專案任務）、admin（管理員的確認閘）、gate、metrics、impossible、memory、ledger；lib/ 是共用程式
+roles/        總管、負責人、worker、reviewer、助理、管理員的系統提示
+herdr-templates/  負責人、worker、reviewer、助理、管理員的 herdr template
+bin/          pi-dispatcher、pi-owner、pi-worker、pi-reviewer、pi-assistant、pi-admin
 agents/       全域 AGENTS.md 範本
 aws/          只能呼叫 Bedrock 的 IAM policy 範本
 ```
@@ -214,7 +239,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 235 項：權限規則 98 項、行為 137 項
+npm test           # 261 項：權限規則 98 項、行為 163 項
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
 ```
@@ -229,6 +254,7 @@ npm run lint:sh    # 需要 shellcheck
 | `multi-project` | 總管、負責人、worktree、PR 環境順序、PR 大小、驗證、完成 |
 | `verification` | 合約、需求檢查與證據、驗證背壓、回退次數、實驗與殺掉、指標、IMPOSSIBLE |
 | `tasks` | 無專案任務：開任務、助理交付、收下、要求修改、殺掉，以及助理的權限範圍 |
+| `admin` | 管理員：啟動前確認、每個寫入的 diff 與核准、備份、不能碰的位置、唯讀指令判斷、沒有 UI 時全部擋下 |
 
 ## 從單專案版本（pi-lead）升級
 

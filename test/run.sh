@@ -37,7 +37,7 @@ else
   echo "ok"
 fi
 
-for t in rules security approvals multi-project verification tasks; do
+for t in rules security approvals multi-project verification tasks admin; do
   printf '%-16s ' "$t"
   if out="$(node --experimental-strip-types --no-warnings "test/$t.test.mjs" 2>&1)"; then
     n="$(grep -c '^PASS' <<<"$out" || true)"
