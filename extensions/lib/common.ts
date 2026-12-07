@@ -1,5 +1,5 @@
 /**
- * pi-kit shared helpers: role, paths, ledger, project key.
+ * pi-atrium shared helpers: role, paths, ledger, project key.
  * Not an extension (lives under lib/, which the package manifest does not load).
  */
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
@@ -12,27 +12,27 @@ const ROLES: readonly Role[] = ["dispatcher", "owner", "worker", "reviewer", "as
 
 /** Role comes from the launcher (pi-dispatcher, pi-owner, pi-worker, pi-reviewer, pi-assistant, pi-admin). Plain `pi` is "solo". */
 export function getRole(): Role {
-	const r = process.env.PI_KIT_ROLE as Role | undefined;
+	const r = process.env.PI_ATRIUM_ROLE as Role | undefined;
 	return r && ROLES.includes(r) ? r : "solo";
 }
 
-export const KIT_HOME = process.env.PI_KIT_HOME ?? join(homedir(), ".pi", "kit");
-export const MEMORY_ROOT = process.env.PI_KIT_MEMORY ?? join(homedir(), ".pi", "memory");
-export const LEDGER_DIR = process.env.PI_KIT_LEDGER ?? join(homedir(), ".pi", "ledger");
-export const STATE_DIR = process.env.PI_KIT_STATE ?? join(homedir(), ".pi", "kit-state");
+export const ATRIUM_HOME = process.env.PI_ATRIUM_HOME ?? join(homedir(), ".pi", "atrium");
+export const MEMORY_ROOT = process.env.PI_ATRIUM_MEMORY ?? join(homedir(), ".pi", "memory");
+export const LEDGER_DIR = process.env.PI_ATRIUM_LEDGER ?? join(homedir(), ".pi", "ledger");
+export const STATE_DIR = process.env.PI_ATRIUM_STATE ?? join(homedir(), ".pi", "atrium-state");
 /** Tasks the agents could not do yet, kept outside client repos. */
-export const IMPOSSIBLE_FILE = process.env.PI_KIT_IMPOSSIBLE ?? join(homedir(), ".pi", "impossible.json");
+export const IMPOSSIBLE_FILE = process.env.PI_ATRIUM_IMPOSSIBLE ?? join(homedir(), ".pi", "impossible.json");
 /** Cross-project requirement board: <BOARD_DIR>/<project>/<requirement id>.json */
-export const BOARD_DIR = process.env.PI_KIT_BOARD ?? join(homedir(), ".pi", "board");
+export const BOARD_DIR = process.env.PI_ATRIUM_BOARD ?? join(homedir(), ".pi", "board");
 
 /** Tasks that belong to no project: one folder each, ~/pi-tasks/<id>/. */
-export const TASKS_ROOT = resolve(expandHome(process.env.PI_KIT_TASKS_ROOT ?? join(homedir(), "pi-tasks")));
+export const TASKS_ROOT = resolve(expandHome(process.env.PI_ATRIUM_TASKS_ROOT ?? join(homedir(), "pi-tasks")));
 /** Board key for tasks. slug() never produces a leading "_", so no project can collide with it. */
 export const TASKS_PROJECT = "_tasks";
 
 /** Folders that hold projects (each git repo directly inside is a project). Colon-separated. */
 export function projectRoots(): string[] {
-	return (process.env.PI_KIT_PROJECTS_ROOT ?? join(homedir(), "projects"))
+	return (process.env.PI_ATRIUM_PROJECTS_ROOT ?? join(homedir(), "projects"))
 		.split(":")
 		.filter(Boolean)
 		.map((p) => resolve(expandHome(p)));
@@ -44,7 +44,7 @@ export function projectRoots(): string[] {
  * Same lookup as herdr-app (HERDR_APP_HOME, else $XDG_CONFIG_HOME/herdr-app, else ~/.config/herdr-app).
  */
 export function herdrWorktreesRoot(): string {
-	const override = process.env.PI_KIT_WORKTREES;
+	const override = process.env.PI_ATRIUM_WORKTREES;
 	if (override) return resolve(expandHome(override));
 	const appHome =
 		process.env.HERDR_APP_HOME ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "herdr-app");

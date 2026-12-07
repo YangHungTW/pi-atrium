@@ -35,7 +35,7 @@ export const BASH_RULES: BashRule[] = [
 		id: "secrets",
 		label: "讀寫機密檔（.env、金鑰、雲端憑證）",
 		pattern:
-			/(^|[\s'"=/<>])\.env(?!\.(example|sample|template|dist)\b)(\.[\w.-]+)?(\s|$|['"])|\.aws\/(credentials|config|sso)|\.ssh\/|\.netrc\b|\.docker\/config\.json|\.config\/gh\/|\.pi\/agent\/auth\.json|\.pi\/kit\.env|\bmaster\.key\b|config\/credentials\/[\w.-]+\.key\b|\.(pem|p12|pfx)\b|\bid_(rsa|ed25519|ecdsa)\b|\bsecurity\s+find-(generic|internet)-password\b|\bcredentials:(show|edit)\b|\bprintenv\b|^\s*env\s*($|\|)/,
+			/(^|[\s'"=/<>])\.env(?!\.(example|sample|template|dist)\b)(\.[\w.-]+)?(\s|$|['"])|\.aws\/(credentials|config|sso)|\.ssh\/|\.netrc\b|\.docker\/config\.json|\.config\/gh\/|\.pi\/agent\/auth\.json|\.pi\/(atrium|kit)\.env|\bmaster\.key\b|config\/credentials\/[\w.-]+\.key\b|\.(pem|p12|pfx)\b|\bid_(rsa|ed25519|ecdsa)\b|\bsecurity\s+find-(generic|internet)-password\b|\bcredentials:(show|edit)\b|\bprintenv\b|^\s*env\s*($|\|)/,
 	},
 	{
 		id: "cloud-cli",
@@ -65,9 +65,9 @@ export const BASH_RULES: BashRule[] = [
 	{ id: "hc-server", label: "停止或重啟 herdr core", pattern: /\bhc\s+server\s+(stop|restart)\b/ },
 	{
 		id: "protected-config",
-		label: "用 shell 改 pi-kit、pi 設定、專案記憶或 herdr 設定",
+		label: "用 shell 改 pi-atrium、pi 設定、專案記憶或 herdr 設定",
 		pattern:
-			/(\.pi\/(memory|kit|kit-state|board|agent|kit\.env|impossible\.json)|herdr-core\/|herdr-app\/)[^|;&]*(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)|(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)[^|;&]*(\.pi\/(memory|kit|kit-state|board|agent|kit\.env|impossible\.json)|herdr-core\/|herdr-app\/)|\bpi\s+(install|remove|uninstall|update|config)\b/,
+			/(\.pi\/(memory|atrium|atrium-state|atrium\.env|kit|kit-state|kit\.env|board|agent|impossible\.json)|herdr-core\/|herdr-app\/)[^|;&]*(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)|(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)[^|;&]*(\.pi\/(memory|atrium|atrium-state|atrium\.env|kit|kit-state|kit\.env|board|agent|impossible\.json)|herdr-core\/|herdr-app\/)|\bpi\s+(install|remove|uninstall|update|config)\b/,
 	},
 ];
 
@@ -77,7 +77,7 @@ export function isSecretPath(abs: string): boolean {
 	if (/(^|\/)\.env(\.[\w.-]+)?$/.test(abs) && !/\.env\.(example|sample|template|dist)$/.test(abs)) return true;
 	if (/\.(pem|p12|pfx|key)$/.test(abs) || /(^|\/)id_(rsa|ed25519|ecdsa)(\.pub)?$/.test(abs)) return true;
 	if (/(^|\/)config\/master\.key$/.test(abs) || /(^|\/)config\/credentials\/[^/]+\.key$/.test(abs)) return true;
-	const homeSecrets = [".aws", ".ssh", ".netrc", ".docker/config.json", ".config/gh", ".pi/agent/auth.json", ".pi/kit.env", ".kube", ".gnupg"];
+	const homeSecrets = [".aws", ".ssh", ".netrc", ".docker/config.json", ".config/gh", ".pi/agent/auth.json", ".pi/atrium.env", ".pi/kit.env", ".kube", ".gnupg"];
 	return homeSecrets.some((p) => isWithin(abs, join(home, p)));
 }
 

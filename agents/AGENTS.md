@@ -1,6 +1,6 @@
-# 全域規則（pi-kit）
+# 全域規則（pi-atrium）
 
-這份由 pi-kit 安裝，放在 `~/.pi/agent/AGENTS.md`，所有專案共用。專案專屬的規則請寫在專案自己的 AGENTS.md。
+這份由 pi-atrium 安裝，放在 `~/.pi/agent/AGENTS.md`，所有專案共用。專案專屬的規則請寫在專案自己的 AGENTS.md。
 
 ## 溝通
 

@@ -7,6 +7,6 @@ while [ -L "$self" ]; do
   target="$(readlink "$self")"
   case "$target" in /*) self="$target" ;; *) self="$(dirname "$self")/$target" ;; esac
 done
-. "$(cd "$(dirname "$self")" && pwd)/pi-kit-env.sh"
-export PI_KIT_ROLE=admin
+. "$(cd "$(dirname "$self")" && pwd)/pi-atrium-env.sh"
+export PI_ATRIUM_ROLE=admin
 run_pi "${PI_ADMIN_MODEL:-${PI_OWNER_MODEL:-${PI_LEAD_MODEL:-}}}" "$@"

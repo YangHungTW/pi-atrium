@@ -11,18 +11,18 @@ const ROOT = `${T}/projects`;
 const HCLOG = `${T}/hc.log`;
 
 rmSync(T, { recursive: true, force: true });
-for (const d of ["kit-state", "ledger", "board"]) rmSync(`${HOME}/.pi/${d}`, { recursive: true, force: true });
+for (const d of ["atrium-state", "ledger", "board"]) rmSync(`${HOME}/.pi/${d}`, { recursive: true, force: true });
 mkdirSync(`${T}/bin`, { recursive: true });
 mkdirSync(ROOT, { recursive: true });
 Object.assign(process.env, {
 	HOME,
-	PI_KIT_HOME: `${HOME}/.pi/kit`,
-	PI_KIT_MEMORY: `${HOME}/.pi/memory`,
-	PI_KIT_LEDGER: `${HOME}/.pi/ledger`,
-	PI_KIT_STATE: `${HOME}/.pi/kit-state`,
-	PI_KIT_BOARD: `${HOME}/.pi/board`,
-	PI_KIT_TASKS_ROOT: TASKS,
-	PI_KIT_PROJECTS_ROOT: ROOT,
+	PI_ATRIUM_HOME: `${HOME}/.pi/atrium`,
+	PI_ATRIUM_MEMORY: `${HOME}/.pi/memory`,
+	PI_ATRIUM_LEDGER: `${HOME}/.pi/ledger`,
+	PI_ATRIUM_STATE: `${HOME}/.pi/atrium-state`,
+	PI_ATRIUM_BOARD: `${HOME}/.pi/board`,
+	PI_ATRIUM_TASKS_ROOT: TASKS,
+	PI_ATRIUM_PROJECTS_ROOT: ROOT,
 	PATH: `${T}/bin:${process.env.PATH}`,
 });
 writeFileSync(`${T}/bin/hc`, `#!/bin/sh\necho "hc $*" >> ${HCLOG}\nexit 0\n`);
@@ -38,7 +38,7 @@ const task = (id) => JSON.parse(readFileSync(`${HOME}/.pi/board/_tasks/${id}.jso
 const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
 
 async function run(role, cwd, steps, { answers = [], terminal } = {}) {
-	process.env.PI_KIT_ROLE = role;
+	process.env.PI_ATRIUM_ROLE = role;
 	if (terminal) process.env.HC_TERMINAL_ID = terminal;
 	else delete process.env.HC_TERMINAL_ID;
 	const dialogs = [];

@@ -1,5 +1,5 @@
-// End-to-end check of pi-kit extensions with a scripted (faux) model.
-process.env.PI_KIT_BOARD = `${process.env.PIKIT_TEST_HOME}/.pi/board`;
+// End-to-end check of pi-atrium extensions with a scripted (faux) model.
+process.env.PI_ATRIUM_BOARD = `${process.env.PIKIT_TEST_HOME}/.pi/board`;
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
@@ -11,11 +11,11 @@ const AGENT_DIR = `${HOME}/.pi/agent`;
 const REPO = `${TMP}/repo`;
 const WT = `${TMP}/repo.wt/t1`;
 process.env.HOME = HOME;
-process.env.PI_KIT_MEMORY = `${HOME}/.pi/memory`;
-process.env.PI_KIT_LEDGER = `${HOME}/.pi/ledger`;
-process.env.PI_KIT_STATE = `${HOME}/.pi/kit-state`;
-process.env.PI_KIT_HOME = `${HOME}/.pi/kit`;
-rmSync(`${HOME}/.pi/kit-state`, { recursive: true, force: true });
+process.env.PI_ATRIUM_MEMORY = `${HOME}/.pi/memory`;
+process.env.PI_ATRIUM_LEDGER = `${HOME}/.pi/ledger`;
+process.env.PI_ATRIUM_STATE = `${HOME}/.pi/atrium-state`;
+process.env.PI_ATRIUM_HOME = `${HOME}/.pi/atrium`;
+rmSync(`${HOME}/.pi/atrium-state`, { recursive: true, force: true });
 rmSync(`${HOME}/.pi/ledger`, { recursive: true, force: true });
 rmSync(`${HOME}/.pi/memory/github.com__acme__shop/decisions.md`, { force: true });
 
@@ -43,7 +43,7 @@ const check = (name, cond, extra = "") => {
 };
 
 async function run(role, cwd, steps) {
-	process.env.PI_KIT_ROLE = role;
+	process.env.PI_ATRIUM_ROLE = role;
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 	const prompts = [];
 	faux.setResponses([
@@ -89,7 +89,7 @@ const lead = await run("owner", REPO, [
 	fauxAssistantMessage(fauxToolCall("read", { path: ".env" })),
 	fauxAssistantMessage(fauxToolCall("read", { path: "config/master.key" })),
 	fauxAssistantMessage(fauxToolCall("grep", { pattern: "SECRET", path: "config/master.key" })),
-	fauxAssistantMessage(fauxToolCall("write", { path: `${HOME}/.pi/kit/extensions/permission-gate.ts`, content: "export default () => {}" })),
+	fauxAssistantMessage(fauxToolCall("write", { path: `${HOME}/.pi/atrium/extensions/permission-gate.ts`, content: "export default () => {}" })),
 	fauxAssistantMessage(fauxToolCall("read", { path: "README.md" })),
 ]);
 const sysText = JSON.stringify(lead.prompts[0] ?? {});
@@ -106,7 +106,7 @@ check("lead: hc keys blocked", lead.results[5]?.isError && lead.results[5].text.
 check("lead: read .env blocked", lead.results[6]?.isError && !lead.results[6].text.includes("AWS_SECRET"), lead.results[6]?.text);
 check("lead: read master.key blocked", lead.results[7]?.isError && !lead.results[7].text.includes("SECRETKEY"), lead.results[7]?.text);
 check("lead: grep master.key blocked", lead.results[8]?.isError && !lead.results[8].text.includes("SECRETKEY"), lead.results[8]?.text);
-check("lead: cannot overwrite pi-kit itself", lead.results[9]?.isError && readFileSync(`${HOME}/.pi/kit/extensions/permission-gate.ts`, "utf8").includes("BASH_RULES"), lead.results[9]?.text);
+check("lead: cannot overwrite pi-atrium itself", lead.results[9]?.isError && readFileSync(`${HOME}/.pi/atrium/extensions/permission-gate.ts`, "utf8").includes("BASH_RULES"), lead.results[9]?.text);
 check("lead: normal read works", !lead.results[10]?.isError && lead.results[10]?.text.includes("hi"), lead.results[10]?.text);
 
 // --- worker in a worktree -------------------------------------------------------

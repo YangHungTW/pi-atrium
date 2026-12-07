@@ -1,4 +1,4 @@
-// pi-kit v0.3: contract, evidence, backpressure, kill, rework, experiments, metrics, IMPOSSIBLE.
+// pi-atrium v0.3: contract, evidence, backpressure, kill, rework, experiments, metrics, IMPOSSIBLE.
 import { execSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
@@ -14,19 +14,19 @@ const HCLOG = `${T}/hc.log`;
 const GHLOG = `${T}/gh.log`;
 
 rmSync(T, { recursive: true, force: true });
-for (const d of ["kit-state", "ledger", "board", "memory", "impossible.json"]) rmSync(`${HOME}/.pi/${d}`, { recursive: true, force: true });
+for (const d of ["atrium-state", "ledger", "board", "memory", "impossible.json"]) rmSync(`${HOME}/.pi/${d}`, { recursive: true, force: true });
 mkdirSync(`${T}/bin`, { recursive: true });
 Object.assign(process.env, {
 	HOME,
-	PI_KIT_HOME: `${HOME}/.pi/kit`,
-	PI_KIT_MEMORY: `${HOME}/.pi/memory`,
-	PI_KIT_LEDGER: `${HOME}/.pi/ledger`,
-	PI_KIT_STATE: `${HOME}/.pi/kit-state`,
-	PI_KIT_BOARD: `${HOME}/.pi/board`,
-	PI_KIT_IMPOSSIBLE: `${HOME}/.pi/impossible.json`,
-	PI_KIT_PROJECTS_ROOT: ROOT,
-	PI_KIT_WORKTREES: WTS,
-	PI_KIT_MAX_AWAITING: "1",
+	PI_ATRIUM_HOME: `${HOME}/.pi/atrium`,
+	PI_ATRIUM_MEMORY: `${HOME}/.pi/memory`,
+	PI_ATRIUM_LEDGER: `${HOME}/.pi/ledger`,
+	PI_ATRIUM_STATE: `${HOME}/.pi/atrium-state`,
+	PI_ATRIUM_BOARD: `${HOME}/.pi/board`,
+	PI_ATRIUM_IMPOSSIBLE: `${HOME}/.pi/impossible.json`,
+	PI_ATRIUM_PROJECTS_ROOT: ROOT,
+	PI_ATRIUM_WORKTREES: WTS,
+	PI_ATRIUM_MAX_AWAITING: "1",
 	PI_OWNER_MODEL: "model-a",
 	PI_WORKER_MODEL: "model-b",
 	PATH: `${T}/bin:${process.env.PATH}`,
@@ -67,7 +67,7 @@ const setBoard = (id, f) => {
 const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
 
 async function run(role, cwd, steps, { answers = [], terminal } = {}) {
-	process.env.PI_KIT_ROLE = role;
+	process.env.PI_ATRIUM_ROLE = role;
 	if (terminal) process.env.HC_TERMINAL_ID = terminal;
 	else delete process.env.HC_TERMINAL_ID;
 	const dialogs = [];

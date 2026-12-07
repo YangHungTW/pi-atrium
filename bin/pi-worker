@@ -7,8 +7,8 @@ while [ -L "$self" ]; do
   target="$(readlink "$self")"
   case "$target" in /*) self="$target" ;; *) self="$(dirname "$self")/$target" ;; esac
 done
-. "$(cd "$(dirname "$self")" && pwd)/pi-kit-env.sh"
-export PI_KIT_ROLE=worker
+. "$(cd "$(dirname "$self")" && pwd)/pi-atrium-env.sh"
+export PI_ATRIUM_ROLE=worker
 model="${PI_WORKER_MODEL:-}"
 if [ "${1:-}" = "--fast" ]; then
   shift

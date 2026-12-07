@@ -1,4 +1,4 @@
-// End-to-end test of pi-kit v0.2 (multi-project) with a scripted model, real git remotes,
+// End-to-end test of pi-atrium v0.2 (multi-project) with a scripted model, real git remotes,
 // and fake `gh` / `hc` that log their calls.
 import { execSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -18,16 +18,16 @@ const GHLOG = `${T}/gh.log`;
 const APPLOG = `${T}/herdr-app.log`;
 
 rmSync(T, { recursive: true, force: true });
-for (const d of ["kit-state", "ledger", "board", "memory"]) rmSync(`${HOME}/.pi/${d}`, { recursive: true, force: true });
+for (const d of ["atrium-state", "ledger", "board", "memory"]) rmSync(`${HOME}/.pi/${d}`, { recursive: true, force: true });
 mkdirSync(`${T}/bin`, { recursive: true });
 Object.assign(process.env, {
 	HOME,
-	PI_KIT_HOME: `${HOME}/.pi/kit`,
-	PI_KIT_MEMORY: `${HOME}/.pi/memory`,
-	PI_KIT_LEDGER: `${HOME}/.pi/ledger`,
-	PI_KIT_STATE: `${HOME}/.pi/kit-state`,
-	PI_KIT_BOARD: `${HOME}/.pi/board`,
-	PI_KIT_PROJECTS_ROOT: ROOT,
+	PI_ATRIUM_HOME: `${HOME}/.pi/atrium`,
+	PI_ATRIUM_MEMORY: `${HOME}/.pi/memory`,
+	PI_ATRIUM_LEDGER: `${HOME}/.pi/ledger`,
+	PI_ATRIUM_STATE: `${HOME}/.pi/atrium-state`,
+	PI_ATRIUM_BOARD: `${HOME}/.pi/board`,
+	PI_ATRIUM_PROJECTS_ROOT: ROOT,
 	HERDR_APP_HOME: `${T}/herdr-app-home`,
 	PATH: `${T}/bin:${process.env.PATH}`,
 	GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
@@ -74,7 +74,7 @@ const log = (f) => (existsSync(f) ? readFileSync(f, "utf8") : "");
 const board = (id) => JSON.parse(readFileSync(`${HOME}/.pi/board/shop/${id}.json`, "utf8"));
 
 async function run(role, cwd, steps, { answers = [], terminal } = {}) {
-	process.env.PI_KIT_ROLE = role;
+	process.env.PI_ATRIUM_ROLE = role;
 	if (terminal) process.env.HC_TERMINAL_ID = terminal;
 	else delete process.env.HC_TERMINAL_ID;
 	const dialogs = [];
@@ -119,7 +119,7 @@ check("dispatcher: role prompt, no project memory", d1.sys.includes("你的角�
 check("dispatcher: projects_list finds shop + blog, skips .wt", d1.results[0].text.includes("shop") && d1.results[0].text.includes("blog") && !d1.results[0].text.includes("shop.wt") && d1.results[0].text.includes("owner-shop") && d1.results[0].text.includes("電商網站"), d1.results[0].text);
 check("dispatcher: cannot write", d1.results[1].isError, d1.results[1].text);
 check("dispatcher: cannot update requirements", d1.results[2].isError, d1.results[2].text);
-check("dispatcher: registers its herdr address", JSON.parse(readFileSync(`${HOME}/.pi/kit-state/dispatcher.json`, "utf8")).address === "t1");
+check("dispatcher: registers its herdr address", JSON.parse(readFileSync(`${HOME}/.pi/atrium-state/dispatcher.json`, "utf8")).address === "t1");
 
 // 2. owner: plan -> worktree -> implement -> staging PR -------------------------------
 const id = "20261204-coupon";

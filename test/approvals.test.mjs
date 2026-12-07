@@ -6,12 +6,12 @@ import { createAgentSession, DefaultResourceLoader, SessionManager } from "@eare
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
 process.env.HOME = HOME;
-process.env.PI_KIT_ROLE = "owner";
-process.env.PI_KIT_STATE = `${HOME}/.pi/kit-state`;
+process.env.PI_ATRIUM_ROLE = "owner";
+process.env.PI_ATRIUM_STATE = `${HOME}/.pi/atrium-state`;
 
 const REPO = `${TMP}/repo`;
 const { rmSync } = await import("node:fs");
-rmSync(`${HOME}/.pi/kit-state`, { recursive: true, force: true });
+rmSync(`${HOME}/.pi/atrium-state`, { recursive: true, force: true });
 rmSync(`${HOME}/.pi/memory/github.com__acme__shop/decisions.md`, { force: true });
 let failures = 0;
 const check = (n, c, x = "") => { console.log(`${c ? "PASS" : "FAIL"}  ${n}${c ? "" : `  ${x}`}`); if (!c) failures++; };

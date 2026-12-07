@@ -79,7 +79,7 @@ export default function tasks(pi: ExtensionAPI) {
 		name: "task_start",
 		label: "Start task",
 		description:
-			"Start a task that belongs to no project (research and write-ups, file or data clean-up, one-off scripts, machine and service operations). Creates ~/pi-tasks/<id>/ with the brief and starts an assistant there in herdr; it begins at once, no plan review. kind=admin is for global settings and skills (~/.pi/agent, ~/.agents/skills, kit.env, herdr settings): it starts pi-admin, asks the person to confirm first, and every change the admin makes waits for approval. Use projects' owners for anything that changes a project's code, and the pi-kit project for pi-kit's own code.",
+			"Start a task that belongs to no project (research and write-ups, file or data clean-up, one-off scripts, machine and service operations). Creates ~/pi-tasks/<id>/ with the brief and starts an assistant there in herdr; it begins at once, no plan review. kind=admin is for global settings and skills (~/.pi/agent, ~/.agents/skills, atrium.env, herdr settings): it starts pi-admin, asks the person to confirm first, and every change the admin makes waits for approval. Use projects' owners for anything that changes a project's code, and the pi-atrium project for pi-atrium's own code.",
 		parameters: Type.Object({
 			title: Type.String({ description: "Short title" }),
 			brief: Type.String({ description: "What the person wants, in their words, with all the context you have" }),
@@ -131,8 +131,8 @@ export default function tasks(pi: ExtensionAPI) {
 						...(kind === "ops" ? ["先唯讀檢查，確認原因後才做變更；每個變更都寫下怎麼還原"] : []),
 						...(isAdmin
 							? [
-									"只改全域設定與 skills：~/.pi/agent（不含 auth.json）、~/.agents/skills、kit.env、herdr 設定；每一個寫入和指令都要使用者核准",
-									"不改 pi-kit 的程式：那要當成專案（~/Projects/pi-kit）走需求流程",
+									"只改全域設定與 skills：~/.pi/agent（不含 auth.json）、~/.agents/skills、atrium.env、herdr 設定；每一個寫入和指令都要使用者核准",
+									"不改 pi-atrium 的程式：那要當成專案（~/Projects/pi-atrium）走需求流程",
 								]
 							: []),
 					],

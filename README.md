@@ -1,4 +1,4 @@
-# pi-kit
+# pi-atrium
 
 用 pi + herdr 同時管理多個專案。模型可以用 pi 支援的任何來源（Amazon Bedrock、Anthropic、OpenAI、OpenRouter…），也可以不設定，直接用 pi 自己的預設。
 
@@ -24,13 +24,13 @@
 
 ## 設計理念
 
-建造已經很便宜，瓶頸轉移到三件事：**驗證做對了沒、決定要不要上線、決定要不要殺掉**。pi-kit 的設計都是為了讓這三件事又快又清楚，而不只是把舊流程跑快一點。
+建造已經很便宜，瓶頸轉移到三件事：**驗證做對了沒、決定要不要上線、決定要不要殺掉**。pi-atrium 的設計都是為了讓這三件事又快又清楚，而不只是把舊流程跑快一點。
 
-| 原則 | 在 pi-kit 裡怎麼做 |
+| 原則 | 在 pi-atrium 裡怎麼做 |
 | --- | --- |
 | 給目標、護欄、完成定義和檢查方式，不要預先寫好步驟 | 負責人用 `req_define` 寫合約，worker 只拿到合約，做法自己決定 |
 | 垃圾也會規模化；真正的速度是你能負責上線的數量 | 每個需求都要有可檢查的完成定義；檢查要你核准才會執行；PR 附上證據 |
-| 驗證是瓶頸 | 等你驗證的 PR 超過上限（預設 3 個，`PI_KIT_MAX_AWAITING`），就不再開新 PR；總管每次都先列出等你處理的事 |
+| 驗證是瓶頸 | 等你驗證的 PR 超過上限（預設 3 個，`PI_ATRIUM_MAX_AWAITING`），就不再開新 PR；總管每次都先列出等你處理的事 |
 | 把估計除以 30，問「明天要上線需要什麼」 | 合約要寫「真正的約束 / 假設的約束 / 缺少的驗證」；真正的約束（安全審查、客戶簽核）在計畫確認時就請你開始處理 |
 | 先定指標、殺掉日期和影響範圍，並慶祝殺掉 | 實驗型需求必須有 metric、killBy、scope；過期會一直列在最上面；`req_kill` 由你決定 |
 | 追蹤三個訊號 | `/metrics`：回退率、從證據到決策的時間、準時殺掉的比例。回退率上升就先補驗證，再加野心 |
@@ -50,27 +50,27 @@
 安裝時會先問模型來源（provider）：
 - **直接按 Enter（skip）**：不設定，所有角色都用 pi 自己的預設。第一次打開 pi 時用 `/login` 登入（例如 Claude 訂閱或 API key）、`/model` 選模型。
 - **`amazon-bedrock`**：會再問 AWS profile 和 region。
-- **其他 provider**（`anthropic`、`openai`、`openrouter`…）：只問各角色的模型；登入用 pi 的 `/login <provider>` 或對應的 API key 環境變數，kit.env 不存任何金鑰。
+- **其他 provider**（`anthropic`、`openai`、`openrouter`…）：只問各角色的模型；登入用 pi 的 `/login <provider>` 或對應的 API key 環境變數，atrium.env 不存任何金鑰。
 
 各角色的模型都可以留空，留空就用 pi 的預設。之後想改，執行 `./install.sh --reconfigure`。
 
 | 項目 | 位置 |
 | --- | --- |
-| pi-kit 本體 | `~/.pi/kit/`（註冊為 pi package） |
-| 模型來源、模型、專案根目錄 | `~/.pi/kit.env` |
+| pi-atrium 本體 | `~/.pi/atrium/`（註冊為 pi package） |
+| 模型來源、模型、專案根目錄 | `~/.pi/atrium.env` |
 | 啟動指令 | `~/.local/bin/pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer`、`pi-assistant`、`pi-admin` |
 | herdr templates | `~/.config/herdr-core/templates/pi-owner.md`、`pi-worker*.md`、`pi-reviewer.md`、`pi-assistant.md`、`pi-admin.md` |
 | 需求看板 | `~/.pi/board/<專案>/<需求 id>.json` |
 | 做不到的事 | `~/.pi/impossible.json` |
-| 無專案任務的資料夾 | `~/pi-tasks/<任務 id>/`（`PI_KIT_TASKS_ROOT` 可改） |
-| 管理員改過的檔案備份 | `~/.pi/kit-state/backups/<時間>/` |
+| 無專案任務的資料夾 | `~/pi-tasks/<任務 id>/`（`PI_ATRIUM_TASKS_ROOT` 可改） |
+| 管理員改過的檔案備份 | `~/.pi/atrium-state/backups/<時間>/` |
 | 專案記憶 | `~/.pi/memory/<git remote>/` |
 | 全域規則 | `~/.pi/agent/AGENTS.md`（已存在就不覆蓋） |
 | 成本與操作紀錄 | `~/.pi/ledger/YYYY-MM.jsonl` |
 
-專案根目錄（`PI_KIT_PROJECTS_ROOT`，預設 `~/projects`，可用 `:` 分隔多個）底下，每個 git repo 就是一個專案。
+專案根目錄（`PI_ATRIUM_PROJECTS_ROOT`，預設 `~/projects`，可用 `:` 分隔多個）底下，每個 git repo 就是一個專案。
 
-需求的 worktree 建在 herdr 的 worktree 資料夾：Herdr App 設定裡的 `worktrees.directory`，預設 `~/.herdr/worktrees`，路徑是 `<目錄>/<repo>/req-<需求 id>`，跟你在 Herdr App 用「New worktree」建的放在一起，側邊欄會收在所屬 repo 底下。要另外指定位置可以在 `kit.env` 設 `PI_KIT_WORKTREES`。移除時建議用 Herdr App 的 Remove worktree。
+需求的 worktree 建在 herdr 的 worktree 資料夾：Herdr App 設定裡的 `worktrees.directory`，預設 `~/.herdr/worktrees`，路徑是 `<目錄>/<repo>/req-<需求 id>`，跟你在 Herdr App 用「New worktree」建的放在一起，側邊欄會收在所屬 repo 底下。要另外指定位置可以在 `atrium.env` 設 `PI_ATRIUM_WORKTREES`。移除時建議用 Herdr App 的 Remove worktree。
 
 ## 使用
 
@@ -106,20 +106,20 @@
 
 1. 總管會先跳確認視窗，問你要不要請管理員處理。
 2. 管理員先唯讀檢查現況（讀檔、`ls`、`grep`、`git log` 不用核准），然後**每一個寫入都顯示 diff 等你核准**，每一個不是唯讀的指令也一樣。你拒絕時它會停下來問你要怎麼改，不會換個方式再試。
-3. 核准的寫入會先把舊檔備份到 `~/.pi/kit-state/backups/<時間>/`。
+3. 核准的寫入會先把舊檔備份到 `~/.pi/atrium-state/backups/<時間>/`。
 4. 做完寫 `RESULT.md`（改了什麼、為什麼、怎麼確認、怎麼還原），你說收下就完成。改動通常要重開 agent 或在 pi 裡執行 `/reload` 才會生效。
 
 | 管理員可以改（每次都要核准） | 管理員也不能改 |
 | --- | --- |
 | `~/.pi/agent/`：AGENTS.md、settings.json、skills、prompts、extensions、MCP、models | `~/.pi/agent/auth.json`、對話紀錄 |
-| `~/.agents/skills/`：共用的 Agent Skills | pi-kit 本身的程式（`~/.pi/kit`） |
-| `~/.pi/kit.env`：模型與資料夾 | 核准紀錄、需求看板、成本紀錄、IMPOSSIBLE |
+| `~/.agents/skills/`：共用的 Agent Skills | pi-atrium 本身的程式（`~/.pi/atrium`） |
+| `~/.pi/atrium.env`：模型與資料夾 | 核准紀錄、需求看板、成本紀錄、IMPOSSIBLE |
 | herdr 的設定：templates、Herdr App 的設定 | 專案記憶（由負責人提案） |
-| 你自己加在 `PI_KIT_ADMIN_ZONES` 的資料夾 | 所有憑證與機密檔 |
+| 你自己加在 `PI_ATRIUM_ADMIN_ZONES` 的資料夾 | 所有憑證與機密檔 |
 
 影響特別大的檔案（全域 extension、settings.json、SYSTEM.md、MCP），確認視窗最上面會有 ⚠ 提醒：這些會在每一個 agent 裡生效，甚至可能影響安全機制。
 
-**要改 pi-kit 本身**（權限規則、角色規則、extensions）不經過管理員，而是把 `~/Projects/pi-kit` 當成一個專案：負責人寫合約、`npm test` 當閘門、review、開 PR，merge 之後由你執行 `./install.sh` 套用。這樣安全機制的每次修改都有測試和紀錄。
+**要改 pi-atrium 本身**（權限規則、角色規則、extensions）不經過管理員，而是把 `~/Projects/pi-atrium` 當成一個專案：負責人寫合約、`npm test` 當閘門、review、開 PR，merge 之後由你執行 `./install.sh` 套用。這樣安全機制的每次修改都有測試和紀錄。
 
 ### 需求的階段
 
@@ -173,7 +173,7 @@
   { "type": "approve", "label": "計畫" },
   { "type": "implement" },
   { "type": "gate" },
-  { "type": "hook", "run": "bin/notify-qa \"$PI_KIT_REQ\"" },
+  { "type": "hook", "run": "bin/notify-qa \"$PI_ATRIUM_REQ\"" },
   { "type": "pr", "name": "prod", "base": "main", "maxLines": 800 },
   { "type": "wait", "for": "merged", "pr": "prod" }
 ]
@@ -184,7 +184,7 @@
 | `approve` | 你 | 跟總管說同意，`stage_approve` 跳確認視窗 |
 | `implement` | 負責人 | worker commit 後，`stage_done`；這個關卡之前的關卡沒完成，不能建 worktree 開工 |
 | `gate` | 負責人 | `stage_done` 跑專案閘門和需求檢查，全過才算 |
-| `hook` | 負責人 | `stage_done` 由 pi-kit 在 worktree 執行 `run`；環境變數有 `PI_KIT_PROJECT`、`PI_KIT_REQ`、`PI_KIT_TITLE`、`PI_KIT_BRANCH`、`PI_KIT_STAGE`、`PI_KIT_PRS`（JSON） |
+| `hook` | 負責人 | `stage_done` 由 pi-atrium 在 worktree 執行 `run`；環境變數有 `PI_ATRIUM_PROJECT`、`PI_ATRIUM_REQ`、`PI_ATRIUM_TITLE`、`PI_ATRIUM_BRANCH`、`PI_ATRIUM_STAGE`、`PI_ATRIUM_PRS`（JSON） |
 | `pr` | 負責人 | `open_pr`（env=name），每次都要你核准 push；`maxLines` / `maxFiles` 可以覆蓋專案上限 |
 | `verify` | 你 | 跟總管說驗證通過，`req_verify` 跳確認視窗 |
 | `wait` | 負責人 | `stage_done` 檢查 PR 是否 merge（目前只支援 `"for": "merged"`） |
@@ -211,7 +211,7 @@
 
 ### 用 Bedrock 時最重要的一件事：agent 只拿得到 Bedrock 權限
 
-用 Bedrock 時，agent 執行的所有指令都會帶著 `kit.env` 裡的 `AWS_PROFILE`。確認閘是用 regex 比對指令，擋得住模型犯錯，擋不住刻意繞過（例如把指令寫進腳本再執行）。真正的防線是讓這個 profile 只能呼叫模型：
+用 Bedrock 時，agent 執行的所有指令都會帶著 `atrium.env` 裡的 `AWS_PROFILE`。確認閘是用 regex 比對指令，擋得住模型犯錯，擋不住刻意繞過（例如把指令寫進腳本再執行）。真正的防線是讓這個 profile 只能呼叫模型：
 
 1. 在 IAM Identity Center 建一個 permission set（或一個 IAM role），只掛 `aws/bedrock-only-policy.json`
 2. 在 `~/.aws/config` 建一個專用 profile（例如 `pi-bedrock`）指向它
@@ -231,9 +231,9 @@
 | 其他機器 | `ssh`、`hc run/exec --on`、`hc machine add` |
 | production | `RAILS_ENV=production`、`kamal deploy`、破壞性資料庫指令 |
 | 代為核准 | `hc keys`、`hc send --force` |
-| 改安全機制本身 | 改 `~/.pi/kit`、`~/.pi/agent`、核准紀錄、需求看板、herdr 設定、`pi install/remove`（全域設定只有管理員能改，而且每次都要你核准） |
+| 改安全機制本身 | 改 `~/.pi/atrium`、`~/.pi/agent`、核准紀錄、需求看板、herdr 設定、`pi install/remove`（全域設定只有管理員能改，而且每次都要你核准） |
 
-另外：read / grep / find 讀機密檔要確認；write / edit 不能改 pi-kit 本身、核准紀錄和看板；寫到專案外要確認。沒有互動介面時一律擋下。
+另外：read / grep / find 讀機密檔要確認；write / edit 不能改 pi-atrium 本身、核准紀錄和看板；寫到專案外要確認。沒有互動介面時一律擋下。
 
 跳確認時 pi 會自動向 herdr 回報 `blocked (permission)`，負責人會收到通知並經由總管告訴你是哪個 terminal，你到該 pane 或用手機核准。總管和負責人都不能代你按（`hc keys`、`hc send --force` 會被攔）。規則在 `extensions/permission-gate.ts` 的 `BASH_RULES`。
 
@@ -249,13 +249,13 @@
 
 ### 流程要先核准
 
-`flow` 寫在專案設定裡，等於 repo 可以改你的流程：拿掉你的核准關卡、塞進 `hook` 指令。所以寫出來的 `flow` 第一次使用前會跳確認、列出每個關卡和每一行會執行的指令；內容一改就要重新核准，沒有互動介面時一律不執行。核准紀錄在 `~/.pi/kit-state/flow-approvals.json`。`hook` 指令如果命中確認閘的危險規則（例如 `git push`、刪除、送資料出去），每次執行前還會再問一次。
+`flow` 寫在專案設定裡，等於 repo 可以改你的流程：拿掉你的核准關卡、塞進 `hook` 指令。所以寫出來的 `flow` 第一次使用前會跳確認、列出每個關卡和每一行會執行的指令；內容一改就要重新核准，沒有互動介面時一律不執行。核准紀錄在 `~/.pi/atrium-state/flow-approvals.json`。`hook` 指令如果命中確認閘的危險規則（例如 `git push`、刪除、送資料出去），每次執行前還會再問一次。
 
 不管流程怎麼寫，這些都不會變：push 和開 PR 每次都要你核准、只有你能核准和驗證和殺掉、確認閘照常攔截。
 
 ### 測試閘門要先核准
 
-`run_gate` 執行的是設定檔裡的 shell 指令。客戶 repo 如果自己放了 `.pi/gate.json`，或 agent 被 prompt injection 改了 `.pi-task/gate.json`，就可能借閘門執行任意指令。所以每份閘門設定第一次執行前會跳確認、列出所有指令；內容一改就要重新核准。核准紀錄在 `~/.pi/kit-state/gate-approvals.json`。
+`run_gate` 執行的是設定檔裡的 shell 指令。客戶 repo 如果自己放了 `.pi/gate.json`，或 agent 被 prompt injection 改了 `.pi-task/gate.json`，就可能借閘門執行任意指令。所以每份閘門設定第一次執行前會跳確認、列出所有指令；內容一改就要重新核准。核准紀錄在 `~/.pi/atrium-state/gate-approvals.json`。
 
 ### 已知限制
 
@@ -298,6 +298,17 @@ npm run lint:sh    # 需要 shellcheck
 | `tasks` | 無專案任務：開任務、助理交付、收下、要求修改、殺掉，以及助理的權限範圍 |
 | `admin` | 管理員：啟動前確認、每個寫入的 diff 與核准、備份、不能碰的位置、唯讀指令判斷、沒有 UI 時全部擋下 |
 
+## 從 pi-kit 改名
+
+這個專案原本叫 pi-kit。在新版目錄重新執行 `./install.sh` 就會自動搬家：
+
+- `~/.pi/kit.env` 轉成 `~/.pi/atrium.env`（`PI_KIT_*` 改成 `PI_ATRIUM_*`），舊檔改名為 `kit.env.migrated`
+- `~/.pi/kit-state`（核准紀錄）搬到 `~/.pi/atrium-state`
+- 舊的 `~/.pi/kit` 套件從 pi 移除並刪掉
+- 看板、記憶、紀錄、`~/pi-tasks` 位置不變，啟動指令（`pi-dispatcher` 等）名稱不變
+
+如果你自己在 shell 設定檔裡寫過 `PI_KIT_*`，要改成 `PI_ATRIUM_*`。
+
 ## 從單專案版本（pi-lead）升級
 
 直接重跑 `./install.sh`。會移除 `pi-lead`，詢問專案根目錄，原本的 `PI_LEAD_MODEL` 會沿用為負責人模型。原本的 `.pi-task/gate.json` 仍然有效。
@@ -305,6 +316,6 @@ npm run lint:sh    # 需要 shellcheck
 ## 移除
 
 ```sh
-~/.pi/kit/uninstall.sh          # 保留記憶、看板、紀錄和設定
-~/.pi/kit/uninstall.sh --purge  # 全部刪除
+~/.pi/atrium/uninstall.sh          # 保留記憶、看板、紀錄和設定
+~/.pi/atrium/uninstall.sh --purge  # 全部刪除
 ```

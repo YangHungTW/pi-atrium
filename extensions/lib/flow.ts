@@ -12,7 +12,7 @@
  *     { "type": "approve", "label": "計畫" },          you approve (through the dispatcher)
  *     { "type": "implement" },                          the owner says the work is done; work starts once the stages before it are done
  *     { "type": "gate" },                               project gate + the requirement's checks pass
- *     { "type": "hook", "run": "bin/notify qa" },       a command, run by pi-kit in the worktree
+ *     { "type": "hook", "run": "bin/notify qa" },       a command, run by pi-atrium in the worktree
  *     { "type": "pr", "name": "staging", "base": "staging" },
  *     { "type": "verify", "env": "staging" },           you verify that environment
  *     { "type": "pr", "name": "prod", "base": "main", "maxLines": 800 },
@@ -87,7 +87,7 @@ const FIELDS: Record<StageType, string[]> = {
 	wait: ["label", "for", "pr"],
 };
 
-/** The flow from `environments`: what pi-kit did before flows existed. */
+/** The flow from `environments`: what pi-atrium did before flows existed. */
 export function defaultFlow(envs: Environment[]): Stage[] {
 	const out: Stage[] = [];
 	envs.forEach((e, i) => {

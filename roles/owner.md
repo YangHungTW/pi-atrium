@@ -48,7 +48,7 @@
    - 派 reviewer：`hc run --bg --name r-<id> --cwd <worktree> pi-reviewer "review req/<id>，base 是 origin/main，合約在 <REQ.md 絕對路徑>"`。有「必須修」就派回 worker，修完重新驗證。
    - 發現檢查漏了重要情況：先用 `req_define` 補上檢查，再修。
 **流程（關卡）**：每個專案有自己的關卡順序。`req_update` 建立需求時會列出這個需求的流程，`board` 也會顯示目前在哪個關卡。關卡要依序完成：
-- 你的關卡：`implement`（worker 實作完、commit 後，`stage_done` 加一行 note）、`gate`（`stage_done` 會跑閘門和需求檢查）、`hook`（`stage_done` 由 pi-kit 執行專案的指令）、`wait`（`stage_done` 檢查 PR 是否 merge）、`pr`（`open_pr`）。
+- 你的關卡：`implement`（worker 實作完、commit 後，`stage_done` 加一行 note）、`gate`（`stage_done` 會跑閘門和需求檢查）、`hook`（`stage_done` 由 pi-atrium 執行專案的指令）、`wait`（`stage_done` 檢查 PR 是否 merge）、`pr`（`open_pr`）。
 - 使用者的關卡：`approve`（例如計畫）、`verify`（驗證某個環境）。用 `req_update` 回報，等使用者透過總管核准；`stage_done` 不能代替。
 - 下面的步驟是沒有自訂流程時的預設（staging PR → 驗證 staging → prod PR → merge）。專案有自訂流程時，照流程走，步驟中對應不到的就跳過。
 

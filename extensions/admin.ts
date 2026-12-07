@@ -6,13 +6,13 @@
  *   ~/.pi/agent/          AGENTS.md, settings.json, skills/, prompts/, extensions/, mcp.json, models.json…
  *                         (never auth.json or sessions/)
  *   ~/.agents/skills/     shared Agent Skills
- *   ~/.pi/kit.env         pi-kit models and folders
+ *   ~/.pi/atrium.env         pi-atrium models and folders
  *   herdr-core config     ~/.config/herdr-core/ (templates…)
  *   herdr-app home        ~/.config/herdr-app/ (settings.json, AGENTS.md, mods…)
- *   PI_KIT_ADMIN_ZONES    extra folders you add yourself, colon-separated
+ *   PI_ATRIUM_ADMIN_ZONES    extra folders you add yourself, colon-separated
  *   its own task folder   RESULT.md and notes, no approval needed
  *
- * Never, approval or not: pi-kit's own code (change it as a project, with tests and a PR),
+ * Never, approval or not: pi-atrium's own code (change it as a project, with tests and a PR),
  * approval records, the board, the ledger, IMPOSSIBLE, project memory, credentials.
  *
  * Shell: read-only commands run freely; anything else shows the command (with warnings from the
@@ -30,7 +30,7 @@ import {
 	getRole,
 	IMPOSSIBLE_FILE,
 	isWithin,
-	KIT_HOME,
+	ATRIUM_HOME,
 	LEDGER_DIR,
 	MEMORY_ROOT,
 	STATE_DIR,
@@ -49,14 +49,14 @@ function herdrAppHome(): string {
 }
 
 export function adminZones(): string[] {
-	const extra = (process.env.PI_KIT_ADMIN_ZONES ?? "")
+	const extra = (process.env.PI_ATRIUM_ADMIN_ZONES ?? "")
 		.split(":")
 		.filter(Boolean)
 		.map((p) => absPath(homedir(), p));
 	return [
 		agentDir(),
 		join(homedir(), ".agents", "skills"),
-		expandHome(process.env.PI_KIT_ENV ?? join(homedir(), ".pi", "kit.env")),
+		expandHome(process.env.PI_ATRIUM_ENV ?? join(homedir(), ".pi", "atrium.env")),
 		join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "herdr-core"),
 		herdrAppHome(),
 		...extra,
@@ -65,7 +65,7 @@ export function adminZones(): string[] {
 
 /** Off limits even for the admin. Returns the reason, or undefined. */
 export function forbidden(abs: string): string | undefined {
-	if (isWithin(abs, KIT_HOME)) return "pi-kit 本身的程式要當成專案修改（有測試、review、PR），再由使用者執行 install.sh";
+	if (isWithin(abs, ATRIUM_HOME)) return "pi-atrium 本身的程式要當成專案修改（有測試、review、PR），再由使用者執行 install.sh";
 	if (isWithin(abs, STATE_DIR) || isWithin(abs, BOARD_DIR) || isWithin(abs, LEDGER_DIR) || abs === IMPOSSIBLE_FILE) {
 		return "核准紀錄、看板、成本紀錄和 IMPOSSIBLE 只能透過各自的工具改";
 	}
@@ -80,7 +80,7 @@ function impact(abs: string): string | undefined {
 	const a = agentDir();
 	if (isWithin(abs, join(a, "extensions"))) return "⚠ 這是全域 extension：程式會在每一個 agent 裡執行，可能影響所有安全機制";
 	if (abs === join(a, "settings.json")) return "⚠ 全域 pi 設定：會影響所有 agent，packages 欄位會載入新的程式";
-	if (abs === join(a, "SYSTEM.md")) return "⚠ 這會取代所有 agent 的系統提示，包括 pi-kit 的角色規則";
+	if (abs === join(a, "SYSTEM.md")) return "⚠ 這會取代所有 agent 的系統提示，包括 pi-atrium 的角色規則";
 	if (abs === join(a, "APPEND_SYSTEM.md") || abs.endsWith("/AGENTS.md")) return "這會加進所有 agent 的系統提示";
 	if (abs === join(a, "mcp.json")) return "⚠ 全域 MCP：每個 agent 都會連上這些服務";
 	if (isWithin(abs, join(a, "skills")) || isWithin(abs, join(homedir(), ".agents", "skills"))) return "全域 skill：所有 agent 都看得到";
@@ -173,7 +173,7 @@ export default function admin(pi: ExtensionAPI) {
 			if (!adminZones().some((z) => isWithin(target, z))) {
 				return {
 					block: true,
-					reason: `${target} 不在管理員可以改的範圍（~/.pi/agent、~/.agents/skills、kit.env、herdr 設定，或使用者在 PI_KIT_ADMIN_ZONES 加的資料夾）。`,
+					reason: `${target} 不在管理員可以改的範圍（~/.pi/agent、~/.agents/skills、atrium.env、herdr 設定，或使用者在 PI_ATRIUM_ADMIN_ZONES 加的資料夾）。`,
 				};
 			}
 			const old = existsSync(target) ? readFileSync(target, "utf8") : "";
@@ -206,7 +206,7 @@ export default function admin(pi: ExtensionAPI) {
 			return ok ? undefined : { block: true, reason: "使用者沒有核准這個指令。請問使用者要怎麼調整，不要換個方式再試。" };
 		}
 
-		// any other tool: pi-kit's own tools are limited by roles.ts; everything else asks
+		// any other tool: pi-atrium's own tools are limited by roles.ts; everything else asks
 		if (!["task_update", "read", "grep", "find", "ls"].includes(event.toolName)) {
 			const ok = await approve(ctx, `管理員要使用 ${event.toolName}`, JSON.stringify(event.input, null, 2).slice(0, 2000), event.toolName, event.toolName);
 			return ok ? undefined : { block: true, reason: "使用者沒有核准。" };

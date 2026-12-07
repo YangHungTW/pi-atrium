@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pi-kit installer: pi + herdr-core + the pi-kit package. Models come from any provider pi
+# pi-atrium installer: pi + herdr-core + the pi-atrium package. Models come from any provider pi
 # supports (Amazon Bedrock, Anthropic, OpenAI, OpenRouter...), or from pi's own defaults.
 # Roles: pi-dispatcher (you talk to it) -> pi-owner (one per project) -> pi-worker / pi-reviewer,
 #        pi-assistant for tasks that belong to no project, pi-admin for global settings and skills.
@@ -8,18 +8,18 @@
 #   ./install.sh --with-app      also install the Herdr App (GUI)
 #   ./install.sh --skip-herdr    do not install herdr
 #   ./install.sh --reconfigure   ask for the provider / models / projects folder again
-#   ./install.sh --yes           no questions; reads PI_KIT_PROVIDER (default: skip),
-#                                AWS_PROFILE, AWS_REGION (Bedrock only), PI_KIT_PROJECTS_ROOT,
+#   ./install.sh --yes           no questions; reads PI_ATRIUM_PROVIDER (default: skip),
+#                                AWS_PROFILE, AWS_REGION (Bedrock only), PI_ATRIUM_PROJECTS_ROOT,
 #                                PI_OWNER_MODEL, PI_DISPATCHER_MODEL, PI_WORKER_MODEL,
 #                                PI_FAST_MODEL, PI_REVIEW_MODEL from env
 #
-# Safe to run again: it updates the package and keeps your kit.env, AGENTS.md and memory.
+# Safe to run again: it updates the package and keeps your atrium.env, AGENTS.md and memory.
 set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-KIT_HOME="${PI_KIT_HOME:-$HOME/.pi/kit}"
-KIT_ENV="${PI_KIT_ENV:-$HOME/.pi/kit.env}"
-BIN_DIR="${PI_KIT_BIN:-$HOME/.local/bin}"
+ATRIUM_HOME="${PI_ATRIUM_HOME:-$HOME/.pi/atrium}"
+ATRIUM_ENV="${PI_ATRIUM_ENV:-$HOME/.pi/atrium.env}"
+BIN_DIR="${PI_ATRIUM_BIN:-$HOME/.local/bin}"
 HC_TEMPLATES="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates"
 PI_AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 NODE_MIN="22.19.0"
@@ -115,22 +115,46 @@ if [ "$SKIP_HERDR" = 0 ]; then
   fi
 fi
 
-# 4. copy the kit --------------------------------------------------------------
-say "安裝 pi-kit 到 $KIT_HOME"
-if [ "$SRC" != "$KIT_HOME" ]; then
-  mkdir -p "$KIT_HOME"
+# 4. moving from pi-kit (the old name) ----------------------------------------------
+OLD_HOME="$HOME/.pi/kit"; OLD_ENV="$HOME/.pi/kit.env"; OLD_STATE="$HOME/.pi/kit-state"
+NEW_STATE="${PI_ATRIUM_STATE:-$HOME/.pi/atrium-state}"
+if [ -f "$OLD_ENV" ] || [ -d "$OLD_STATE" ] || [ -d "$OLD_HOME" ]; then
+  say "從 pi-kit 搬到 pi-atrium"
+  if [ -f "$OLD_ENV" ] && [ ! -f "$ATRIUM_ENV" ]; then
+    mkdir -p "$(dirname "$ATRIUM_ENV")"
+    sed 's/PI_KIT_/PI_ATRIUM_/g' "$OLD_ENV" > "$ATRIUM_ENV"
+    chmod 600 "$ATRIUM_ENV"
+    mv "$OLD_ENV" "$OLD_ENV.migrated"
+    ok "設定：${OLD_ENV} → ${ATRIUM_ENV}（舊檔改名為 kit.env.migrated）"
+  fi
+  if [ -d "$OLD_STATE" ] && [ ! -e "$NEW_STATE" ]; then
+    mv "$OLD_STATE" "$NEW_STATE"
+    ok "核准紀錄：$OLD_STATE → $NEW_STATE"
+  fi
+  if [ -d "$OLD_HOME" ] && [ "$OLD_HOME" != "$SRC" ]; then
+    if command -v pi >/dev/null; then pi remove "$OLD_HOME" >/dev/null 2>&1 || true; fi
+    rm -rf "$OLD_HOME"
+    ok "已移除舊的 pi-kit 套件（${OLD_HOME}）"
+  fi
+  ok "看板、記憶、紀錄和 ~/pi-tasks 位置不變"
+fi
+
+# 5. copy the package ----------------------------------------------------------
+say "安裝 pi-atrium 到 $ATRIUM_HOME"
+if [ "$SRC" != "$ATRIUM_HOME" ]; then
+  mkdir -p "$ATRIUM_HOME"
   if command -v rsync >/dev/null; then
-    rsync -a --delete --exclude node_modules --exclude .git --exclude test --exclude '.test-work-*' "$SRC/" "$KIT_HOME/"
+    rsync -a --delete --exclude node_modules --exclude .git --exclude test --exclude '.test-work-*' "$SRC/" "$ATRIUM_HOME/"
   else
-    find "$KIT_HOME" -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +
-    (cd "$SRC" && tar --exclude node_modules --exclude .git --exclude test --exclude '.test-work-*' -cf - .) | (cd "$KIT_HOME" && tar -xf -)
+    find "$ATRIUM_HOME" -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +
+    (cd "$SRC" && tar --exclude node_modules --exclude .git --exclude test --exclude '.test-work-*' -cf - .) | (cd "$ATRIUM_HOME" && tar -xf -)
   fi
 fi
-chmod +x "$KIT_HOME"/bin/pi-*
+chmod +x "$ATRIUM_HOME"/bin/pi-*
 ok "檔案已複製"
 
 mkdir -p "$BIN_DIR"
-for b in pi-dispatcher pi-owner pi-worker pi-reviewer pi-assistant pi-admin; do ln -sfn "$KIT_HOME/bin/$b" "$BIN_DIR/$b"; done
+for b in pi-dispatcher pi-owner pi-worker pi-reviewer pi-assistant pi-admin; do ln -sfn "$ATRIUM_HOME/bin/$b" "$BIN_DIR/$b"; done
 # remove the launcher of the old single-project layout
 if [ -L "$BIN_DIR/pi-lead" ]; then rm -f "$BIN_DIR/pi-lead"; fi
 ok "啟動指令：$BIN_DIR/{pi-dispatcher,pi-owner,pi-worker,pi-reviewer,pi-assistant,pi-admin}"
@@ -139,19 +163,19 @@ case ":$ORIG_PATH:" in
   *) warn "$BIN_DIR 不在你的 PATH。請加到 ~/.zprofile（macOS）或 ~/.profile：export PATH=\"$BIN_DIR:\$PATH\"" ;;
 esac
 
-# 5. provider + models -----------------------------------------------------------
-if [ -f "$KIT_ENV" ] && [ "$RECONFIGURE" = 0 ]; then
-  ok "沿用既有設定 ${KIT_ENV}（要重設請加 --reconfigure）"
-  if ! grep -q PI_KIT_PROJECTS_ROOT "$KIT_ENV"; then
-    projects="$(ask "專案根目錄（底下每個 git repo 就是一個專案，可用 : 分隔多個）" "${PI_KIT_PROJECTS_ROOT:-$HOME/projects}")"
-    printf "export PI_KIT_PROJECTS_ROOT='%s'\n" "$projects" >>"$KIT_ENV"
-    ok "已加入 PI_KIT_PROJECTS_ROOT=$projects"
+# 6. provider + models -----------------------------------------------------------
+if [ -f "$ATRIUM_ENV" ] && [ "$RECONFIGURE" = 0 ]; then
+  ok "沿用既有設定 ${ATRIUM_ENV}（要重設請加 --reconfigure）"
+  if ! grep -q PI_ATRIUM_PROJECTS_ROOT "$ATRIUM_ENV"; then
+    projects="$(ask "專案根目錄（底下每個 git repo 就是一個專案，可用 : 分隔多個）" "${PI_ATRIUM_PROJECTS_ROOT:-$HOME/projects}")"
+    printf "export PI_ATRIUM_PROJECTS_ROOT='%s'\n" "$projects" >>"$ATRIUM_ENV"
+    ok "已加入 PI_ATRIUM_PROJECTS_ROOT=$projects"
   fi
 else
   say "設定模型來源"
   echo "    常見的 provider：amazon-bedrock、anthropic（Claude 訂閱或 API key）、openai、openrouter"
   echo "    直接按 Enter 或輸入 skip：先跳過，用 pi 自己的預設（之後可以 --reconfigure）"
-  provider="$(ask "Provider" "${PI_KIT_PROVIDER:-skip}")"
+  provider="$(ask "Provider" "${PI_ATRIUM_PROVIDER:-skip}")"
   case "$provider" in "" | skip | none) provider="" ;; esac
 
   profile=""
@@ -197,19 +221,19 @@ else
     assistant="$(ask "助理模型（無專案任務：查資料、整理、維運）" "${PI_ASSISTANT_MODEL:-$worker}")"
     admin="$(ask "管理員模型（全域設定與 skills，建議跟負責人一樣）" "${PI_ADMIN_MODEL:-$owner}")"
   fi
-  projects="$(ask "專案根目錄（底下每個 git repo 就是一個專案，可用 : 分隔多個）" "${PI_KIT_PROJECTS_ROOT:-$HOME/projects}")"
+  projects="$(ask "專案根目錄（底下每個 git repo 就是一個專案，可用 : 分隔多個）" "${PI_ATRIUM_PROJECTS_ROOT:-$HOME/projects}")"
 
-  mkdir -p "$(dirname "$KIT_ENV")"
+  mkdir -p "$(dirname "$ATRIUM_ENV")"
   umask 077
   {
-    echo "# pi-kit settings. Edit and restart the agents to apply."
+    echo "# pi-atrium settings. Edit and restart the agents to apply."
     echo "# Empty provider / model: use pi's own default (set with /login and /model inside pi)."
     if [ "$provider" = "amazon-bedrock" ]; then
       echo "export AWS_PROFILE='$profile'"
       echo "export AWS_REGION='$region'"
     fi
-    echo "export PI_KIT_PROVIDER='$provider'"
-    echo "export PI_KIT_PROJECTS_ROOT='$projects'"
+    echo "export PI_ATRIUM_PROVIDER='$provider'"
+    echo "export PI_ATRIUM_PROJECTS_ROOT='$projects'"
     echo "export PI_OWNER_MODEL='$owner'"
     echo "export PI_DISPATCHER_MODEL='$dispatcher'"
     echo "export PI_WORKER_MODEL='$worker'"
@@ -218,32 +242,32 @@ else
     echo "export PI_ASSISTANT_MODEL='$assistant'"
     echo "export PI_ADMIN_MODEL='$admin'"
     echo "# Extra folders the admin may change (each change still needs your approval), colon-separated."
-    echo "export PI_KIT_ADMIN_ZONES='${PI_KIT_ADMIN_ZONES:-}'"
+    echo "export PI_ATRIUM_ADMIN_ZONES='${PI_ATRIUM_ADMIN_ZONES:-}'"
     echo "# How many PRs may wait for your verification before owners stop opening new ones."
-    echo "export PI_KIT_MAX_AWAITING='${PI_KIT_MAX_AWAITING:-3}'"
-  } >"$KIT_ENV"
+    echo "export PI_ATRIUM_MAX_AWAITING='${PI_ATRIUM_MAX_AWAITING:-3}'"
+  } >"$ATRIUM_ENV"
   umask 022
-  ok "已寫入 $KIT_ENV"
+  ok "已寫入 $ATRIUM_ENV"
 fi
 
-# 6. register the pi package ---------------------------------------------------
+# 7. register the pi package ---------------------------------------------------
 say "註冊 pi package"
-if pi list 2>/dev/null | grep -qF "$KIT_HOME"; then
+if pi list 2>/dev/null | grep -qF "$ATRIUM_HOME"; then
   ok "已註冊（檔案已更新，執行中的 pi 用 /reload 套用）"
 else
-  pi install "$KIT_HOME"
-  ok "pi install $KIT_HOME"
+  pi install "$ATRIUM_HOME"
+  ok "pi install $ATRIUM_HOME"
 fi
 
-# 7. herdr templates -----------------------------------------------------------
+# 8. herdr templates -----------------------------------------------------------
 if command -v hc >/dev/null || [ -d "$(dirname "$HC_TEMPLATES")" ]; then
   say "寫入 herdr templates 到 $HC_TEMPLATES"
   mkdir -p "$HC_TEMPLATES"
-  for t in "$KIT_HOME"/herdr-templates/*.md; do
+  for t in "$ATRIUM_HOME"/herdr-templates/*.md; do
     dest="$HC_TEMPLATES/$(basename "$t")"
     tmp="$(mktemp)"
-    sed "s#@KIT_BIN@#$KIT_HOME/bin#g" "$t" >"$tmp"
-    if [ -f "$dest" ] && ! cmp -s "$tmp" "$dest" && ! grep -qF "$KIT_HOME/bin" "$dest"; then
+    sed "s#@KIT_BIN@#$ATRIUM_HOME/bin#g" "$t" >"$tmp"
+    if [ -f "$dest" ] && ! cmp -s "$tmp" "$dest" && ! grep -qF "$ATRIUM_HOME/bin" "$dest"; then
       cp "$dest" "$dest.bak"
       warn "已備份你原本的 $(basename "$dest") 為 .bak"
     fi
@@ -252,10 +276,10 @@ if command -v hc >/dev/null || [ -d "$(dirname "$HC_TEMPLATES")" ]; then
   ok "templates：pi-owner、pi-worker、pi-worker-fast、pi-reviewer、pi-assistant、pi-admin"
 fi
 
-# 8. global AGENTS.md, memory, ledger, safer pi settings ---------------------------
+# 9. global AGENTS.md, memory, ledger, safer pi settings ---------------------------
 mkdir -p "$PI_AGENT_DIR"
-mkdir -p "$HOME/.pi/memory" "$HOME/.pi/ledger" "$HOME/.pi/kit-state" "$HOME/.pi/board" "${PI_KIT_TASKS_ROOT:-$HOME/pi-tasks}"
-chmod 700 "$HOME/.pi/memory" "$HOME/.pi/ledger" "$HOME/.pi/kit-state" "$HOME/.pi/board"
+mkdir -p "$HOME/.pi/memory" "$HOME/.pi/ledger" "$HOME/.pi/atrium-state" "$HOME/.pi/board" "${PI_ATRIUM_TASKS_ROOT:-$HOME/pi-tasks}"
+chmod 700 "$HOME/.pi/memory" "$HOME/.pi/ledger" "$HOME/.pi/atrium-state" "$HOME/.pi/board"
 
 # /share uploads the whole session (client code, command output) without asking.
 # Pointing it at "radius" (which needs a separate login and never falls back to a gist)
@@ -269,25 +293,25 @@ SETTINGS="$PI_AGENT_DIR/settings.json" node -e '
     console.log("changed");
   }' | grep -q changed && ok "已停用 /share 自動上傳成 gist（sessionShareDestination=radius）" || true
 if [ ! -f "$PI_AGENT_DIR/AGENTS.md" ]; then
-  cp "$KIT_HOME/agents/AGENTS.md" "$PI_AGENT_DIR/AGENTS.md"
+  cp "$ATRIUM_HOME/agents/AGENTS.md" "$PI_AGENT_DIR/AGENTS.md"
   ok "已建立 $PI_AGENT_DIR/AGENTS.md"
-elif ! cmp -s "$KIT_HOME/agents/AGENTS.md" "$PI_AGENT_DIR/AGENTS.md"; then
-  cp "$KIT_HOME/agents/AGENTS.md" "$PI_AGENT_DIR/AGENTS.pi-kit.md"
-  warn "你已經有 AGENTS.md，沒有覆蓋。pi-kit 版本放在 AGENTS.pi-kit.md，需要的話自己合併。"
+elif ! cmp -s "$ATRIUM_HOME/agents/AGENTS.md" "$PI_AGENT_DIR/AGENTS.md"; then
+  cp "$ATRIUM_HOME/agents/AGENTS.md" "$PI_AGENT_DIR/AGENTS.pi-atrium.md"
+  warn "你已經有 AGENTS.md，沒有覆蓋。pi-atrium 版本放在 AGENTS.pi-atrium.md，需要的話自己合併。"
 fi
 ok "記憶：~/.pi/memory　看板：~/.pi/board　紀錄：~/.pi/ledger"
 
-# 9. verify ----------------------------------------------------------------------
+# 10. verify ----------------------------------------------------------------------
 say "驗證"
 # shellcheck disable=SC1090
-. "$KIT_ENV"
-if [ -n "${PI_KIT_PROVIDER:-}" ]; then
-  models="$(pi --list-models "$PI_KIT_PROVIDER" 2>/dev/null || true)"
+. "$ATRIUM_ENV"
+if [ -n "${PI_ATRIUM_PROVIDER:-}" ]; then
+  models="$(pi --list-models "$PI_ATRIUM_PROVIDER" 2>/dev/null || true)"
   for var in PI_OWNER_MODEL PI_DISPATCHER_MODEL PI_WORKER_MODEL PI_FAST_MODEL PI_REVIEW_MODEL PI_ASSISTANT_MODEL PI_ADMIN_MODEL; do
     val="${!var:-}"
     [ -z "$val" ] && continue
     if printf '%s' "$models" | grep -qiF "$val"; then ok "$var=$val"
-    else warn "$var=$val 沒出現在 pi --list-models ${PI_KIT_PROVIDER}，請確認模型 ID、登入狀態和存取權限"; fi
+    else warn "$var=$val 沒出現在 pi --list-models ${PI_ATRIUM_PROVIDER}，請確認模型 ID、登入狀態和存取權限"; fi
   done
 else
   ok "模型：用 pi 自己的預設（在 pi 裡用 /login、/model 設定）"
@@ -295,7 +319,7 @@ fi
 if command -v hc >/dev/null; then ok "hc $(hc --version 2>/dev/null | head -n1)"; else warn "沒有 hc，總管和負責人無法派工"; fi
 
 # The single most effective safeguard: the agents' AWS identity can only call Bedrock.
-if [ "${PI_KIT_PROVIDER:-}" = "amazon-bedrock" ] && command -v aws >/dev/null; then
+if [ "${PI_ATRIUM_PROVIDER:-}" = "amazon-bedrock" ] && command -v aws >/dev/null; then
   who="$(aws sts get-caller-identity --query Arn --output text 2>/dev/null || true)"
   if [ -n "$who" ]; then
     ok "agent 使用的 AWS 身分：$who"
@@ -308,7 +332,7 @@ if [ "${PI_KIT_PROVIDER:-}" = "amazon-bedrock" ] && command -v aws >/dev/null; t
   fi
 fi
 
-IFS=: read -r first_root _ <<<"${PI_KIT_PROJECTS_ROOT:-$HOME/projects}"
+IFS=: read -r first_root _ <<<"${PI_ATRIUM_PROJECTS_ROOT:-$HOME/projects}"
 if [ -d "$first_root" ]; then
   n=$(find "$first_root" -mindepth 2 -maxdepth 2 -name .git -type d 2>/dev/null | wc -l | tr -d ' ')
   ok "專案根目錄 ${first_root}：找到 $n 個 git repo"
@@ -328,5 +352,5 @@ cat <<DONE
   4. staging 驗證沒問題時告訴總管，它會請你確認，之後才會開 prod PR
   5. /status 先看等你處理的事；/metrics 每週看一次三個訊號；/impossible 看 agent 還做不到的事
 
-設定檔：$KIT_ENV
+設定檔：$ATRIUM_ENV
 DONE

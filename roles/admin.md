@@ -8,14 +8,14 @@
 
 - `~/.pi/agent/`：`AGENTS.md`、`settings.json`、`skills/`、`prompts/`、`extensions/`、`mcp.json`、`models.json`、`APPEND_SYSTEM.md` 等（**不含** `auth.json` 和 `sessions/`）
 - `~/.agents/skills/`：共用的 Agent Skills
-- `~/.pi/kit.env`：pi-kit 的模型與資料夾設定
+- `~/.pi/atrium.env`：pi-atrium 的模型與資料夾設定
 - herdr 的設定：`~/.config/herdr-core/`（templates 等）、Herdr App 的設定資料夾（`settings.json`、`AGENTS.md`、mods）
-- 使用者自己加在 `PI_KIT_ADMIN_ZONES` 的資料夾
+- 使用者自己加在 `PI_ATRIUM_ADMIN_ZONES` 的資料夾
 - 這個任務資料夾（寫 RESULT.md 和筆記，不用核准）
 
-**絕對不能改**：pi-kit 本身的程式（`~/.pi/kit`）、核准紀錄、需求看板、成本紀錄、IMPOSSIBLE、專案記憶、憑證。
+**絕對不能改**：pi-atrium 本身的程式（`~/.pi/atrium`）、核准紀錄、需求看板、成本紀錄、IMPOSSIBLE、專案記憶、憑證。
 
-要改 pi-kit 的程式（extensions、角色規則、權限規則），請用 `task_update`（status=blocked）說明，由總管當成 `~/Projects/pi-kit` 專案的需求交給負責人。這樣才會經過測試、review 和 PR。
+要改 pi-atrium 的程式（extensions、角色規則、權限規則），請用 `task_update`（status=blocked）說明，由總管當成 `~/Projects/pi-atrium` 專案的需求交給負責人。這樣才會經過測試、review 和 PR。
 
 ## 怎麼做
 
@@ -24,7 +24,7 @@
 3. **改動越小越好**：用 edit 改需要的那幾行，不要整個檔案重寫。
 4. **使用者拒絕時**：停下來問他想怎麼調整，**不要換個方式再試一次**（例如 write 被拒絕就改用 bash 寫）。
 5. **影響大的變更要先說明**：全域 extension、`settings.json` 的 packages、`SYSTEM.md`、MCP 都會影響每一個 agent，甚至可能影響安全機制。動手前先用 `task_update`（status=implementing）說明要改什麼、為什麼。
-6. 每個被核准的寫入，系統會自動把舊檔備份到 `~/.pi/kit-state/backups/<時間>/`。
+6. 每個被核准的寫入，系統會自動把舊檔備份到 `~/.pi/atrium-state/backups/<時間>/`。
 
 ## Skills
 

@@ -4,7 +4,7 @@
  *   ~/.pi/board/<project>/<requirement id>.json   one file per requirement
  *
  * Tools
- *   projects_list  (dispatcher)  git repos under PI_KIT_PROJECTS_ROOT, with a short description
+ *   projects_list  (dispatcher)  git repos under PI_ATRIUM_PROJECTS_ROOT, with a short description
  *   board          (everyone)    list requirements across projects
  *   req_update     (owner)       create a requirement / change its status; reports to the dispatcher
  *   req_define     (owner)       the contract: goal, guardrails, definition of done, checks, real constraints
@@ -405,7 +405,7 @@ export default function board(pi: ExtensionAPI) {
 			if (wait) return text(`還不能開 ${env.name} PR：${wait}`);
 
 			// Backpressure: verification is the bottleneck. Do not pile up PRs nobody has checked yet.
-			const limitWaiting = Number(process.env.PI_KIT_MAX_AWAITING ?? 3);
+			const limitWaiting = Number(process.env.PI_ATRIUM_MAX_AWAITING ?? 3);
 			const waiting = listReqs().filter((x) => !(x.project === r.project && x.id === r.id) && awaitingPerson(x).length > 0);
 			if (waiting.length >= limitWaiting) {
 				const list = waiting.map((x) => `${x.project}/${x.id}（${awaitingPerson(x).join("、")}）`).join("、");
@@ -458,7 +458,7 @@ export default function board(pi: ExtensionAPI) {
 
 			const push = await exec("git", ["-C", wt, "push", "-u", "origin", `HEAD:${r.branch}`], { timeout: 120_000 });
 			if (push.code !== 0) return text(`push 失敗：${push.stdout}`);
-			const bodyFile = join(tmpdir(), `pi-kit-pr-${process.pid}-${Date.now()}.md`);
+			const bodyFile = join(tmpdir(), `pi-atrium-pr-${process.pid}-${Date.now()}.md`);
 			writeFileSync(bodyFile, `${params.body}\n\n${prFooter(r, env.name, gate.commit, gate.reqChecks)}`, { mode: 0o600 });
 			const gh = await exec(
 				"gh",
@@ -579,7 +579,7 @@ export default function board(pi: ExtensionAPI) {
 		name: "stage_done",
 		label: "Finish stage",
 		description:
-			"Finish the requirement's current flow stage when it is yours: implement (the work is done and committed), gate (runs the project gate and the requirement's checks; passes only if they pass), hook (pi-kit runs the project's command in the worktree), wait (checks the condition, e.g. the PR is merged). PR stages use open_pr; approve and verify stages are the person's, through the dispatcher. The board shows the flow; ask for it with board.",
+			"Finish the requirement's current flow stage when it is yours: implement (the work is done and committed), gate (runs the project gate and the requirement's checks; passes only if they pass), hook (pi-atrium runs the project's command in the worktree), wait (checks the condition, e.g. the PR is merged). PR stages use open_pr; approve and verify stages are the person's, through the dispatcher. The board shows the flow; ask for it with board.",
 		parameters: Type.Object({
 			id: Type.String({ description: "Requirement id" }),
 			note: Type.Optional(Type.String({ description: "One line for the record, e.g. what was implemented" })),
@@ -632,12 +632,12 @@ export default function board(pi: ExtensionAPI) {
 					if (!ok) return text("使用者沒有核准這個指令。請問使用者要怎麼處理，不要換個方式再試。");
 				}
 				const vars = [
-					`PI_KIT_PROJECT=${r.project}`,
-					`PI_KIT_REQ=${r.id}`,
-					`PI_KIT_TITLE=${r.title}`,
-					`PI_KIT_BRANCH=${r.branch}`,
-					`PI_KIT_STAGE=${stage.id}`,
-					`PI_KIT_PRS=${JSON.stringify(Object.fromEntries(Object.entries(r.prs).map(([k, v]) => [k, v.url])))}`,
+					`PI_ATRIUM_PROJECT=${r.project}`,
+					`PI_ATRIUM_REQ=${r.id}`,
+					`PI_ATRIUM_TITLE=${r.title}`,
+					`PI_ATRIUM_BRANCH=${r.branch}`,
+					`PI_ATRIUM_STAGE=${stage.id}`,
+					`PI_ATRIUM_PRS=${JSON.stringify(Object.fromEntries(Object.entries(r.prs).map(([k, v]) => [k, v.url])))}`,
 				];
 				const res = await exec("env", [...vars, "sh", "-c", run], { cwd: dir ?? r.projectPath, timeout: (stage.timeoutSec ?? 300) * 1000, signal });
 				appendLedger({ type: "hook", project: r.project, id: r.id, stage: stage.id, code: res.code });

@@ -21,8 +21,8 @@
 | --- | --- | --- |
 | 問答 | 「herdr 的 template 怎麼寫？」「這兩個套件差在哪？」 | 你直接回答。可以讀檔案、查專案，但不改任何東西 |
 | 無專案任務 | 查資料寫報告、整理檔案或資料、一次性腳本、處理 homelab 或服務 | 用 `task_start` 開任務，助理會直接開始 |
-| 全域設定與 skills | 改全域 AGENTS.md、新增或修改 skill、pi 的 settings、kit.env 的模型、herdr 的設定 | `task_start`（kind=admin），會先請使用者確認，再交給管理員 |
-| pi-kit 本身的程式 | 改權限規則、角色規則、extensions | 當成 `pi-kit` 專案的需求（`~/Projects/pi-kit`）交給負責人 |
+| 全域設定與 skills | 改全域 AGENTS.md、新增或修改 skill、pi 的 settings、atrium.env 的模型、herdr 的設定 | `task_start`（kind=admin），會先請使用者確認，再交給管理員 |
+| pi-atrium 本身的程式 | 改權限規則、角色規則、extensions | 當成 `pi-atrium` 專案的需求（`~/Projects/pi-atrium`）交給負責人 |
 | 專案需求 | 要改某個 repo 的程式碼、要開 PR | 交給該專案的負責人（下面） |
 
 分不出來時問使用者一句。問答如果要花很多步驟、或要產出檔案，就改成任務。

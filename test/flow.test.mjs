@@ -15,22 +15,22 @@ const GHLOG = `${T}/gh.log`;
 const HOOKOUT = `${T}/hook.out`;
 
 rmSync(T, { recursive: true, force: true });
-for (const d of ["kit-state", "ledger", "board", "memory"]) rmSync(`${HOME}/.pi/${d}`, { recursive: true, force: true });
+for (const d of ["atrium-state", "ledger", "board", "memory"]) rmSync(`${HOME}/.pi/${d}`, { recursive: true, force: true });
 mkdirSync(`${T}/bin`, { recursive: true });
 Object.assign(process.env, {
 	HOME,
-	PI_KIT_HOME: `${HOME}/.pi/kit`,
-	PI_KIT_MEMORY: `${HOME}/.pi/memory`,
-	PI_KIT_LEDGER: `${HOME}/.pi/ledger`,
-	PI_KIT_STATE: `${HOME}/.pi/kit-state`,
-	PI_KIT_BOARD: `${HOME}/.pi/board`,
-	PI_KIT_PROJECTS_ROOT: ROOT,
+	PI_ATRIUM_HOME: `${HOME}/.pi/atrium`,
+	PI_ATRIUM_MEMORY: `${HOME}/.pi/memory`,
+	PI_ATRIUM_LEDGER: `${HOME}/.pi/ledger`,
+	PI_ATRIUM_STATE: `${HOME}/.pi/atrium-state`,
+	PI_ATRIUM_BOARD: `${HOME}/.pi/board`,
+	PI_ATRIUM_PROJECTS_ROOT: ROOT,
 	HERDR_APP_HOME: `${T}/herdr-app-home`,
 	PATH: `${T}/bin:${process.env.PATH}`,
 	GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
 });
 delete process.env.FAKE_GH_STATE;
-delete process.env.PI_KIT_MAX_AWAITING;
+delete process.env.PI_ATRIUM_MAX_AWAITING;
 
 writeFileSync(`${T}/bin/hc`, `#!/bin/sh\necho "hc $*" >> ${HCLOG}\nexit 0\n`);
 writeFileSync(
@@ -58,7 +58,7 @@ const FLOW = [
 	{ type: "approve", label: "計畫" },
 	{ type: "implement" },
 	{ type: "gate" },
-	{ type: "hook", run: `echo "$PI_KIT_REQ $PI_KIT_STAGE" > ${HOOKOUT}` },
+	{ type: "hook", run: `echo "$PI_ATRIUM_REQ $PI_ATRIUM_STAGE" > ${HOOKOUT}` },
 	{ type: "pr", name: "prod", base: "main", maxLines: 50 },
 	{ type: "wait", for: "merged", pr: "prod" },
 ];
@@ -73,7 +73,7 @@ const log = (f) => (existsSync(f) ? readFileSync(f, "utf8") : "");
 const board = (id) => JSON.parse(readFileSync(`${HOME}/.pi/board/shop/${id}.json`, "utf8"));
 
 async function run(role, cwd, steps, { answers = [], terminal } = {}) {
-	process.env.PI_KIT_ROLE = role;
+	process.env.PI_ATRIUM_ROLE = role;
 	if (terminal) process.env.HC_TERMINAL_ID = terminal;
 	else delete process.env.HC_TERMINAL_ID;
 	const dialogs = [];

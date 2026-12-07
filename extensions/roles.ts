@@ -1,5 +1,5 @@
 /**
- * roles: dispatcher / owner / worker / reviewer, chosen by PI_KIT_ROLE (set by the launchers).
+ * roles: dispatcher / owner / worker / reviewer, chosen by PI_ATRIUM_ROLE (set by the launchers).
  *
  * - Active tools per role.
  * - Appends roles/<role>.md to the system prompt.
@@ -15,7 +15,7 @@ import { getRole, isTaskPath, type Role, TASK_DIR } from "./lib/common.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-const KIT_TOOLS = [
+const ATRIUM_TOOLS = [
 	"projects_list",
 	"board",
 	"req_update",
@@ -36,7 +36,7 @@ const KIT_TOOLS = [
 	"task_accept",
 ];
 
-/** Which pi-kit tools each role gets; `edit` / `write` handled separately. */
+/** Which pi-atrium tools each role gets; `edit` / `write` handled separately. */
 const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean; noWrite: boolean }> = {
 	dispatcher: {
 		kit: ["projects_list", "board", "req_verify", "stage_approve", "req_kill", "metrics", "impossible", "task_start", "task_accept"],
@@ -79,14 +79,14 @@ export default function roles(pi: ExtensionAPI) {
 		if (role !== "solo") {
 			const available = new Set(pi.getAllTools().map((t) => t.name));
 			const spec = ROLE_TOOLS[role];
-			const next = new Set(pi.getActiveTools().filter((t) => !KIT_TOOLS.includes(t)));
+			const next = new Set(pi.getActiveTools().filter((t) => !ATRIUM_TOOLS.includes(t)));
 			for (const name of spec.kit) if (available.has(name)) next.add(name);
 			if (spec.noEdit) next.delete("edit");
 			if (spec.noWrite) next.delete("write");
 			pi.setActiveTools([...next]);
 		}
 		try {
-			if (ctx.hasUI) ctx.ui.setStatus("pi-kit-role", `${LABEL[role]}${process.env.HC_TERMINAL_ID ? ` · ${process.env.HC_TERMINAL_ID}` : ""}`);
+			if (ctx.hasUI) ctx.ui.setStatus("pi-atrium-role", `${LABEL[role]}${process.env.HC_TERMINAL_ID ? ` · ${process.env.HC_TERMINAL_ID}` : ""}`);
 		} catch {
 			// cosmetic only
 		}
@@ -99,12 +99,12 @@ export default function roles(pi: ExtensionAPI) {
 
 	pi.on("tool_call", async (event, ctx) => {
 		if (role === "solo" || role === "worker" || role === "assistant" || role === "admin") {
-			if (role !== "solo" && KIT_TOOLS.includes(event.toolName) && !ROLE_TOOLS[role].kit.includes(event.toolName)) {
+			if (role !== "solo" && ATRIUM_TOOLS.includes(event.toolName) && !ROLE_TOOLS[role].kit.includes(event.toolName)) {
 				return { block: true, reason: `${LABEL[role]} 不能使用 ${event.toolName}。` };
 			}
 			return undefined;
 		}
-		if (!ROLE_TOOLS[role].kit.includes(event.toolName) && KIT_TOOLS.includes(event.toolName)) {
+		if (!ROLE_TOOLS[role].kit.includes(event.toolName) && ATRIUM_TOOLS.includes(event.toolName)) {
 			return { block: true, reason: `${LABEL[role]} 不能使用 ${event.toolName}。` };
 		}
 		if (role === "owner" && event.toolName === "bash" && /\bgit\s+worktree\s+add\b/.test(String((event.input as { command?: unknown }).command ?? ""))) {

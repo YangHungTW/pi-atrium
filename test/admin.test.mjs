@@ -12,21 +12,21 @@ const AGENT = `${HOME}/.pi/agent`;
 const HCLOG = `${T}/hc.log`;
 
 rmSync(T, { recursive: true, force: true });
-for (const d of ["kit-state", "ledger", "board"]) rmSync(`${HOME}/.pi/${d}`, { recursive: true, force: true });
+for (const d of ["atrium-state", "ledger", "board"]) rmSync(`${HOME}/.pi/${d}`, { recursive: true, force: true });
 rmSync(`${HOME}/.agents`, { recursive: true, force: true });
 mkdirSync(`${T}/bin`, { recursive: true });
 mkdirSync(`${T}/projects`, { recursive: true });
 mkdirSync(`${T}/extra-zone`, { recursive: true });
 Object.assign(process.env, {
 	HOME,
-	PI_KIT_HOME: `${HOME}/.pi/kit`,
-	PI_KIT_MEMORY: `${HOME}/.pi/memory`,
-	PI_KIT_LEDGER: `${HOME}/.pi/ledger`,
-	PI_KIT_STATE: `${HOME}/.pi/kit-state`,
-	PI_KIT_BOARD: `${HOME}/.pi/board`,
-	PI_KIT_TASKS_ROOT: TASKS,
-	PI_KIT_PROJECTS_ROOT: `${T}/projects`,
-	PI_KIT_ADMIN_ZONES: `${T}/extra-zone`,
+	PI_ATRIUM_HOME: `${HOME}/.pi/atrium`,
+	PI_ATRIUM_MEMORY: `${HOME}/.pi/memory`,
+	PI_ATRIUM_LEDGER: `${HOME}/.pi/ledger`,
+	PI_ATRIUM_STATE: `${HOME}/.pi/atrium-state`,
+	PI_ATRIUM_BOARD: `${HOME}/.pi/board`,
+	PI_ATRIUM_TASKS_ROOT: TASKS,
+	PI_ATRIUM_PROJECTS_ROOT: `${T}/projects`,
+	PI_ATRIUM_ADMIN_ZONES: `${T}/extra-zone`,
 	PATH: `${T}/bin:${process.env.PATH}`,
 });
 writeFileSync(`${T}/bin/hc`, `#!/bin/sh\necho "hc $*" >> ${HCLOG}\nexit 0\n`);
@@ -43,7 +43,7 @@ const log = () => (existsSync(HCLOG) ? readFileSync(HCLOG, "utf8") : "");
 const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
 
 async function run(role, cwd, steps, { answers = [], ui = answers.length > 0, terminal } = {}) {
-	process.env.PI_KIT_ROLE = role;
+	process.env.PI_ATRIUM_ROLE = role;
 	if (terminal) process.env.HC_TERMINAL_ID = terminal;
 	else delete process.env.HC_TERMINAL_ID;
 	const dialogs = [];
@@ -102,7 +102,7 @@ const d2 = await run(
 );
 check("confirmation dialog explains every change will be approved", d2.dialogs[0]?.title.includes("管理員") && d2.dialogs[0]?.message.includes("每一個寫入或指令都會再請你核准"), JSON.stringify(d2.dialogs[0]));
 check("denied: nothing created", d2.results[0].text.includes("沒有同意") && !existsSync(`${TASKS}/20261207-denied`), d2.results[0].text);
-check("approved: pi-admin started in herdr as admin-<id>", log().includes(`hc run --bg --outlive-parent --name admin-${ID} --cwd ${DIR} pi-admin`) && readFileSync(`${DIR}/TASK.md`, "utf8").includes("不改 pi-kit 的程式"), log());
+check("approved: pi-admin started in herdr as admin-<id>", log().includes(`hc run --bg --outlive-parent --name admin-${ID} --cwd ${DIR} pi-admin`) && readFileSync(`${DIR}/TASK.md`, "utf8").includes("不改 pi-atrium 的程式"), log());
 
 // 2. the admin at work: every change waits for approval ---------------------------------------------
 const a1 = await run(
@@ -113,7 +113,7 @@ const a1 = await run(
 		call("edit", { path: `${AGENT}/AGENTS.md`, edits: [{ oldText: "- 用繁體中文回覆\n", newText: "- 用繁體中文回覆\n- Rails 的 review 用 rails-review skill\n" }] }), // approve
 		call("write", { path: `${AGENT}/skills/rails-review/SKILL.md`, content: "---\nname: rails-review\ndescription: Review Rails code\n---\n" }), // deny
 		call("write", { path: `${AGENT}/extensions/hook.ts`, content: "export default () => {}" }), // deny
-		call("write", { path: `${HOME}/.pi/kit/extensions/permission-gate.ts`, content: "x" }), // blocked, no dialog
+		call("write", { path: `${HOME}/.pi/atrium/extensions/permission-gate.ts`, content: "x" }), // blocked, no dialog
 		call("write", { path: `${AGENT}/auth.json`, content: "{}" }), // blocked
 		call("write", { path: `${HOME}/.pi/board/_tasks/x.json`, content: "{}" }), // blocked
 		call("write", { path: `${T}/elsewhere.txt`, content: "x" }), // outside zones: blocked
@@ -131,16 +131,16 @@ check("admin: role prompt, no project memory", a1.sys.includes("你的角色：�
 check("admin: tools include write, edit, bash, task_update; no project tools", ["write", "edit", "bash", "task_update"].every((t) => a1.active.includes(t)) && !["open_pr", "req_update", "task_start"].some((t) => a1.active.includes(t)), a1.active.join(","));
 check("read-only command ran without a dialog", !a1.results[0].isError && a1.results[0].text.includes("全域規則") && !titles.some((t) => t.includes("cat")), a1.results[0].text);
 check("edit: dialog shows the diff; approved change applied", a1.dialogs[0]?.message.includes("+ - Rails 的 review 用 rails-review skill") && readFileSync(`${AGENT}/AGENTS.md`, "utf8").includes("rails-review"), JSON.stringify(a1.dialogs[0]));
-const backups = existsSync(`${HOME}/.pi/kit-state/backups`) ? readdirSync(`${HOME}/.pi/kit-state/backups`) : [];
-check("approved change backed up the old file", backups.length === 1 && readFileSync(`${HOME}/.pi/kit-state/backups/${backups[0]}/.pi/agent/AGENTS.md`, "utf8") === "# 全域規則\n- 用繁體中文回覆\n", JSON.stringify(backups));
+const backups = existsSync(`${HOME}/.pi/atrium-state/backups`) ? readdirSync(`${HOME}/.pi/atrium-state/backups`) : [];
+check("approved change backed up the old file", backups.length === 1 && readFileSync(`${HOME}/.pi/atrium-state/backups/${backups[0]}/.pi/agent/AGENTS.md`, "utf8") === "# 全域規則\n- 用繁體中文回覆\n", JSON.stringify(backups));
 check("skill write: dialog says it is global; denied, not written", a1.dialogs[1]?.message.includes("全域 skill") && a1.results[2].isError && !existsSync(`${AGENT}/skills/rails-review/SKILL.md`), a1.results[2].text);
 check("denial tells the admin not to try another way", a1.results[2].text.includes("不要換個方式再試"), a1.results[2].text);
 check("global extension write carries a strong warning", a1.dialogs[2]?.message.includes("每一個 agent 裡執行"), JSON.stringify(a1.dialogs[2]));
-check("pi-kit code is off limits (no dialog)", a1.results[4].isError && a1.results[4].text.includes("當成專案") && !titles.some((t) => t.includes("permission-gate")), a1.results[4].text);
+check("pi-atrium code is off limits (no dialog)", a1.results[4].isError && a1.results[4].text.includes("當成專案") && !titles.some((t) => t.includes("permission-gate")), a1.results[4].text);
 check("auth.json is off limits", a1.results[5].isError && JSON.parse(readFileSync(`${AGENT}/auth.json`, "utf8")).secret === "x", a1.results[5].text);
 check("board is off limits", a1.results[6].isError, a1.results[6].text);
 check("outside the zones is refused", a1.results[7].isError && a1.results[7].text.includes("不在管理員可以改的範圍") && !existsSync(`${T}/elsewhere.txt`), a1.results[7].text);
-check("PI_KIT_ADMIN_ZONES adds a zone (still approved)", titles.some((t) => t.includes("extra-zone/notes.md")) && existsSync(`${T}/extra-zone/notes.md`));
+check("PI_ATRIUM_ADMIN_ZONES adds a zone (still approved)", titles.some((t) => t.includes("extra-zone/notes.md")) && existsSync(`${T}/extra-zone/notes.md`));
 check("non-read-only command asks first", titles.includes("管理員要執行指令") && existsSync(`${HOME}/.agents/skills/rails-review`));
 check("dangerous command shows the rule's warning; denied", a1.dialogs[5]?.message.includes("⚠ 遞迴刪除檔案") && a1.results[10].isError, JSON.stringify(a1.dialogs[5]));
 check("reading credentials is refused", a1.results[11].isError, a1.results[11].text);
