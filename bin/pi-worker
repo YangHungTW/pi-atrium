@@ -9,9 +9,9 @@ while [ -L "$self" ]; do
 done
 . "$(cd "$(dirname "$self")" && pwd)/pi-kit-env.sh"
 export PI_KIT_ROLE=worker
-model="${PI_WORKER_MODEL:?請在 kit.env 設定 PI_WORKER_MODEL}"
+model="${PI_WORKER_MODEL:-}"
 if [ "${1:-}" = "--fast" ]; then
   shift
   model="${PI_FAST_MODEL:-$model}"
 fi
-exec pi --provider "$PI_KIT_PROVIDER" --model "$model" "$@"
+run_pi "$model" "$@"

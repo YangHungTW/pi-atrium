@@ -14,5 +14,4 @@ if [ -z "${HC_TERMINAL_ID:-}" ]; then
 fi
 root="${PI_KIT_PROJECTS_ROOT%%:*}"
 [ -d "$root" ] && cd "$root"
-model="${PI_DISPATCHER_MODEL:-${PI_OWNER_MODEL:-${PI_LEAD_MODEL:?請在 kit.env 設定 PI_OWNER_MODEL}}}"
-exec pi --provider "$PI_KIT_PROVIDER" --model "$model" "$@"
+run_pi "${PI_DISPATCHER_MODEL:-${PI_OWNER_MODEL:-${PI_LEAD_MODEL:-}}}" "$@"

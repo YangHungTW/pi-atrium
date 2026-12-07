@@ -13,7 +13,7 @@ export PIKIT_TEST_HOME="$WORK/home" PIKIT_TEST_TMP="$WORK/tmp"
 mkdir -p "$PIKIT_TEST_HOME/shim" "$PIKIT_TEST_TMP"
 ln -s "$ROOT/node_modules/.bin/pi" "$PIKIT_TEST_HOME/shim/pi"
 
-if ! HOME="$PIKIT_TEST_HOME" PATH="$PIKIT_TEST_HOME/shim:$PATH" AWS_PROFILE=test AWS_REGION=us-east-1 \
+if ! HOME="$PIKIT_TEST_HOME" PATH="$PIKIT_TEST_HOME/shim:$PATH" PI_KIT_PROVIDER=amazon-bedrock AWS_PROFILE=test AWS_REGION=us-east-1 \
   PI_OWNER_MODEL=test-owner PI_WORKER_MODEL=test-worker PI_KIT_PROJECTS_ROOT="$PIKIT_TEST_TMP/projects" \
   bash ./install.sh --yes --skip-herdr >"$WORK/install.log" 2>&1; then
   echo "install.sh 失敗：" >&2

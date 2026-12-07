@@ -9,4 +9,4 @@ while [ -L "$self" ]; do
 done
 . "$(cd "$(dirname "$self")" && pwd)/pi-kit-env.sh"
 export PI_KIT_ROLE=owner
-exec pi --provider "$PI_KIT_PROVIDER" --model "${PI_OWNER_MODEL:-${PI_LEAD_MODEL:?請在 kit.env 設定 PI_OWNER_MODEL}}" "$@"
+run_pi "${PI_OWNER_MODEL:-${PI_LEAD_MODEL:-}}" "$@"

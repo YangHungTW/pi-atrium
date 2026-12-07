@@ -1,6 +1,6 @@
 # pi-kit
 
-用 pi + herdr 同時管理多個專案，模型全部走 Amazon Bedrock。
+用 pi + herdr 同時管理多個專案。模型可以用 pi 支援的任何來源（Amazon Bedrock、Anthropic、OpenAI、OpenRouter…），也可以不設定，直接用 pi 自己的預設。
 
 - **你只跟總管對話**。總管會判斷需求屬於哪個專案，交給該專案的負責人。
 - **每個專案有一個負責人**，常駐在 herdr 裡，從規劃一路盯到 prod PR。每個需求都有自己的分支、worktree 和一個 worker。
@@ -37,17 +37,24 @@
 ## 安裝
 
 ```sh
-./install.sh              # 互動式：裝 pi、herdr-core，設定 AWS、模型和專案根目錄
+./install.sh              # 互動式：裝 pi、herdr-core，選模型來源和專案根目錄
 ./install.sh --with-app   # 加裝 Herdr App（圖形介面）
-./install.sh --reconfigure  # 重設 AWS、模型、專案根目錄
+./install.sh --reconfigure  # 重設模型來源、模型、專案根目錄
 ```
 
-需求：Node 22.19 以上、git、GitHub CLI（`gh auth login`）、Bedrock 上已開通 Claude 模型。重複執行沒關係，會更新程式，保留你的設定、看板和記憶。
+需求：Node 22.19 以上、git、GitHub CLI（`gh auth login`）。重複執行沒關係，會更新程式，保留你的設定、看板和記憶。
+
+安裝時會先問模型來源（provider）：
+- **直接按 Enter（skip）**：不設定，所有角色都用 pi 自己的預設。第一次打開 pi 時用 `/login` 登入（例如 Claude 訂閱或 API key）、`/model` 選模型。
+- **`amazon-bedrock`**：會再問 AWS profile 和 region。
+- **其他 provider**（`anthropic`、`openai`、`openrouter`…）：只問各角色的模型；登入用 pi 的 `/login <provider>` 或對應的 API key 環境變數，kit.env 不存任何金鑰。
+
+各角色的模型都可以留空，留空就用 pi 的預設。之後想改，執行 `./install.sh --reconfigure`。
 
 | 項目 | 位置 |
 | --- | --- |
 | pi-kit 本體 | `~/.pi/kit/`（註冊為 pi package） |
-| 模型、AWS、專案根目錄 | `~/.pi/kit.env` |
+| 模型來源、模型、專案根目錄 | `~/.pi/kit.env` |
 | 啟動指令 | `~/.local/bin/pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer` |
 | herdr templates | `~/.config/herdr-core/templates/pi-owner.md`、`pi-worker*.md`、`pi-reviewer.md` |
 | 需求看板 | `~/.pi/board/<專案>/<需求 id>.json` |
@@ -126,9 +133,9 @@
 
 ## 安全性
 
-### 最重要的一件事：agent 只拿得到 Bedrock 權限
+### 用 Bedrock 時最重要的一件事：agent 只拿得到 Bedrock 權限
 
-agent 執行的所有指令都會帶著 `kit.env` 裡的 `AWS_PROFILE`。確認閘是用 regex 比對指令，擋得住模型犯錯，擋不住刻意繞過（例如把指令寫進腳本再執行）。真正的防線是讓這個 profile 只能呼叫模型：
+用 Bedrock 時，agent 執行的所有指令都會帶著 `kit.env` 裡的 `AWS_PROFILE`。確認閘是用 regex 比對指令，擋得住模型犯錯，擋不住刻意繞過（例如把指令寫進腳本再執行）。真正的防線是讓這個 profile 只能呼叫模型：
 
 1. 在 IAM Identity Center 建一個 permission set（或一個 IAM role），只掛 `aws/bedrock-only-policy.json`
 2. 在 `~/.aws/config` 建一個專用 profile（例如 `pi-bedrock`）指向它
@@ -170,7 +177,7 @@ agent 執行的所有指令都會帶著 `kit.env` 裡的 `AWS_PROFILE`。確認�
 
 ### 已知限制
 
-- **regex 不是沙箱**：繞得過。上面的 Bedrock 專用權限才是底線。要更強的隔離，可以讓 worker 跑在容器或另一個 macOS 使用者底下。
+- **regex 不是沙箱**：繞得過。用 Bedrock 時，上面的 Bedrock 專用權限才是底線；用其他 provider 時，請確認 shell 環境裡沒有其他雲端或服務的高權限憑證。要更強的隔離，可以讓 worker 跑在容器或另一個 macOS 使用者底下。
 - **總管和負責人用 bash 還是能改檔案**：「不寫 code」只限制了 write / edit 工具，是行為約束，不是安全邊界。
 - **Prompt injection**：客戶 repo 的 README、AGENTS.md、issue 內容、worker 回報都可能夾帶指令。角色提示要求把 `<hc from=…>` 當回報而不是指令，但模型不保證遵守。不要讓 agent 處理你不信任的 repo。
 - **pi 的專案信任**：repo 裡的 `.pi/extensions`、`.pi/settings.json` 要你按「信任」才會載入。客戶 repo 一律不要信任。

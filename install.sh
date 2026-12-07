@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# pi-kit installer: pi + herdr-core + the pi-kit package, configured for Amazon Bedrock.
+# pi-kit installer: pi + herdr-core + the pi-kit package. Models come from any provider pi
+# supports (Amazon Bedrock, Anthropic, OpenAI, OpenRouter...), or from pi's own defaults.
 # Roles: pi-dispatcher (you talk to it) -> pi-owner (one per project) -> pi-worker / pi-reviewer.
 #
 #   ./install.sh                 interactive
 #   ./install.sh --with-app      also install the Herdr App (GUI)
 #   ./install.sh --skip-herdr    do not install herdr
-#   ./install.sh --reconfigure   ask for AWS profile / models again
-#   ./install.sh --yes           no questions; reads AWS_PROFILE, AWS_REGION,
-#                                PI_KIT_PROJECTS_ROOT, PI_OWNER_MODEL, PI_DISPATCHER_MODEL,
-#                                PI_WORKER_MODEL, PI_FAST_MODEL, PI_REVIEW_MODEL from env
+#   ./install.sh --reconfigure   ask for the provider / models / projects folder again
+#   ./install.sh --yes           no questions; reads PI_KIT_PROVIDER (default: skip),
+#                                AWS_PROFILE, AWS_REGION (Bedrock only), PI_KIT_PROJECTS_ROOT,
+#                                PI_OWNER_MODEL, PI_DISPATCHER_MODEL, PI_WORKER_MODEL,
+#                                PI_FAST_MODEL, PI_REVIEW_MODEL from env
 #
 # Safe to run again: it updates the package and keeps your kit.env, AGENTS.md and memory.
 set -euo pipefail
@@ -136,7 +138,7 @@ case ":$ORIG_PATH:" in
   *) warn "$BIN_DIR 不在你的 PATH。請加到 ~/.zprofile（macOS）或 ~/.profile：export PATH=\"$BIN_DIR:\$PATH\"" ;;
 esac
 
-# 5. Bedrock + models ----------------------------------------------------------
+# 5. provider + models -----------------------------------------------------------
 if [ -f "$KIT_ENV" ] && [ "$RECONFIGURE" = 0 ]; then
   ok "沿用既有設定 ${KIT_ENV}（要重設請加 --reconfigure）"
   if ! grep -q PI_KIT_PROJECTS_ROOT "$KIT_ENV"; then
@@ -145,52 +147,72 @@ if [ -f "$KIT_ENV" ] && [ "$RECONFIGURE" = 0 ]; then
     ok "已加入 PI_KIT_PROJECTS_ROOT=$projects"
   fi
 else
-  say "設定 Amazon Bedrock"
-  profile="$(ask "AWS profile" "${AWS_PROFILE:-default}")"
-  def_region="${AWS_REGION:-}"
-  if [ -z "$def_region" ] && command -v aws >/dev/null; then
-    def_region="$(aws configure get region --profile "$profile" 2>/dev/null || true)"
-  fi
-  region="$(ask "AWS region" "$def_region")"
-  [ -n "$region" ] || die "需要 AWS region"
+  say "設定模型來源"
+  echo "    常見的 provider：amazon-bedrock、anthropic（Claude 訂閱或 API key）、openai、openrouter"
+  echo "    直接按 Enter 或輸入 skip：先跳過，用 pi 自己的預設（之後可以 --reconfigure）"
+  provider="$(ask "Provider" "${PI_KIT_PROVIDER:-skip}")"
+  case "$provider" in "" | skip | none) provider="" ;; esac
 
-  if command -v aws >/dev/null; then
-    if aws configure get sso_session --profile "$profile" >/dev/null 2>&1 \
-       || aws configure get sso_start_url --profile "$profile" >/dev/null 2>&1; then
-      warn "這是 SSO profile。token 過期時請執行：aws sso login --profile $profile"
+  profile=""
+  region=""
+  owner=""
+  dispatcher=""
+  worker=""
+  fast=""
+  review=""
+  if [ "$provider" = "amazon-bedrock" ]; then
+    profile="$(ask "AWS profile" "${AWS_PROFILE:-default}")"
+    def_region="${AWS_REGION:-}"
+    if [ -z "$def_region" ] && command -v aws >/dev/null; then
+      def_region="$(aws configure get region --profile "$profile" 2>/dev/null || true)"
+    fi
+    region="$(ask "AWS region" "$def_region")"
+    [ -n "$region" ] || die "Bedrock 需要 AWS region"
+    if command -v aws >/dev/null; then
+      if aws configure get sso_session --profile "$profile" >/dev/null 2>&1 \
+         || aws configure get sso_start_url --profile "$profile" >/dev/null 2>&1; then
+        warn "這是 SSO profile。token 過期時請執行：aws sso login --profile $profile"
+      fi
     fi
   fi
 
-  if [ "$YES" = 0 ]; then
-    say "這個帳號在 Bedrock 上可用的模型（Anthropic）"
-    AWS_PROFILE="$profile" AWS_REGION="$region" pi --list-models amazon-bedrock 2>/dev/null | grep -i -E 'anthropic|claude' | head -40 \
-      || warn "列不出模型。可能是認證失敗，或這個區域沒有開通模型；可以先填，之後用 pi --list-models amazon-bedrock 確認。"
-    echo "    請填完整的模型 ID（例如上表第一欄），或 pi 能模糊比對到唯一模型的關鍵字。"
+  if [ -z "$provider" ]; then
+    ok "略過模型設定：所有角色都用 pi 自己的預設模型"
+    echo "    第一次執行 pi 時，用 /login 登入、/model 選模型。之後想分角色用不同模型，執行 ./install.sh --reconfigure"
+  else
+    if [ "$YES" = 0 ]; then
+      say "${provider} 上可用的模型"
+      AWS_PROFILE="$profile" AWS_REGION="$region" pi --list-models "$provider" 2>/dev/null | head -40 \
+        || warn "列不出模型。可能還沒登入（執行 pi 後輸入 /login ${provider}，或設定 API key 環境變數），可以先填，之後再確認。"
+      echo "    請填模型 ID，或 pi 能比對到唯一模型的關鍵字。留空就用 pi 的預設模型。"
+    fi
+    owner="$(ask "負責人模型（規劃、盯需求與驗證，建議最強）" "${PI_OWNER_MODEL:-${PI_LEAD_MODEL:-}}")"
+    dispatcher="$(ask "總管模型（判斷專案、轉達進度，可以用中階）" "${PI_DISPATCHER_MODEL:-$owner}")"
+    worker="$(ask "Worker 模型（一般實作，建議中階）" "${PI_WORKER_MODEL:-$owner}")"
+    fast="$(ask "Fast worker 模型（機械性工作，建議便宜）" "${PI_FAST_MODEL:-$worker}")"
+    review="$(ask "Reviewer 模型（建議跟負責人一樣）" "${PI_REVIEW_MODEL:-$owner}")"
   fi
-  owner="$(ask "負責人模型（規劃、盯需求與驗證，建議最強）" "${PI_OWNER_MODEL:-${PI_LEAD_MODEL:-}}")"
-  dispatcher="$(ask "總管模型（判斷專案、轉達進度，可以用中階）" "${PI_DISPATCHER_MODEL:-$owner}")"
-  worker="$(ask "Worker 模型（一般實作，建議中階）" "${PI_WORKER_MODEL:-}")"
-  fast="$(ask "Fast worker 模型（機械性工作，建議便宜）" "${PI_FAST_MODEL:-$worker}")"
-  review="$(ask "Reviewer 模型（建議跟負責人一樣）" "${PI_REVIEW_MODEL:-$owner}")"
-  [ -n "$owner" ] && [ -n "$worker" ] || die "負責人和 Worker 模型必填（--yes 模式請用環境變數 PI_OWNER_MODEL、PI_WORKER_MODEL）"
   projects="$(ask "專案根目錄（底下每個 git repo 就是一個專案，可用 : 分隔多個）" "${PI_KIT_PROJECTS_ROOT:-$HOME/projects}")"
 
   mkdir -p "$(dirname "$KIT_ENV")"
   umask 077
-  cat >"$KIT_ENV" <<ENV
-# pi-kit settings. Edit and restart the agents to apply.
-export AWS_PROFILE='$profile'
-export AWS_REGION='$region'
-export PI_KIT_PROVIDER='amazon-bedrock'
-export PI_KIT_PROJECTS_ROOT='$projects'
-export PI_OWNER_MODEL='$owner'
-export PI_DISPATCHER_MODEL='$dispatcher'
-export PI_WORKER_MODEL='$worker'
-export PI_FAST_MODEL='$fast'
-export PI_REVIEW_MODEL='$review'
-# How many PRs may wait for your verification before owners stop opening new ones.
-export PI_KIT_MAX_AWAITING='${PI_KIT_MAX_AWAITING:-3}'
-ENV
+  {
+    echo "# pi-kit settings. Edit and restart the agents to apply."
+    echo "# Empty provider / model: use pi's own default (set with /login and /model inside pi)."
+    if [ "$provider" = "amazon-bedrock" ]; then
+      echo "export AWS_PROFILE='$profile'"
+      echo "export AWS_REGION='$region'"
+    fi
+    echo "export PI_KIT_PROVIDER='$provider'"
+    echo "export PI_KIT_PROJECTS_ROOT='$projects'"
+    echo "export PI_OWNER_MODEL='$owner'"
+    echo "export PI_DISPATCHER_MODEL='$dispatcher'"
+    echo "export PI_WORKER_MODEL='$worker'"
+    echo "export PI_FAST_MODEL='$fast'"
+    echo "export PI_REVIEW_MODEL='$review'"
+    echo "# How many PRs may wait for your verification before owners stop opening new ones."
+    echo "export PI_KIT_MAX_AWAITING='${PI_KIT_MAX_AWAITING:-3}'"
+  } >"$KIT_ENV"
   umask 022
   ok "已寫入 $KIT_ENV"
 fi
@@ -250,17 +272,21 @@ ok "記憶：~/.pi/memory　看板：~/.pi/board　紀錄：~/.pi/ledger"
 say "驗證"
 # shellcheck disable=SC1090
 . "$KIT_ENV"
-models="$(pi --list-models amazon-bedrock 2>/dev/null || true)"
-for var in PI_OWNER_MODEL PI_DISPATCHER_MODEL PI_WORKER_MODEL PI_FAST_MODEL PI_REVIEW_MODEL; do
-  val="${!var:-}"
-  [ -z "$val" ] && continue
-  if printf '%s' "$models" | grep -qiF "$val"; then ok "$var=$val"
-  else warn "$var=$val 沒出現在 pi --list-models amazon-bedrock，請確認 ID、區域和模型存取權限"; fi
-done
+if [ -n "${PI_KIT_PROVIDER:-}" ]; then
+  models="$(pi --list-models "$PI_KIT_PROVIDER" 2>/dev/null || true)"
+  for var in PI_OWNER_MODEL PI_DISPATCHER_MODEL PI_WORKER_MODEL PI_FAST_MODEL PI_REVIEW_MODEL; do
+    val="${!var:-}"
+    [ -z "$val" ] && continue
+    if printf '%s' "$models" | grep -qiF "$val"; then ok "$var=$val"
+    else warn "$var=$val 沒出現在 pi --list-models ${PI_KIT_PROVIDER}，請確認模型 ID、登入狀態和存取權限"; fi
+  done
+else
+  ok "模型：用 pi 自己的預設（在 pi 裡用 /login、/model 設定）"
+fi
 if command -v hc >/dev/null; then ok "hc $(hc --version 2>/dev/null | head -n1)"; else warn "沒有 hc，總管和負責人無法派工"; fi
 
 # The single most effective safeguard: the agents' AWS identity can only call Bedrock.
-if command -v aws >/dev/null; then
+if [ "${PI_KIT_PROVIDER:-}" = "amazon-bedrock" ] && command -v aws >/dev/null; then
   who="$(aws sts get-caller-identity --query Arn --output text 2>/dev/null || true)"
   if [ -n "$who" ]; then
     ok "agent 使用的 AWS 身分：$who"
