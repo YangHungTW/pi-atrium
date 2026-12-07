@@ -37,6 +37,7 @@ export interface Signals {
 	planWait: number[];
 	verifyWait: number[];
 	mergeWait: number[];
+	acceptWait: number[];
 	waitingNow: { what: string; hours: number }[];
 	pastKillBy: number;
 	killedOnTime: number;
@@ -48,12 +49,14 @@ export interface Signals {
 export function computeSignals(reqs: Requirement[], days: number, now = Date.now()): Omit<Signals, "reverts"> {
 	const since = now - days * 24 * HOUR;
 	const recent = reqs.filter((r) => Date.parse(r.updated) >= since);
-	const reachedPr = recent.filter((r) => Object.keys(r.prs).length > 0);
+	// reached the person for checking: a PR was opened, or a task was delivered
+	const reachedPr = recent.filter((r) => Object.keys(r.prs).length > 0 || r.history.some((h) => h.status === "delivered"));
 	const reworked = reachedPr.filter((r) => (r.rework ?? 0) > 0);
 
 	const planWait: number[] = [];
 	const verifyWait: number[] = [];
 	const mergeWait: number[] = [];
+	const acceptWait: number[] = [];
 	const waitingNow: { what: string; hours: number }[] = [];
 	for (const r of recent) {
 		// plan_review -> the next status set after it
@@ -62,6 +65,12 @@ export function computeSignals(reqs: Requirement[], days: number, now = Date.now
 			const next = r.history.slice(i + 1).find((x) => x.status !== "plan_review");
 			if (next) planWait.push((Date.parse(next.ts) - Date.parse(h.ts)) / HOUR);
 			else if (r.status === "plan_review") waitingNow.push({ what: `${r.project}/${r.id} 計畫待確認`, hours: (now - Date.parse(h.ts)) / HOUR });
+		});
+		r.history.forEach((h, i) => {
+			if (h.status !== "delivered") return;
+			const next = r.history.slice(i + 1).find((x) => x.status !== "delivered");
+			if (next) acceptWait.push((Date.parse(next.ts) - Date.parse(h.ts)) / HOUR);
+			else if (r.status === "delivered") waitingNow.push({ what: `任務 ${r.id} 等你收下`, hours: (now - Date.parse(h.ts)) / HOUR });
 		});
 		for (const [env, pr] of Object.entries(r.prs)) {
 			const opened = Date.parse(pr.opened);
@@ -94,6 +103,7 @@ export function computeSignals(reqs: Requirement[], days: number, now = Date.now
 		planWait,
 		verifyWait,
 		mergeWait,
+		acceptWait,
 		waitingNow: waitingNow.sort((a, b) => b.hours - a.hours),
 		pastKillBy,
 		killedOnTime,
@@ -110,13 +120,14 @@ export function renderSignals(s: Signals): string {
 		`過去 ${s.window} 天：完成 ${s.shipped} 個需求，殺掉 ${s.killed} 個`,
 		"",
 		"1. 回退率（垃圾指標）",
-		`   開了 PR 之後又回去重做：${pct(s.reworked, s.reachedPr)}`,
+		`   開了 PR 或交付之後又回去重做：${pct(s.reworked, s.reachedPr)}`,
 		`   production 分支上的 revert commit：${revertTotal}${reverts.length ? `（${reverts.map(([p, c]) => `${p} ${c}`).join("、")}）` : ""}`,
 		"",
 		"2. 從證據到決策的時間（中位數）",
 		`   計畫確認：${fmt(median(s.planWait))}`,
 		`   環境驗證：${fmt(median(s.verifyWait))}`,
 		`   最後一個 PR 到完成：${fmt(median(s.mergeWait))}`,
+		`   任務交付到收下：${fmt(median(s.acceptWait))}`,
 		...(s.waitingNow.length
 			? ["   現在還在等你的：", ...s.waitingNow.slice(0, 8).map((w) => `   • ${w.what}，已等 ${fmt(w.hours)}`)]
 			: []),

@@ -52,30 +52,8 @@ import {
 	writeReq,
 } from "./lib/board-store.ts";
 import { runGate } from "./lib/gate-core.ts";
+import { DISPATCHER_FILE, dispatcherAddress, hcSend } from "./lib/herdr.ts";
 import { loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
-
-const DISPATCHER_FILE = join(STATE_DIR, "dispatcher.json");
-
-// --- herdr messaging (best effort, never blocks the tool) -------------------------
-
-function dispatcherAddress(): string | undefined {
-	try {
-		const d = JSON.parse(readFileSync(DISPATCHER_FILE, "utf8")) as { address?: string };
-		return d.address;
-	} catch {
-		return undefined;
-	}
-}
-
-function hcSend(pi: ExtensionAPI, to: string | undefined, text: string): string {
-	if (!to) return "（沒有可回報的對象：總管沒有在 herdr 裡執行）";
-	if (to === process.env.HC_TERMINAL_ID) return "";
-	void pi
-		.exec("hc", ["send", to, text], { timeout: 90_000 })
-		.then((r) => appendLedger({ type: "report", to, ok: r.code === 0, text: text.slice(0, 200) }))
-		.catch(() => appendLedger({ type: "report", to, ok: false, text: text.slice(0, 200) }));
-	return `已回報給 ${to}`;
-}
 
 // --- tools -----------------------------------------------------------------------
 
@@ -201,6 +179,7 @@ export default function board(pi: ExtensionAPI) {
 					history: [],
 				};
 			}
+			if (r.type === "task") return text("這是無專案任務，請用 task_update。");
 			if ((status === "plan_review" || status === "implementing") && !r.spec) {
 				return text("還沒有完成定義。請先用 req_define 寫下目標、護欄、驗收條件和檢查方式。");
 			}
@@ -527,11 +506,14 @@ export default function board(pi: ExtensionAPI) {
 			r.updated = now;
 			r.history.push({ ts: now, status: "killed", note: `使用者決定殺掉：${params.reason}`, by: role });
 			writeReq(r);
-			const sent = hcSend(
-				pi,
-				`owner-${r.project}`,
-				`使用者決定殺掉 ${r.id}（${params.reason}）。請停掉它的 worker，關閉還開著的 PR（gh pr close），問使用者要不要移除 worktree；如果是因為 agent 做不到，用 impossible 記下來。`,
-			);
+			const sent =
+				r.type === "task"
+					? hcSend(pi, r.owner, `使用者決定停止這個任務（${params.reason}）。請停下手上的工作，不用再交付。`)
+					: hcSend(
+							pi,
+							`owner-${r.project}`,
+							`使用者決定殺掉 ${r.id}（${params.reason}）。請停掉它的 worker，關閉還開著的 PR（gh pr close），問使用者要不要移除 worktree；如果是因為 agent 做不到，用 impossible 記下來。`,
+						);
 			return text(`已殺掉 ${r.project}/${r.id}。${sent}`);
 		},
 	});
@@ -595,6 +577,7 @@ export function renderAttention(reqs: Requirement[]): string {
 	const sections: [string, string[]][] = [
 		["等你驗證的 PR", open.filter((r) => awaitingPerson(r).length).map((r) => `[${r.project}] ${r.id}　${r.title}：${awaitingPerson(r).map((e) => `${e} ${r.prs[e]!.url}`).join("、")}`)],
 		["已過殺掉日期的實驗", open.filter((r) => overdueExperiment(r) !== undefined).map((r) => `[${r.project}] ${r.id}　${r.title}：過期 ${overdueExperiment(r)} 天，指標：${r.spec!.metric}`)],
+		["等你確認收下的任務", open.filter((r) => r.status === "delivered").map((r) => `${r.id}　${r.title}：${r.worktree}/RESULT.md`)],
 		["計畫待你確認", open.filter((r) => r.status === "plan_review").map((r) => `[${r.project}] ${r.id}　${r.title}${r.spec ? `：${r.spec.goal}` : ""}`)],
 		["卡住，需要你決定", open.filter((r) => r.status === "blocked").map((r) => `[${r.project}] ${r.id}　${r.title}：${r.history.at(-1)?.note ?? ""}`)],
 	];

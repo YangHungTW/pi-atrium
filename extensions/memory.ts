@@ -87,7 +87,7 @@ export default function memory(pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", async (event, ctx) => {
 		// The dispatcher works across projects; it must not carry any one project's memory.
-		if (role === "dispatcher") return undefined;
+		if (role === "dispatcher" || role === "assistant") return undefined;
 		if (!dir) await resolveDir(ctx.cwd);
 		const entries = indexOf(dir);
 		const body = entries.length

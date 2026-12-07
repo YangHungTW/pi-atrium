@@ -2,7 +2,7 @@
 
 用 pi + herdr 同時管理多個專案。模型可以用 pi 支援的任何來源（Amazon Bedrock、Anthropic、OpenAI、OpenRouter…），也可以不設定，直接用 pi 自己的預設。
 
-- **你只跟總管對話**。總管會判斷需求屬於哪個專案，交給該專案的負責人。
+- **你只跟總管對話**。總管會判斷需求屬於哪個專案，交給該專案的負責人；不屬於任何專案的事（查資料、整理檔案、一次性腳本、維運）交給助理直接做。
 - **每個專案有一個負責人**，常駐在 herdr 裡，從規劃一路盯到 prod PR。每個需求都有自己的分支、worktree 和一個 worker。
 - **先寫合約再寫程式**：每個需求都有目標、護欄、完成定義和檢查指令。worker 只拿到合約，做法自己決定。
 - **PR 帶著證據**：專案閘門加上需求自己的檢查都過了才能開 PR，結果記在看板和 PR 內文裡。
@@ -16,7 +16,8 @@
 你 ⇄ 總管（pi-dispatcher）
         ├─ owner-shop（pi-owner）─ 需求 A：req/A worktree ─ worker、reviewer
         │                         └ 需求 B：req/B worktree ─ worker、reviewer
-        └─ owner-blog（pi-owner）─ 需求 C …
+        ├─ owner-blog（pi-owner）─ 需求 C …
+        └─ 助理（pi-assistant）── 無專案任務：~/pi-tasks/<id>/
 ```
 
 ## 設計理念
@@ -55,10 +56,11 @@
 | --- | --- |
 | pi-kit 本體 | `~/.pi/kit/`（註冊為 pi package） |
 | 模型來源、模型、專案根目錄 | `~/.pi/kit.env` |
-| 啟動指令 | `~/.local/bin/pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer` |
-| herdr templates | `~/.config/herdr-core/templates/pi-owner.md`、`pi-worker*.md`、`pi-reviewer.md` |
+| 啟動指令 | `~/.local/bin/pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer`、`pi-assistant` |
+| herdr templates | `~/.config/herdr-core/templates/pi-owner.md`、`pi-worker*.md`、`pi-reviewer.md`、`pi-assistant.md` |
 | 需求看板 | `~/.pi/board/<專案>/<需求 id>.json` |
 | 做不到的事 | `~/.pi/impossible.json` |
+| 無專案任務的資料夾 | `~/pi-tasks/<任務 id>/`（`PI_KIT_TASKS_ROOT` 可改） |
 | 專案記憶 | `~/.pi/memory/<git remote>/` |
 | 全域規則 | `~/.pi/agent/AGENTS.md`（已存在就不覆蓋） |
 | 成本與操作紀錄 | `~/.pi/ledger/YYYY-MM.jsonl` |
@@ -77,12 +79,23 @@
 6. prod PR merge 後，負責人標記完成。
 
 指令：
-- `/status`：先列出等你處理的事（等驗證的 PR、過期的實驗、待確認的計畫、卡住的需求），再列出整個看板；加 `all` 會包含已結束的
+- `/status`：先列出等你處理的事（等驗證的 PR、過期的實驗、等你收下的任務、待確認的計畫、卡住的事），再列出整個看板；加 `all` 會包含已結束的
 - `/metrics [天數]`：三個訊號，預設看過去 30 天
 - `/impossible`：agent 還做不到的事，★ 代表模型更新過、可以重試
 - `/gate`：跑測試閘門；`/memory`：專案記憶；`/ledger`：本月成本
 
 每週看一次 `/metrics`。回退率偏高，就先補檢查、把 PR 切小，再加量；等你決策的時間偏長，就先清掉 `/status` 上的項目，再開新需求。
+
+### 不屬於任何專案的事
+
+查資料寫報告、整理檔案或資料、一次性腳本、處理 homelab 或服務，直接跟總管說就好：
+
+1. 總管用 `task_start` 開任務，助理在 `~/pi-tasks/<任務 id>/` 裡**直接開始**，不用等你確認計畫。
+2. 危險的操作照樣要你核准：`ssh`、刪檔、對外傳資料、改任務資料夾以外的檔案。
+3. 做完時助理會寫 `RESULT.md`（結論、成果、怎麼驗證的、做過的變更與還原方法），再經由總管告訴你。
+4. 你說「收下」就完成；要修改就直接說，總管會轉給助理。不需要了就說「這個不用了」。
+
+單純的問題，總管會直接回答，不會開任務。
 
 ### 需求的階段
 
@@ -94,6 +107,7 @@
 | implementing | worker 實作中 |
 | verifying | 專案閘門、需求檢查、review、逐條對照完成定義 |
 | in_pr | PR 階段：看板會顯示每個環境「PR 已開，等驗證」或「已驗證」 |
+| delivered | 任務已交付，等你確認收下（只有無專案任務） |
 | blocked | 卡住，需要你決定（規格、PR 要拆、修不好、等權限核准） |
 | done | 最後一個環境的 PR 已 merge（實驗的 done 代表留下來） |
 | killed | 你決定殺掉（附理由） |
@@ -123,11 +137,12 @@
 
 | 角色 | 啟動 | 模型 | 可以做的事 |
 | --- | --- | --- | --- |
-| 總管 | `pi-dispatcher` | `PI_DISPATCHER_MODEL` | 讀所有專案、啟動負責人、轉達、查看板和指標、記錄你確認的驗證（`req_verify`）與殺掉（`req_kill`）。不寫檔案 |
+| 總管 | `pi-dispatcher` | `PI_DISPATCHER_MODEL` | 讀所有專案、啟動負責人、開無專案任務（`task_start`）、轉達、查看板和指標、記錄你確認的驗證（`req_verify`）、收下（`task_accept`）與殺掉（`req_kill`）。不寫檔案 |
 | 負責人 | `pi-owner`（總管啟動） | `PI_OWNER_MODEL` | 寫合約（`req_define`）、建 worktree（`req_worktree`）、派 worker 和 reviewer、開 PR（`open_pr`）、記錄做不到的事、提案記憶。只寫 `.pi-task/` |
 | worker | `pi-worker` | `PI_WORKER_MODEL` | 在需求的 worktree 實作並 commit，記憶唯讀 |
 | fast worker | `pi-worker --fast` | `PI_FAST_MODEL` | 同上，用便宜模型 |
 | reviewer | `pi-reviewer` | `PI_REVIEW_MODEL` | 唯讀，只寫 `.pi-task/REVIEW.md` |
+| 助理 | `pi-assistant`（總管啟動） | `PI_ASSISTANT_MODEL` | 無專案任務：在任務資料夾裡讀寫、執行指令，交付 RESULT.md。不能碰專案的需求和 PR |
 
 直接執行 `pi` 是 solo 模式：只套用權限確認閘、記憶和紀錄，沒有角色限制。
 
@@ -187,10 +202,10 @@
 ## 檔案
 
 ```
-extensions/   permission-gate、roles、board（看板、合約、PR、驗證、殺掉）、gate、metrics、impossible、memory、ledger；lib/ 是共用程式
-roles/        總管、負責人、worker、reviewer 的系統提示
-herdr-templates/  負責人、worker、reviewer 的 herdr template
-bin/          pi-dispatcher、pi-owner、pi-worker、pi-reviewer
+extensions/   permission-gate、roles、board（看板、合約、PR、驗證、殺掉）、tasks（無專案任務）、gate、metrics、impossible、memory、ledger；lib/ 是共用程式
+roles/        總管、負責人、worker、reviewer、助理的系統提示
+herdr-templates/  負責人、worker、reviewer、助理的 herdr template
+bin/          pi-dispatcher、pi-owner、pi-worker、pi-reviewer、pi-assistant
 agents/       全域 AGENTS.md 範本
 aws/          只能呼叫 Bedrock 的 IAM policy 範本
 ```
@@ -199,12 +214,12 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 211 項：權限規則 98 項、行為 113 項
+npm test           # 235 項：權限規則 98 項、行為 137 項
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
 ```
 
-`npm test` 會在臨時的 HOME 裡跑一次 `install.sh`，再用 pi 的 SDK 搭配腳本化的假模型、真的 git repo，以及假的 `gh`、`hc`、`herdr-app` 跑完整流程。不會碰到你自己的 `~/.pi`、AWS、GitHub 或 herdr。
+`npm test` 會在 repo 裡一個臨時的資料夾（`.test-work-*`，跑完就刪）當成 HOME，跑一次 `install.sh`，再用 pi 的 SDK 搭配腳本化的假模型、真的 git repo，以及假的 `gh`、`hc`、`herdr-app` 跑完整流程。不會碰到你自己的 `~/.pi`、AWS、GitHub 或 herdr。
 
 | 測試 | 涵蓋 |
 | --- | --- |
@@ -213,6 +228,7 @@ npm run lint:sh    # 需要 shellcheck
 | `approvals` | 確認視窗的核准與拒絕、閘門核准、worker 回報改成 follow-up |
 | `multi-project` | 總管、負責人、worktree、PR 環境順序、PR 大小、驗證、完成 |
 | `verification` | 合約、需求檢查與證據、驗證背壓、回退次數、實驗與殺掉、指標、IMPOSSIBLE |
+| `tasks` | 無專案任務：開任務、助理交付、收下、要求修改、殺掉，以及助理的權限範圍 |
 
 ## 從單專案版本（pi-lead）升級
 

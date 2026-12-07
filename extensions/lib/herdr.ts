@@ -1,0 +1,30 @@
+/**
+ * Messages between agents through herdr-core (`hc send`). Best effort: never blocks a tool,
+ * every attempt is written to the ledger.
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { appendLedger, STATE_DIR } from "./common.ts";
+
+/** Written by the dispatcher at session start, read by everyone who reports to it. */
+export const DISPATCHER_FILE = join(STATE_DIR, "dispatcher.json");
+
+export function dispatcherAddress(): string | undefined {
+	try {
+		const d = JSON.parse(readFileSync(DISPATCHER_FILE, "utf8")) as { address?: string };
+		return d.address;
+	} catch {
+		return undefined;
+	}
+}
+
+export function hcSend(pi: ExtensionAPI, to: string | undefined, text: string): string {
+	if (!to) return "（沒有可回報的對象：總管沒有在 herdr 裡執行）";
+	if (to === process.env.HC_TERMINAL_ID) return "";
+	void pi
+		.exec("hc", ["send", to, text], { timeout: 90_000 })
+		.then((r) => appendLedger({ type: "report", to, ok: r.code === 0, text: text.slice(0, 200) }))
+		.catch(() => appendLedger({ type: "report", to, ok: false, text: text.slice(0, 200) }));
+	return `已回報給 ${to}`;
+}

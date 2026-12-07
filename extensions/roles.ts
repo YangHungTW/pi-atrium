@@ -29,11 +29,18 @@ const KIT_TOOLS = [
 	"run_gate",
 	"metrics",
 	"impossible",
+	"task_start",
+	"task_update",
+	"task_accept",
 ];
 
 /** Which pi-kit tools each role gets; `edit` / `write` handled separately. */
 const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean; noWrite: boolean }> = {
-	dispatcher: { kit: ["projects_list", "board", "req_verify", "req_kill", "metrics", "impossible"], noEdit: true, noWrite: true },
+	dispatcher: {
+		kit: ["projects_list", "board", "req_verify", "req_kill", "metrics", "impossible", "task_start", "task_accept"],
+		noEdit: true,
+		noWrite: true,
+	},
 	owner: {
 		kit: ["board", "req_update", "req_define", "req_worktree", "open_pr", "memory_read", "memory_propose", "run_gate", "impossible"],
 		noEdit: true,
@@ -41,9 +48,17 @@ const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean
 	},
 	worker: { kit: ["memory_read", "run_gate"], noEdit: false, noWrite: false },
 	reviewer: { kit: ["memory_read", "run_gate"], noEdit: true, noWrite: false },
+	assistant: { kit: ["task_update"], noEdit: false, noWrite: false },
 };
 
-const LABEL: Record<Role, string> = { dispatcher: "總管", owner: "負責人", worker: "WORKER", reviewer: "REVIEWER", solo: "SOLO" };
+const LABEL: Record<Role, string> = {
+	dispatcher: "總管",
+	owner: "負責人",
+	worker: "WORKER",
+	reviewer: "REVIEWER",
+	assistant: "助理",
+	solo: "SOLO",
+};
 
 function loadRolePrompt(role: Role): string {
 	if (role === "solo") return "";
@@ -79,7 +94,12 @@ export default function roles(pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (role === "solo" || role === "worker") return undefined;
+		if (role === "solo" || role === "worker" || role === "assistant") {
+			if (role !== "solo" && KIT_TOOLS.includes(event.toolName) && !ROLE_TOOLS[role].kit.includes(event.toolName)) {
+				return { block: true, reason: `${LABEL[role]} 不能使用 ${event.toolName}。` };
+			}
+			return undefined;
+		}
 		if (!ROLE_TOOLS[role].kit.includes(event.toolName) && KIT_TOOLS.includes(event.toolName)) {
 			return { block: true, reason: `${LABEL[role]} 不能使用 ${event.toolName}。` };
 		}

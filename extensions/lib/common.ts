@@ -6,12 +6,12 @@ import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 
-export type Role = "dispatcher" | "owner" | "worker" | "reviewer" | "solo";
+export type Role = "dispatcher" | "owner" | "worker" | "reviewer" | "assistant" | "solo";
 
-/** Role comes from the launcher (pi-dispatcher / pi-owner / pi-worker / pi-reviewer). Plain `pi` is "solo". */
+/** Role comes from the launcher (pi-dispatcher / pi-owner / pi-worker / pi-reviewer / pi-assistant). Plain `pi` is "solo". */
 export function getRole(): Role {
 	const r = process.env.PI_KIT_ROLE;
-	return r === "dispatcher" || r === "owner" || r === "worker" || r === "reviewer" ? r : "solo";
+	return r === "dispatcher" || r === "owner" || r === "worker" || r === "reviewer" || r === "assistant" ? r : "solo";
 }
 
 export const KIT_HOME = process.env.PI_KIT_HOME ?? join(homedir(), ".pi", "kit");
@@ -22,6 +22,11 @@ export const STATE_DIR = process.env.PI_KIT_STATE ?? join(homedir(), ".pi", "kit
 export const IMPOSSIBLE_FILE = process.env.PI_KIT_IMPOSSIBLE ?? join(homedir(), ".pi", "impossible.json");
 /** Cross-project requirement board: <BOARD_DIR>/<project>/<requirement id>.json */
 export const BOARD_DIR = process.env.PI_KIT_BOARD ?? join(homedir(), ".pi", "board");
+
+/** Tasks that belong to no project: one folder each, ~/pi-tasks/<id>/. */
+export const TASKS_ROOT = resolve(expandHome(process.env.PI_KIT_TASKS_ROOT ?? join(homedir(), "pi-tasks")));
+/** Board key for tasks. slug() never produces a leading "_", so no project can collide with it. */
+export const TASKS_PROJECT = "_tasks";
 
 /** Folders that hold projects (each git repo directly inside is a project). Colon-separated. */
 export function projectRoots(): string[] {

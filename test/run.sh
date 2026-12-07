@@ -7,7 +7,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 [ -x node_modules/.bin/pi ] || { echo "請先執行 npm install" >&2; exit 1; }
 
-WORK="$(mktemp -d)"
+# not under /tmp: the permission gate allows /tmp, so tests there could not see "outside the project" writes
+WORK="$(mktemp -d "$ROOT/.test-work-XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 export PIKIT_TEST_HOME="$WORK/home" PIKIT_TEST_TMP="$WORK/tmp"
 mkdir -p "$PIKIT_TEST_HOME/shim" "$PIKIT_TEST_TMP"
@@ -36,7 +37,7 @@ else
   echo "ok"
 fi
 
-for t in rules security approvals multi-project verification; do
+for t in rules security approvals multi-project verification tasks; do
   printf '%-16s ' "$t"
   if out="$(node --experimental-strip-types --no-warnings "test/$t.test.mjs" 2>&1)"; then
     n="$(grep -c '^PASS' <<<"$out" || true)"

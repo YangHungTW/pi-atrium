@@ -1,0 +1,146 @@
+// Tasks that belong to no project: dispatcher starts them, an assistant delivers, the person accepts.
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
+
+const HOME = process.env.PIKIT_TEST_HOME;
+const TMP = process.env.PIKIT_TEST_TMP;
+const T = `${TMP}/tasks-test`;
+const TASKS = `${T}/pi-tasks`;
+const ROOT = `${T}/projects`;
+const HCLOG = `${T}/hc.log`;
+
+rmSync(T, { recursive: true, force: true });
+for (const d of ["kit-state", "ledger", "board"]) rmSync(`${HOME}/.pi/${d}`, { recursive: true, force: true });
+mkdirSync(`${T}/bin`, { recursive: true });
+mkdirSync(ROOT, { recursive: true });
+Object.assign(process.env, {
+	HOME,
+	PI_KIT_HOME: `${HOME}/.pi/kit`,
+	PI_KIT_MEMORY: `${HOME}/.pi/memory`,
+	PI_KIT_LEDGER: `${HOME}/.pi/ledger`,
+	PI_KIT_STATE: `${HOME}/.pi/kit-state`,
+	PI_KIT_BOARD: `${HOME}/.pi/board`,
+	PI_KIT_TASKS_ROOT: TASKS,
+	PI_KIT_PROJECTS_ROOT: ROOT,
+	PATH: `${T}/bin:${process.env.PATH}`,
+});
+writeFileSync(`${T}/bin/hc`, `#!/bin/sh\necho "hc $*" >> ${HCLOG}\nexit 0\n`);
+chmodSync(`${T}/bin/hc`, 0o755);
+
+let failures = 0;
+const check = (name, cond, extra = "") => {
+	console.log(`${cond ? "PASS" : "FAIL"}  ${name}${cond ? "" : `  ${extra}`}`);
+	if (!cond) failures++;
+};
+const log = () => (existsSync(HCLOG) ? readFileSync(HCLOG, "utf8") : "");
+const task = (id) => JSON.parse(readFileSync(`${HOME}/.pi/board/_tasks/${id}.json`, "utf8"));
+const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
+
+async function run(role, cwd, steps, { answers = [], terminal } = {}) {
+	process.env.PI_KIT_ROLE = role;
+	if (terminal) process.env.HC_TERMINAL_ID = terminal;
+	else delete process.env.HC_TERMINAL_ID;
+	const dialogs = [];
+	const ui = new Proxy({}, {
+		get: (_t, prop) =>
+			prop === "confirm"
+				? async (title, message) => {
+						dialogs.push({ title, message });
+						return answers.shift() ?? false;
+					}
+				: () => undefined,
+	});
+	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+	const prompts = [];
+	faux.setResponses([
+		...steps.map((s) => async (ctx) => {
+			prompts.push(ctx);
+			return typeof s === "function" ? s() : s;
+		}),
+		fauxAssistantMessage("done"),
+	]);
+	const loader = new DefaultResourceLoader({ cwd, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider)] });
+	await loader.reload();
+	const { session } = await createAgentSession({ cwd, agentDir: `${HOME}/.pi/agent`, resourceLoader: loader, sessionManager: SessionManager.inMemory(), model: faux.getModel() });
+	await session.bindExtensions(answers.length ? { uiContext: ui, mode: "interactive" } : {});
+	const active = session.agent.state.tools.map((t) => t.name);
+	const results = [];
+	session.subscribe((e) => {
+		if (e.type === "tool_execution_end") results.push({ isError: e.isError, text: JSON.stringify(e.result?.content ?? e.result) });
+	});
+	await session.prompt("go");
+	await new Promise((r) => setTimeout(r, 300));
+	session.dispose();
+	return { results, active, dialogs, sys: JSON.stringify(prompts[0] ?? {}) };
+}
+
+const ID = "20261207-nas-disk-report";
+const DIR = `${TASKS}/${ID}`;
+
+// 1. dispatcher starts a task --------------------------------------------------------------------
+const d1 = await run(
+	"dispatcher",
+	ROOT,
+	[
+		call("task_start", { title: "NAS 硬碟健康報告", brief: "查一下 NAS 每顆硬碟的 SMART 狀態，整理成報告", kind: "ops", id: ID }),
+		call("task_start", { title: "NAS 硬碟健康報告", brief: "again", id: ID }),
+		call("task_start", { title: "整理下載資料夾", brief: "把下載資料夾按類型整理" }),
+		call("task_accept", { id: ID }),
+		call("task_update", { status: "delivered", note: "x", id: ID }),
+	],
+	{ terminal: "t1" },
+);
+check("dispatcher: has task_start and task_accept, not task_update", d1.active.includes("task_start") && d1.active.includes("task_accept") && !d1.active.includes("task_update"), d1.active.join(","));
+check("dispatcher prompt explains the three kinds of requests", d1.sys.includes("無專案任務") && d1.sys.includes("task_start"));
+check("task_start: folder, TASK.md and board entry", existsSync(`${DIR}/TASK.md`) && task(ID).type === "task" && task(ID).status === "implementing" && task(ID).worktree === DIR, d1.results[0].text);
+const taskMd = readFileSync(`${DIR}/TASK.md`, "utf8");
+check("TASK.md: brief, ops guardrail, delivery rules", taskMd.includes("SMART") && taskMd.includes("先唯讀檢查") && taskMd.includes("RESULT.md"), taskMd);
+check("task_start: assistant started in herdr, outliving the dispatcher", log().includes(`hc run --bg --outlive-parent --name a-${ID} --cwd ${DIR} pi-assistant`), log());
+check("task_start: duplicate id refused", d1.results[1].text.includes("已經存在"), d1.results[1].text);
+const autoId = JSON.parse(d1.results[2].text)[0].text.match(/任務 (\S+)「/)?.[1] ?? "";
+check("task_start: id generated for a Chinese title", /^\d{8}-task-\d{6}$/.test(autoId), d1.results[2].text);
+check("task_accept refused before delivery", d1.results[3].text.includes("還沒交付"), d1.results[3].text);
+check("dispatcher cannot update tasks", d1.results[4].isError, d1.results[4].text);
+
+// 2. assistant works and delivers -----------------------------------------------------------------
+const a1 = await run(
+	"assistant",
+	DIR,
+	[
+		call("task_update", { status: "delivered", note: "好了" }),
+		call("write", { path: `${T}/outside.txt`, content: "x" }),
+		call("bash", { command: "ssh nas smartctl -a /dev/sda" }),
+		call("write", { path: "RESULT.md", content: "# NAS 硬碟健康報告\n## 結論\n四顆都正常\n" }),
+		call("task_update", { status: "delivered", note: "四顆都正常" }),
+		call("task_update", { status: "delivered", note: "x", id: autoId }),
+		call("open_pr", { id: ID, env: "staging", title: "x", body: "x" }),
+	],
+	{ terminal: "t5" },
+);
+check("assistant: can write and edit, has task_update, no project tools", ["write", "edit", "task_update"].every((t) => a1.active.includes(t)) && !["open_pr", "req_update", "task_start"].some((t) => a1.active.includes(t)), a1.active.join(","));
+check("assistant: role prompt, no project memory", a1.sys.includes("你的角色：助理") && !a1.sys.includes("專案記憶（"));
+check("delivery needs RESULT.md", a1.results[0].text.includes("RESULT.md"), a1.results[0].text);
+check("writing outside the task folder needs approval (blocked without UI)", a1.results[1].isError && !existsSync(`${T}/outside.txt`), a1.results[1].text);
+check("ssh needs approval (blocked without UI)", a1.results[2].isError, a1.results[2].text);
+check("delivered: board updated, dispatcher told where RESULT.md is", task(ID).status === "delivered" && log().includes(`hc send t1 [任務] ${ID}「NAS 硬碟健康報告」：已交付`) && log().includes(`成果在 ${DIR}`), log());
+check("assistant cannot update another task", a1.results[5].text.includes("只能更新自己資料夾"), a1.results[5].text);
+check("assistant cannot open PRs", a1.results[6].isError, a1.results[6].text);
+
+// 3. person asks for changes: rework, then accept --------------------------------------------------
+const d2 = await run("dispatcher", ROOT, [call("board", { view: "attention" })], { terminal: "t1" });
+check("attention lists the delivered task with RESULT.md", d2.results[0].text.includes("等你確認收下的任務") && d2.results[0].text.includes(`${DIR}/RESULT.md`), d2.results[0].text);
+await run("assistant", DIR, [call("task_update", { status: "implementing", note: "補上溫度" }), call("task_update", { status: "delivered", note: "已補上溫度" })], { terminal: "t5" });
+check("going back after delivery counts as rework", task(ID).rework === 1, JSON.stringify(task(ID).rework));
+const d3 = await run("dispatcher", ROOT, [call("task_accept", { id: ID }), call("board", { view: "all" }), call("metrics", {}), call("req_kill", { project: "_tasks", id: autoId, reason: "不用了" })], { answers: [true], terminal: "t1" });
+check("accept: done, assistant told it can stop", task(ID).status === "done" && log().includes(`hc send a-${ID} 使用者已經收下`), d3.results[0].text);
+check("board shows tasks with their folder", d3.results[1].text.includes(`[任務] ${ID}`) && d3.results[1].text.includes(`資料夾：${DIR}`), d3.results[1].text);
+check("metrics include delivery-to-acceptance time and task rework", d3.results[2].text.includes("任務交付到收下") && d3.results[2].text.includes("100%（1/1）"), d3.results[2].text);
+check("killing a task tells its assistant, not a project owner", task(autoId).status === "killed" && log().includes(`hc send a-${autoId} 使用者決定停止這個任務`) && !log().includes("owner-_tasks"), log());
+
+// 4. outside herdr ----------------------------------------------------------------------------------
+const d4 = await run("dispatcher", ROOT, [call("task_start", { title: "local", brief: "b", id: "20261207-local-only" })]);
+check("outside herdr: task created, tells how to start the assistant", existsSync(`${TASKS}/20261207-local-only/TASK.md`) && d4.results[0].text.includes("pi-assistant"), d4.results[0].text);
+
+console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
+process.exit(failures ? 1 : 0);

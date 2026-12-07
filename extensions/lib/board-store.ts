@@ -13,6 +13,7 @@ export const STATUSES = [
 	"implementing",
 	"verifying",
 	"in_pr",
+	"delivered",
 	"blocked",
 	"done",
 	"killed",
@@ -28,6 +29,7 @@ export const STATUS_LABEL: Record<Status, string> = {
 	implementing: "實作中",
 	verifying: "驗證中（檢查 / review）",
 	in_pr: "PR 階段",
+	delivered: "已交付，等你確認收下",
 	blocked: "卡住，需要你決定",
 	done: "完成",
 	killed: "已殺掉",
@@ -67,6 +69,8 @@ export interface Evidence {
 }
 
 export interface Requirement {
+	/** "task": no project, no PRs; done when the person accepts the delivery. */
+	type?: "task";
 	id: string;
 	project: string;
 	projectPath: string;
@@ -163,15 +167,18 @@ export function renderBoard(reqs: Requirement[]): string {
 	if (!reqs.length) return "看板上沒有需求。";
 	return reqs
 		.map((r) => {
-			const prs = Object.entries(r.prs)
-				.map(([env, p]) => `${env}: ${p.url}`)
-				.join("　");
+			const prs =
+				r.type === "task"
+					? `資料夾：${r.worktree ?? r.projectPath}`
+					: Object.entries(r.prs)
+							.map(([env, p]) => `${env}: ${p.url}`)
+							.join("　");
 			const ev = r.evidence
 				? `\n  證據：${r.evidence.gate ? "閘門過" : "閘門沒過"}${
 						r.evidence.reqChecks ? `，需求檢查 ${r.evidence.reqChecks.passed}/${r.evidence.reqChecks.total}` : ""
 					} @ ${r.evidence.commit.slice(0, 8)}`
 				: "";
-			return `• [${r.project}] ${r.id}　${r.title}\n  ${stageText(r)}　（${r.updated.slice(0, 16).replace("T", " ")}）${prs ? `\n  ${prs}` : ""}${ev}`;
+			return `• [${r.type === "task" ? "任務" : r.project}] ${r.id}　${r.title}\n  ${stageText(r)}　（${r.updated.slice(0, 16).replace("T", " ")}）${prs ? `\n  ${prs}` : ""}${ev}`;
 		})
 		.join("\n");
 }
