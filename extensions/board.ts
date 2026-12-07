@@ -53,7 +53,9 @@ import {
 } from "./lib/board-store.ts";
 import { runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, dispatcherAddress, hcSend } from "./lib/herdr.ts";
-import { loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
+import { approveFlow, blockedBy, completeStage, isStageDone, pointTo, renderFlow, type Stage, stageName, WHO } from "./lib/flow.ts";
+import { type LoadedProject, loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
+import { BASH_RULES } from "./lib/rules.ts";
 
 // --- tools -----------------------------------------------------------------------
 
@@ -70,6 +72,30 @@ export default function board(pi: ExtensionAPI) {
 		if (current.split("\n").includes(".pi-task/")) return;
 		mkdirSync(dirname(exclude), { recursive: true });
 		writeFileSync(exclude, `${current}${current && !current.endsWith("\n") ? "\n" : ""}.pi-task/\n`);
+	}
+
+	/** The project's flow; a flow written in the settings runs only once the person approved it. */
+	async function flowFor(dir: string, ctx: ExtensionContext): Promise<{ project: LoadedProject; stages: Stage[] } | { error: string }> {
+		const project = await loadProject(exec, dir);
+		if (project.error) return { error: project.error };
+		if (project.config.flowWritten) {
+			const ok = await approveFlow(project.mainRoot ?? dir, project.config.flow, project.file ?? dir, ctx);
+			if (ok !== true) return { error: ok };
+		}
+		return { project, stages: project.config.flow };
+	}
+
+	/** The PR's state (OPEN, MERGED, CLOSED); undefined when it cannot be checked. */
+	async function prState(url: string): Promise<string | undefined> {
+		const state = await exec("gh", ["pr", "view", url, "--json", "state", "-q", ".state"], { timeout: 30_000 });
+		return state.code === 0 ? state.stdout.trim() : undefined;
+	}
+
+	/** Tell the dispatcher when the next stage is the person's. */
+	function announceNext(r: Requirement, next: Stage | undefined): string {
+		if (!next || WHO[next.type] !== "person") return "";
+		const what = next.type === "verify" ? `${next.env} PR 等你驗證：${r.prs[next.env!]?.url ?? ""}` : `等你核准「${stageName(next)}」`;
+		return hcSend(pi, dispatcherAddress(), `[${r.project}] ${r.id}「${r.title}」：${what}。`);
 	}
 
 	async function currentProject(cwd: string): Promise<{ name: string; path: string }> {
@@ -180,18 +206,35 @@ export default function board(pi: ExtensionAPI) {
 				};
 			}
 			if (r.type === "task") return text("這是無專案任務，請用 task_update。");
+			let flowNote = "";
+			if (!r.stage && !r.stages && isOpen(r)) {
+				const f = await flowFor(r.worktree ?? proj.path, ctx);
+				if ("error" in f) return text(f.error);
+				pointTo(r, f.stages);
+				flowNote = `\n這個需求的流程：\n${renderFlow(f.stages, r)}`;
+			}
 			if ((status === "plan_review" || status === "implementing") && !r.spec) {
 				return text("還沒有完成定義。請先用 req_define 寫下目標、護欄、驗收條件和檢查方式。");
 			}
 			if (!isOpen(r) && r.status !== "done") return text(`這個需求已經${STATUS_LABEL[r.status]}，不能再更新。`);
 			if (status === "done") {
-				const project = await loadProject(exec, r.worktree ?? proj.path);
-				const last = project.config.environments.at(-1)?.name;
-				const pr = last ? r.prs[last] : undefined;
-				if (!pr) return text(`還不能標記完成：${last ?? "最後一個環境"} 的 PR 還沒開。`);
-				const state = await exec("gh", ["pr", "view", pr.url, "--json", "state", "-q", ".state"], { timeout: 30_000 });
-				if (state.code === 0 && state.stdout.trim() !== "MERGED") {
-					return text(`還不能標記完成：${pr.url} 的狀態是 ${state.stdout.trim()}，要 merge 之後才算完成。`);
+				const f = await flowFor(r.worktree ?? proj.path, ctx);
+				if ("error" in f) return text(f.error);
+				// a merge wait that is already satisfied finishes here
+				for (const s of f.stages) {
+					if (isStageDone(r, s)) continue;
+					if (s.type !== "wait") break;
+					const pr = r.prs[s.pr!];
+					if (!pr) break;
+					const state = await prState(pr.url);
+					if (state === undefined) return text(`還不能標記完成：查不到 ${pr.url} 的狀態（gh 失敗），請確認 gh 已登入。`);
+					if (state !== "MERGED") return text(`還不能標記完成：${pr.url} 的狀態是 ${state}，要 merge 之後才算完成。`);
+					completeStage(r, f.stages, s, role, "PR 已 merge");
+				}
+				const left = f.stages.filter((s) => !isStageDone(r, s));
+				if (left.length) {
+					writeReq(r);
+					return text(`還不能標記完成，還有這些關卡：\n${left.map((s) => `- ${s.type === "pr" ? `${s.name} 的 PR 還沒開` : stageName(s)}`).join("\n")}`);
 				}
 			}
 			if (params.title) r.title = params.title;
@@ -205,7 +248,7 @@ export default function board(pi: ExtensionAPI) {
 			writeReq(r);
 			appendLedger({ type: "req", project: r.project, id: r.id, status: r.status });
 			const sent = hcSend(pi, dispatcherAddress(), `[${r.project}] ${r.id}「${r.title}」：${STATUS_LABEL[r.status]}。${params.note}`);
-			return text(`已更新 ${r.project}/${r.id} → ${STATUS_LABEL[r.status]}。${sent}`);
+			return text(`已更新 ${r.project}/${r.id} → ${STATUS_LABEL[r.status]}。${sent}${flowNote}`);
 		},
 	});
 
@@ -291,8 +334,12 @@ export default function board(pi: ExtensionAPI) {
 			if (!r) return text(`找不到需求 ${proj.name}/${params.id}，請先用 req_update 建立。`);
 			if (r.worktree && existsSync(r.worktree)) return text(`worktree 已經存在：${r.worktree}（分支 ${r.branch}）`);
 
-			const project = await loadProject(exec, proj.path);
-			if (project.error) return text(project.error);
+			const f = await flowFor(proj.path, ctx);
+			if ("error" in f) return text(f.error);
+			const project = f.project;
+			const impl = f.stages.find((s) => s.type === "implement");
+			const wait = impl && blockedBy(r, f.stages, impl);
+			if (wait) return text(`還不能開始實作：${wait}`);
 			const from = project.config.branchFrom;
 			const path = join(herdrWorktreesRoot(), basename(proj.path), herdrBranchSlug(r.branch));
 			if (existsSync(path)) return text(`${path} 已經存在但不是這個需求記錄的 worktree，請使用者確認後再處理。`);
@@ -346,17 +393,16 @@ export default function board(pi: ExtensionAPI) {
 			if (!r.worktree || !existsSync(r.worktree)) return text("這個需求還沒有 worktree，請先用 req_worktree 建立。");
 			if (!r.spec) return text("這個需求沒有完成定義，不能開 PR。請先用 req_define。");
 			const wt = r.worktree;
-			const project = await loadProject(exec, wt);
-			if (project.error) return text(project.error);
+			const f = await flowFor(wt, ctx);
+			if ("error" in f) return text(f.error);
+			const project = f.project;
 			const envs = project.config.environments;
-			const idx = envs.findIndex((e) => e.name === params.env);
-			if (idx < 0) return text(`沒有 ${params.env} 這個環境。可用：${envs.map((e) => e.name).join("、")}`);
-			const env = envs[idx]!;
+			const stage = f.stages.find((s) => s.type === "pr" && s.name === params.env);
+			if (!stage) return text(`這個專案的流程沒有 ${params.env} 這個環境的 PR。可用：${envs.map((e) => e.name).join("、") || "（流程裡沒有 PR）"}`);
+			const env = { name: stage.name!, base: stage.base! };
 			if (r.prs[env.name]) return text(`${env.name} 的 PR 已經開過：${r.prs[env.name]!.url}`);
-			const prev = envs[idx - 1];
-			if (prev && !r.verified[prev.name]) {
-				return text(`還不能開 ${env.name} PR：${prev.name} 還沒有經過使用者確認驗證通過。請回報總管，等使用者核准。`);
-			}
+			const wait = blockedBy(r, f.stages, stage);
+			if (wait) return text(`還不能開 ${env.name} PR：${wait}`);
 
 			// Backpressure: verification is the bottleneck. Do not pile up PRs nobody has checked yet.
 			const limitWaiting = Number(process.env.PI_KIT_MAX_AWAITING ?? 3);
@@ -381,7 +427,11 @@ export default function board(pi: ExtensionAPI) {
 			const numstat = await exec("git", ["-C", wt, "diff", "--numstat", `origin/${env.base}...HEAD`], { timeout: 30_000 });
 			if (numstat.code !== 0) return text(`算不出 diff：${numstat.stdout}`);
 			const size = measure(numstat.stdout, project.config.prLimit.exclude);
-			const limit = project.config.prLimit;
+			const limit = {
+				...project.config.prLimit,
+				...(stage.maxLines ? { maxLines: stage.maxLines } : {}),
+				...(stage.maxFiles ? { maxFiles: stage.maxFiles } : {}),
+			};
 			if (size.files === 0) return text(`跟 origin/${env.base} 比沒有任何變更，不需要開 PR。`);
 			if (size.lines > limit.maxLines || size.files > limit.maxFiles) {
 				appendLedger({ type: "pr-too-large", project: r.project, id: r.id, env: env.name, ...size });
@@ -423,16 +473,14 @@ export default function board(pi: ExtensionAPI) {
 			r.status = "in_pr";
 			r.updated = now;
 			r.history.push({ ts: now, status: "in_pr", note: `${env.name} PR：${url}`, by: role });
+			const next = completeStage(r, f.stages, stage, role, url);
 			writeReq(r);
-			const next = envs[idx + 1];
 			const sent = hcSend(
 				pi,
 				dispatcherAddress(),
-				`[${r.project}] ${r.id}「${r.title}」：${env.name} PR 已開 ${url}（+${size.added}/-${size.deleted}，${size.files} 檔）。${
-					next ? `${env.name} 驗證沒問題後，請告訴總管，才會開 ${next.name} PR。` : "merge 之後就完成。"
-				}`,
+				`[${r.project}] ${r.id}「${r.title}」：${env.name} PR 已開 ${url}（+${size.added}/-${size.deleted}，${size.files} 檔）。${nextStep(f.stages, next)}`,
 			);
-			return text(`已開 ${env.name} PR：${url}。${sent}`);
+			return text(`已開 ${env.name} PR：${url}。${sent}${next ? `\n下一個關卡：${stageName(next)}` : ""}`);
 		},
 	});
 
@@ -452,6 +500,13 @@ export default function board(pi: ExtensionAPI) {
 			const r = readReq(params.project, params.id);
 			if (!r) return text(`找不到需求 ${params.project}/${params.id}`);
 			if (!r.prs[params.env]) return text(`${params.env} 的 PR 還沒開，不能標記驗證通過。`);
+			const f = await flowFor(r.worktree ?? r.projectPath, ctx);
+			if ("error" in f) return text(f.error);
+			const stage = f.stages.find((s) => s.type === "verify" && s.env === params.env);
+			if (!stage) return text(`這個專案的流程裡沒有「驗證 ${params.env}」這個關卡，不需要記錄。`);
+			if (isStageDone(r, stage)) return text(`${params.env} 已經記錄過驗證通過。`);
+			const wait = blockedBy(r, f.stages, stage);
+			if (wait) return text(`還不能記錄 ${params.env} 驗證：${wait}`);
 			if (!ctx.hasUI) return text("沒有互動介面，無法請使用者確認。");
 			const ok = await ctx.ui.confirm(
 				`確認 ${params.env} 驗證通過？`,
@@ -464,11 +519,12 @@ export default function board(pi: ExtensionAPI) {
 			r.verified[params.env] = now;
 			r.updated = now;
 			r.history.push({ ts: now, status: r.status, note: `使用者確認 ${params.env} 驗證通過`, by: role });
+			const next = completeStage(r, f.stages, stage, role);
 			writeReq(r);
 			const sent = hcSend(
 				pi,
 				`owner-${r.project}`,
-				`使用者已確認 ${r.id} 在 ${params.env} 驗證通過。請繼續下一個環境的 PR，或在最後一個環境 merge 後標記完成。`,
+				`使用者已確認 ${r.id} 在 ${params.env} 驗證通過。${next ? `下一個關卡：${stageName(next)}。` : "所有關卡都完成了，請用 req_update 標記完成。"}`,
 			);
 			return text(`已記錄 ${r.project}/${r.id} 的 ${params.env} 驗證通過。${sent}`);
 		},
@@ -518,6 +574,150 @@ export default function board(pi: ExtensionAPI) {
 		},
 	});
 
+	// stage_done -------------------------------------------------------------------
+	pi.registerTool({
+		name: "stage_done",
+		label: "Finish stage",
+		description:
+			"Finish the requirement's current flow stage when it is yours: implement (the work is done and committed), gate (runs the project gate and the requirement's checks; passes only if they pass), hook (pi-kit runs the project's command in the worktree), wait (checks the condition, e.g. the PR is merged). PR stages use open_pr; approve and verify stages are the person's, through the dispatcher. The board shows the flow; ask for it with board.",
+		parameters: Type.Object({
+			id: Type.String({ description: "Requirement id" }),
+			note: Type.Optional(Type.String({ description: "One line for the record, e.g. what was implemented" })),
+		}),
+		async execute(_id, params, signal, _onUpdate, ctx) {
+			if (role !== "owner" && role !== "solo") return text("只有專案負責人能完成關卡。");
+			const proj = await currentProject(ctx.cwd);
+			const r = readReq(proj.name, params.id);
+			if (!r) return text(`找不到需求 ${proj.name}/${params.id}，請先用 req_update 建立。`);
+			if (!isOpen(r)) return text(`這個需求已經${STATUS_LABEL[r.status]}。`);
+			const f = await flowFor(r.worktree ?? proj.path, ctx);
+			if ("error" in f) return text(f.error);
+			const stage = f.stages.find((s) => !isStageDone(r, s));
+			if (!stage) return text("所有關卡都完成了，請用 req_update 標記完成。");
+			const flow = `\n流程：\n${renderFlow(f.stages, r)}`;
+			if (WHO[stage.type] === "person") {
+				return text(`目前的關卡「${stageName(stage)}」要由使用者決定。請用 req_update 回報，等使用者透過總管核准。${flow}`);
+			}
+			if (stage.type === "pr") return text(`目前的關卡是開 ${stage.name} PR，請用 open_pr（env=${stage.name}）。${flow}`);
+			const dir = r.worktree && existsSync(r.worktree) ? r.worktree : undefined;
+			let note = params.note?.trim() ?? "";
+
+			if (stage.type === "implement") {
+				if (!dir) return text("還沒有 worktree，請先用 req_worktree 建立並讓 worker 實作。");
+				const dirty = await exec("git", ["-C", dir, "status", "--porcelain", "--untracked-files=no"], { timeout: 10_000 });
+				if (dirty.stdout.trim()) return text(`worktree 有未 commit 的變更，請先讓 worker commit：\n${dirty.stdout.trim()}`);
+				if (!note) return text("請在 note 寫一行做了什麼。");
+			} else if (stage.type === "gate") {
+				if (!dir) return text("還沒有 worktree，沒有東西可以檢查。");
+				const gate = await runGate(pi, dir, ctx, signal, r.spec ? { key: `req:${r.project}/${r.id}`, commands: r.spec.checks } : undefined);
+				recordEvidence(r, dir, gate);
+				if (!gate.pass) return text(`檢查沒過，關卡沒有完成：\n${gate.report}`);
+				note = `檢查通過 @ ${gate.commit.slice(0, 8)}${note ? `；${note}` : ""}`;
+			} else if (stage.type === "wait") {
+				const pr = r.prs[stage.pr!];
+				if (!pr) return text(`${stage.pr} 的 PR 還沒開。`);
+				const state = await prState(pr.url);
+				if (state === undefined) return text(`查不到 ${pr.url} 的狀態（gh 失敗），請確認 gh 已登入。`);
+				if (state !== "MERGED") return text(`${pr.url} 的狀態是 ${state}，還沒 merge。merge 之後再呼叫一次。`);
+				note = "PR 已 merge";
+			} else if (stage.type === "hook") {
+				const run = stage.run!;
+				const risky = BASH_RULES.filter((rule) => rule.pattern.test(run)).map((rule) => rule.label);
+				if (risky.length) {
+					if (!ctx.hasUI) return text(`關卡指令有風險（${risky.join("、")}），需要使用者核准，但沒有互動介面。`);
+					const ok = await ctx.ui.confirm(`流程要執行有風險的指令`, `${r.project} / ${r.id}\n$ ${run}\n\n${risky.map((x) => `⚠ ${x}`).join("\n")}`, {
+						blockedKind: "permission",
+					});
+					appendLedger({ type: "hook-approval", project: r.project, id: r.id, stage: stage.id, decision: ok ? "approved" : "denied" });
+					if (!ok) return text("使用者沒有核准這個指令。請問使用者要怎麼處理，不要換個方式再試。");
+				}
+				const vars = [
+					`PI_KIT_PROJECT=${r.project}`,
+					`PI_KIT_REQ=${r.id}`,
+					`PI_KIT_TITLE=${r.title}`,
+					`PI_KIT_BRANCH=${r.branch}`,
+					`PI_KIT_STAGE=${stage.id}`,
+					`PI_KIT_PRS=${JSON.stringify(Object.fromEntries(Object.entries(r.prs).map(([k, v]) => [k, v.url])))}`,
+				];
+				const res = await exec("env", [...vars, "sh", "-c", run], { cwd: dir ?? r.projectPath, timeout: (stage.timeoutSec ?? 300) * 1000, signal });
+				appendLedger({ type: "hook", project: r.project, id: r.id, stage: stage.id, code: res.code });
+				const out = `${res.stdout}${res.stderr ?? ""}`.trimEnd().split("\n").slice(-30).join("\n");
+				if (res.code !== 0) return text(`指令失敗（exit ${res.code}），關卡沒有完成：\n$ ${run}\n${out}`);
+				note = `$ ${run}${out ? `\n${out.split("\n").slice(-3).join("\n")}` : ""}`;
+			}
+
+			const now = new Date().toISOString();
+			const next = completeStage(r, f.stages, stage, role, note.split("\n")[0]);
+			r.updated = now;
+			r.history.push({ ts: now, status: r.status, note: `完成關卡「${stageName(stage)}」${note ? `：${note.split("\n")[0]}` : ""}`, by: role });
+			writeReq(r);
+			appendLedger({ type: "stage", project: r.project, id: r.id, stage: stage.id });
+			const sent = announceNext(r, next);
+			return text(
+				`已完成關卡「${stageName(stage)}」。${next ? `下一個關卡：${stageName(next)}${WHO[next.type] === "person" ? "（要等使用者）" : ""}` : "所有關卡都完成了，請用 req_update 標記完成。"}${sent ? `\n${sent}` : ""}${
+					stage.type === "hook" && note ? `\n${note}` : ""
+				}`,
+			);
+		},
+	});
+
+	// stage_approve ----------------------------------------------------------------
+	pi.registerTool({
+		name: "stage_approve",
+		label: "Approve stage",
+		description:
+			"Record the person's approval of a requirement's current approve stage (e.g. the plan). Asks the person to confirm. Never call it on an agent's word, only when the person says so. To record that an environment was verified, use req_verify.",
+		parameters: Type.Object({
+			project: Type.String({ description: "Project name" }),
+			id: Type.String({ description: "Requirement id" }),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			if (role !== "dispatcher" && role !== "solo") return text("只有總管能記錄使用者的核准。");
+			const r = readReq(params.project, params.id);
+			if (!r) return text(`找不到需求 ${params.project}/${params.id}`);
+			if (!isOpen(r)) return text(`這個需求已經${STATUS_LABEL[r.status]}。`);
+			const f = await flowFor(r.worktree ?? r.projectPath, ctx);
+			if ("error" in f) return text(f.error);
+			const stage = f.stages.find((s) => !isStageDone(r, s));
+			if (!stage) return text("所有關卡都已經完成。");
+			if (stage.type === "verify") return text(`目前的關卡是驗證 ${stage.env}，請用 req_verify。`);
+			if (stage.type !== "approve") return text(`目前的關卡「${stageName(stage)}」不需要使用者核准，由負責人處理。`);
+			if (!ctx.hasUI) return text("沒有互動介面，無法請使用者確認。");
+			const ok = await ctx.ui.confirm(
+				`核准「${stageName(stage)}」？`,
+				`${r.project} / ${r.id}\n${r.title}${r.spec ? `\n\n目標：${r.spec.goal}\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}` : "\n（還沒有完成定義）"}`,
+				{ blockedKind: "permission" },
+			);
+			appendLedger({ type: "stage-approval", project: r.project, id: r.id, stage: stage.id, decision: ok ? "approved" : "denied" });
+			if (!ok) return text("使用者沒有核准。");
+			const now = new Date().toISOString();
+			const next = completeStage(r, f.stages, stage, role, "使用者核准");
+			r.updated = now;
+			r.history.push({ ts: now, status: r.status, note: `使用者核准「${stageName(stage)}」`, by: role });
+			writeReq(r);
+			const sent = hcSend(
+				pi,
+				`owner-${r.project}`,
+				`使用者已核准 ${r.id} 的「${stageName(stage)}」。${next ? `下一個關卡：${stageName(next)}。` : "所有關卡都完成了，請用 req_update 標記完成。"}`,
+			);
+			return text(`已記錄 ${r.project}/${r.id}「${stageName(stage)}」核准。${sent}`);
+		},
+	});
+
+	// /flow ------------------------------------------------------------------------
+	pi.registerCommand("flow", {
+		description: "Show a project's flow (stages): /flow <project>, or the current folder's project",
+		handler: async (args, ctx: ExtensionContext) => {
+			const name = args.trim();
+			const dir = name ? projectRoots().map((root) => join(root, name)).find((p) => existsSync(join(p, ".git"))) : ctx.cwd;
+			if (!dir) return ctx.ui.notify(`找不到專案 ${name}`, "error");
+			const project = await loadProject(exec, dir);
+			if (project.error) return ctx.ui.notify(project.error, "error");
+			const source = project.config.flowWritten ? `寫在 ${project.file}` : "預設（由 environments 推出來）";
+			ctx.ui.notify(`${basename(project.mainRoot ?? dir)} 的流程，${source}：\n${renderFlow(project.config.flow)}`, "info");
+		},
+	});
+
 	// /status ----------------------------------------------------------------------
 	pi.registerCommand("status", {
 		description: "What waits for you, then the board (add 'all' to include closed ones)",
@@ -527,6 +727,17 @@ export default function board(pi: ExtensionAPI) {
 			ctx.ui.notify(`${renderAttention(all)}\n\n── 看板 ──\n${renderBoard(rest)}`, "info");
 		},
 	});
+}
+
+/** What happens after a PR, for the person. */
+function nextStep(stages: Stage[], next: Stage | undefined): string {
+	if (!next) return "所有關卡都完成了。";
+	if (next.type === "verify") {
+		const after = stages.slice(stages.indexOf(next) + 1).find((s) => s.type === "pr");
+		return `${next.env} 驗證沒問題後，請告訴總管${after ? `，才會開 ${after.name} PR` : ""}。`;
+	}
+	if (next.type === "wait") return "merge 之後就完成。";
+	return `下一個關卡：${stageName(next)}。`;
 }
 
 function text(t: string) {
@@ -578,7 +789,8 @@ export function renderAttention(reqs: Requirement[]): string {
 		["等你驗證的 PR", open.filter((r) => awaitingPerson(r).length).map((r) => `[${r.project}] ${r.id}　${r.title}：${awaitingPerson(r).map((e) => `${e} ${r.prs[e]!.url}`).join("、")}`)],
 		["已過殺掉日期的實驗", open.filter((r) => overdueExperiment(r) !== undefined).map((r) => `[${r.project}] ${r.id}　${r.title}：過期 ${overdueExperiment(r)} 天，指標：${r.spec!.metric}`)],
 		["等你確認收下的任務", open.filter((r) => r.status === "delivered").map((r) => `${r.id}　${r.title}：${r.worktree}/RESULT.md`)],
-		["計畫待你確認", open.filter((r) => r.status === "plan_review").map((r) => `[${r.project}] ${r.id}　${r.title}${r.spec ? `：${r.spec.goal}` : ""}`)],
+		["等你核准的關卡", open.filter((r) => r.stage?.type === "approve").map((r) => `[${r.project}] ${r.id}　${r.title}：${r.stage!.name}`)],
+		["計畫待你確認", open.filter((r) => r.status === "plan_review" && r.stage?.type !== "approve").map((r) => `[${r.project}] ${r.id}　${r.title}${r.spec ? `：${r.spec.goal}` : ""}`)],
 		["卡住，需要你決定", open.filter((r) => r.status === "blocked").map((r) => `[${r.project}] ${r.id}　${r.title}：${r.history.at(-1)?.note ?? ""}`)],
 	];
 	const lines = sections.filter(([, items]) => items.length).map(([title, items]) => `■ ${title}（${items.length}）\n${items.map((i) => `  • ${i}`).join("\n")}`);

@@ -86,6 +86,10 @@ export interface Requirement {
 	prs: Record<string, PrInfo>;
 	verified: Record<string, string>;
 	killed?: { at: string; reason: string };
+	/** The flow stage it is at (absent: before flows, or not started). */
+	stage?: { id: string; name: string; type: string; who: "person" | "owner" };
+	/** Flow stages done, by stage id. */
+	stages?: Record<string, { at: string; by: string; note?: string }>;
 	/** times work went back after a PR was opened, or after done (slop signal) */
 	rework?: number;
 	history: { ts: string; status: Status; note: string; by: Role }[];
@@ -159,6 +163,7 @@ export function stageText(r: Requirement): string {
 		const d = daysUntil(r.spec.killBy);
 		t += d < 0 ? `　⚠ 已過殺掉日期 ${-d} 天（${r.spec.killBy}）` : `　實驗，${r.spec.killBy} 前決定留或殺`;
 	}
+	if (r.stage && isOpen(r) && r.type !== "task") t += `　關卡：${r.stage.name}${r.stage.who === "person" ? "（等你）" : ""}`;
 	if (r.status === "killed" && r.killed) t += `：${r.killed.reason}`;
 	return t;
 }

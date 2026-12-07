@@ -156,7 +156,7 @@ check("req_worktree: created in herdr's worktree folder, recorded", existsSync(W
 check("req_worktree: on branch req/<id>, no upstream to main", sh("git rev-parse --abbrev-ref HEAD", WT).trim() === `req/${id}` && !sh("git branch -vv", WT).includes("[origin/main"), sh("git branch -vv", WT));
 check("req_worktree: opens a Herdr App space for it", log(APPLOG).includes(`herdr-app do space.new --folder ${WT}`), log(APPLOG));
 check("req_worktree: .pi-task excluded from git", readFileSync(`${SHOP}/.git/info/exclude`, "utf8").includes(".pi-task/"));
-check("open_pr: prod before staging is refused", o1.results[5].text.includes("staging 還沒有經過使用者確認"), o1.results[5].text);
+check("open_pr: prod before staging is refused", o1.results[5].text.includes("還不能開 prod PR：staging"), o1.results[5].text);
 check("open_pr: staging asks gate approval then PR approval", o1.dialogs[0]?.title.includes("閘門") && o1.dialogs[1]?.title.includes("開 staging PR") && o1.dialogs[1]?.message.includes("+30 / -0"), JSON.stringify(o1.dialogs));
 check("open_pr: staging PR opened against staging", o1.results[7].text.includes("已開 staging PR") && log(GHLOG).includes("--base staging --head req/20261204-coupon") && board(id).prs.staging?.url.startsWith("https://"), o1.results[7].text + log(GHLOG));
 check("open_pr: branch pushed to remote", sh("git branch -a", `${T}/remotes/shop.git`).includes(`req/${id}`));

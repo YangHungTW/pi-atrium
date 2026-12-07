@@ -11,11 +11,13 @@
  *   "gate": { "commands": ["bin/rails test"], "timeoutSec": 900 },
  *   "branchFrom": "main",
  *   "environments": [ { "name": "staging", "base": "staging" }, { "name": "prod", "base": "main" } ],
- *   "prLimit": { "maxLines": 400, "maxFiles": 20, "exclude": ["*.lock", "db/schema.rb"] }
+ *   "prLimit": { "maxLines": 400, "maxFiles": 20, "exclude": ["*.lock", "db/schema.rb"] },
+ *   "flow": [ ... ]   optional, see lib/flow.ts; when present, it decides the environments
  * }
  */
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { defaultFlow, flowEnvironments, parseFlow, type Stage } from "./flow.ts";
 
 export interface GateConfig {
 	commands: string[];
@@ -38,6 +40,10 @@ export interface ProjectConfig {
 	branchFrom: string;
 	environments: Environment[];
 	prLimit: PrLimit;
+	/** The stages every requirement goes through. */
+	flow: Stage[];
+	/** true: written in the settings file (needs the person's approval); false: derived from environments. */
+	flowWritten: boolean;
 }
 
 export const DEFAULT_PR_LIMIT: PrLimit = {
@@ -99,11 +105,21 @@ export async function loadProject(exec: Exec, dir: string): Promise<LoadedProjec
 			return { file, config: defaults(), mainRoot: main, error: `${file} 不是合法 JSON：${(e as Error).message}` };
 		}
 	}
+	const environments = validEnvs(raw.environments) ?? DEFAULT_ENVIRONMENTS;
 	const config: ProjectConfig = {
 		branchFrom: typeof raw.branchFrom === "string" && raw.branchFrom ? raw.branchFrom : "main",
-		environments: validEnvs(raw.environments) ?? DEFAULT_ENVIRONMENTS,
+		environments,
 		prLimit: { ...DEFAULT_PR_LIMIT, ...(raw.prLimit ?? {}) },
+		flow: defaultFlow(environments),
+		flowWritten: false,
 	};
+	if ((raw as { flow?: unknown }).flow !== undefined) {
+		const parsed = parseFlow((raw as { flow?: unknown }).flow);
+		if ("error" in parsed) return { file, config, mainRoot: main, error: `${file}：${parsed.error}` };
+		config.flow = parsed.stages;
+		config.flowWritten = true;
+		config.environments = flowEnvironments(parsed.stages);
+	}
 	let gateFile: string | undefined;
 	if (raw.gate) {
 		config.gate = raw.gate;
@@ -126,7 +142,7 @@ export async function loadProject(exec: Exec, dir: string): Promise<LoadedProjec
 }
 
 function defaults(): ProjectConfig {
-	return { branchFrom: "main", environments: DEFAULT_ENVIRONMENTS, prLimit: DEFAULT_PR_LIMIT };
+	return { branchFrom: "main", environments: DEFAULT_ENVIRONMENTS, prLimit: DEFAULT_PR_LIMIT, flow: defaultFlow(DEFAULT_ENVIRONMENTS), flowWritten: false };
 }
 
 function validEnvs(v: unknown): Environment[] | undefined {

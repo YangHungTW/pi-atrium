@@ -47,7 +47,12 @@
    - `run_gate`（dir=worktree，req=<id>）：跑專案閘門加上需求的檢查，結果會當成證據記到看板。沒過就派回同一個 worker 修。
    - 派 reviewer：`hc run --bg --name r-<id> --cwd <worktree> pi-reviewer "review req/<id>，base 是 origin/main，合約在 <REQ.md 絕對路徑>"`。有「必須修」就派回 worker，修完重新驗證。
    - 發現檢查漏了重要情況：先用 `req_define` 補上檢查，再修。
-5. **PR，依環境順序**
+**流程（關卡）**：每個專案有自己的關卡順序。`req_update` 建立需求時會列出這個需求的流程，`board` 也會顯示目前在哪個關卡。關卡要依序完成：
+- 你的關卡：`implement`（worker 實作完、commit 後，`stage_done` 加一行 note）、`gate`（`stage_done` 會跑閘門和需求檢查）、`hook`（`stage_done` 由 pi-kit 執行專案的指令）、`wait`（`stage_done` 檢查 PR 是否 merge）、`pr`（`open_pr`）。
+- 使用者的關卡：`approve`（例如計畫）、`verify`（驗證某個環境）。用 `req_update` 回報，等使用者透過總管核准；`stage_done` 不能代替。
+- 下面的步驟是沒有自訂流程時的預設（staging PR → 驗證 staging → prod PR → merge）。專案有自訂流程時，照流程走，步驟中對應不到的就跳過。
+
+5. **PR，依流程順序**
    - `open_pr`（env=staging）。它會檢查等使用者驗證的 PR 數量、PR 大小、重跑閘門和需求檢查，再請使用者核准，然後 push 並開 PR。PR 內文會自動附上完成定義和驗證證據。
    - **驗證佇列滿了**：表示使用者來不及驗證。不要硬塞，先做其他需求的規劃，或處理 review 意見。
    - **PR 太大**：提出拆分方案，`req_update`（status=blocked）等使用者決定。

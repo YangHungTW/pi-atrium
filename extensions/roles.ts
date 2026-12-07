@@ -24,6 +24,8 @@ const KIT_TOOLS = [
 	"req_verify",
 	"req_kill",
 	"open_pr",
+	"stage_done",
+	"stage_approve",
 	"memory_read",
 	"memory_propose",
 	"run_gate",
@@ -37,12 +39,12 @@ const KIT_TOOLS = [
 /** Which pi-kit tools each role gets; `edit` / `write` handled separately. */
 const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean; noWrite: boolean }> = {
 	dispatcher: {
-		kit: ["projects_list", "board", "req_verify", "req_kill", "metrics", "impossible", "task_start", "task_accept"],
+		kit: ["projects_list", "board", "req_verify", "stage_approve", "req_kill", "metrics", "impossible", "task_start", "task_accept"],
 		noEdit: true,
 		noWrite: true,
 	},
 	owner: {
-		kit: ["board", "req_update", "req_define", "req_worktree", "open_pr", "memory_read", "memory_propose", "run_gate", "impossible"],
+		kit: ["board", "req_update", "req_define", "req_worktree", "open_pr", "stage_done", "memory_read", "memory_propose", "run_gate", "impossible"],
 		noEdit: true,
 		noWrite: false,
 	},

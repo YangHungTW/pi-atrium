@@ -6,7 +6,7 @@
 - **每個專案有一個負責人**，常駐在 herdr 裡，從規劃一路盯到 prod PR。每個需求都有自己的分支、worktree 和一個 worker。
 - **先寫合約再寫程式**：每個需求都有目標、護欄、完成定義和檢查指令。worker 只拿到合約，做法自己決定。
 - **PR 帶著證據**：專案閘門加上需求自己的檢查都過了才能開 PR，結果記在看板和 PR 內文裡。
-- **PR 依環境分階段**：先開 staging PR，你確認 staging 驗證通過後，才開 prod PR。PR 有大小上限。
+- **PR 依環境分階段**：預設先開 staging PR，你確認 staging 驗證通過後，才開 prod PR。PR 有大小上限。每個專案可以用 `flow` 自訂關卡順序。
 - **驗證是瓶頸，所以有背壓**：等你驗證的 PR 太多時，就不再開新的。
 - **實驗要能殺掉**：不確定的點子用實驗的方式做，附指標、殺掉日期和影響範圍，到期由你決定留或殺。
 - 負責人每次切換階段、卡住或需要你決定時，都會經由總管回報。所有需求都在跨專案看板上。
@@ -154,14 +154,50 @@
 
 - 需求分支從 `branchFrom`（遠端的 `origin/<branchFrom>`）分出去，所以 prod PR 只會包含這個需求的變更。
 - `environments` 依序開 PR，前一個環境沒驗證就開不了下一個。
+- `flow`（選填）：自訂關卡順序，見下一節。有 `flow` 時，環境由 `flow` 裡的 PR 關卡決定。
 - `prLimit` 用 `git diff --numstat` 計算，跟 GitHub 上看到的一樣；lockfile、schema、snapshot 預設不計。超過上限不開 PR，負責人會提議拆成幾個小需求。
 - `.pi-task/` 會加進 `.git/info/exclude`，客戶 repo 不會多出任何檔案。
+
+### 流程（關卡）
+
+每個專案、每家企業的上線流程都不一樣，所以需求要經過哪些關卡可以自己排。沒寫 `flow` 時，預設是 `environments` 推出來的：
+
+```
+開 staging PR → 你驗證 staging → 開 prod PR → prod merge
+```
+
+自訂的例子：先核准計畫，只開一個 PR 到 main，開 PR 前通知 QA，merge 後才算完成：
+
+```json
+"flow": [
+  { "type": "approve", "label": "計畫" },
+  { "type": "implement" },
+  { "type": "gate" },
+  { "type": "hook", "run": "bin/notify-qa \"$PI_KIT_REQ\"" },
+  { "type": "pr", "name": "prod", "base": "main", "maxLines": 800 },
+  { "type": "wait", "for": "merged", "pr": "prod" }
+]
+```
+
+| 關卡 | 誰完成 | 怎麼完成 |
+| --- | --- | --- |
+| `approve` | 你 | 跟總管說同意，`stage_approve` 跳確認視窗 |
+| `implement` | 負責人 | worker commit 後，`stage_done`；這個關卡之前的關卡沒完成，不能建 worktree 開工 |
+| `gate` | 負責人 | `stage_done` 跑專案閘門和需求檢查，全過才算 |
+| `hook` | 負責人 | `stage_done` 由 pi-kit 在 worktree 執行 `run`；環境變數有 `PI_KIT_PROJECT`、`PI_KIT_REQ`、`PI_KIT_TITLE`、`PI_KIT_BRANCH`、`PI_KIT_STAGE`、`PI_KIT_PRS`（JSON） |
+| `pr` | 負責人 | `open_pr`（env=name），每次都要你核准 push；`maxLines` / `maxFiles` 可以覆蓋專案上限 |
+| `verify` | 你 | 跟總管說驗證通過，`req_verify` 跳確認視窗 |
+| `wait` | 負責人 | `stage_done` 檢查 PR 是否 merge（目前只支援 `"for": "merged"`） |
+
+- 關卡一定依序完成；`id` 可以省略，會自動產生。
+- 寫錯或不認得的欄位會直接報錯，不會默默忽略。
+- 外部系統（GitLab、Bitbucket、Jira、Linear、外部 reviewer 核准、部署檢查、release 分支、企業預設）之後會以外掛和 preset 加進來。
 
 ## 角色
 
 | 角色 | 啟動 | 模型 | 可以做的事 |
 | --- | --- | --- | --- |
-| 總管 | `pi-dispatcher` | `PI_DISPATCHER_MODEL` | 讀所有專案、啟動負責人、開無專案任務（`task_start`）、轉達、查看板和指標、記錄你確認的驗證（`req_verify`）、收下（`task_accept`）與殺掉（`req_kill`）。不寫檔案 |
+| 總管 | `pi-dispatcher` | `PI_DISPATCHER_MODEL` | 讀所有專案、啟動負責人、開無專案任務（`task_start`）、轉達、查看板和指標、記錄你確認的驗證（`req_verify`）和核准（`stage_approve`）、收下（`task_accept`）與殺掉（`req_kill`）。不寫檔案 |
 | 負責人 | `pi-owner`（總管啟動） | `PI_OWNER_MODEL` | 寫合約（`req_define`）、建 worktree（`req_worktree`）、派 worker 和 reviewer、開 PR（`open_pr`）、記錄做不到的事、提案記憶。只寫 `.pi-task/` |
 | worker | `pi-worker` | `PI_WORKER_MODEL` | 在需求的 worktree 實作並 commit，記憶唯讀 |
 | fast worker | `pi-worker --fast` | `PI_FAST_MODEL` | 同上，用便宜模型 |
@@ -210,6 +246,12 @@
 - push 和開 PR 只能透過 `open_pr`，每次都要你核准；手動 `git push`、`gh pr create` 也會被攔。
 - 「某個環境驗證通過」和「殺掉」只能由你在總管那裡確認（`req_verify`、`req_kill` 會跳確認視窗），agent 的回報不算數。前一個環境沒驗證，下一個環境的 PR 開不了。
 - PR 超過大小上限就不開，必須拆需求。
+
+### 流程要先核准
+
+`flow` 寫在專案設定裡，等於 repo 可以改你的流程：拿掉你的核准關卡、塞進 `hook` 指令。所以寫出來的 `flow` 第一次使用前會跳確認、列出每個關卡和每一行會執行的指令；內容一改就要重新核准，沒有互動介面時一律不執行。核准紀錄在 `~/.pi/kit-state/flow-approvals.json`。`hook` 指令如果命中確認閘的危險規則（例如 `git push`、刪除、送資料出去），每次執行前還會再問一次。
+
+不管流程怎麼寫，這些都不會變：push 和開 PR 每次都要你核准、只有你能核准和驗證和殺掉、確認閘照常攔截。
 
 ### 測試閘門要先核准
 
