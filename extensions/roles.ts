@@ -92,9 +92,11 @@ export default function roles(pi: ExtensionAPI) {
 		}
 	});
 
+	// A section, never a returned systemPrompt. pi treats a returned prompt as forced and then drops
+	// every other system section (MCP servers, tools added later) for the rest of the run.
 	pi.on("before_agent_start", async (event) => {
-		if (!rolePrompt) return undefined;
-		return { systemPrompt: `${event.systemPrompt}\n\n${rolePrompt}` };
+		if (rolePrompt) event.systemPromptOptions.sections.atrium_role = rolePrompt;
+		return undefined;
 	});
 
 	pi.on("tool_call", async (event, ctx) => {

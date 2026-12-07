@@ -97,9 +97,9 @@ export default function memory(pi: ExtensionAPI) {
 			role === "owner" || role === "solo"
 				? "需要內容時用 memory_read 讀取。要新增或修改時用 memory_propose，由使用者核准。"
 				: "需要內容時用 memory_read 讀取。你不能寫記憶；學到不看 code 就不會知道的事，寫進 .pi-task/SUMMARY.md 的「給記憶的建議」。";
-		return {
-			systemPrompt: `${event.systemPrompt}\n\n## 專案記憶（${key}）\n${body}\n${howTo}`,
-		};
+		// A section, never a returned systemPrompt (see roles.ts): MCP and other sections must survive.
+		event.systemPromptOptions.sections.project_memory = `## 專案記憶（${key}）\n${body}\n${howTo}`;
+		return undefined;
 	});
 
 	pi.registerTool({
