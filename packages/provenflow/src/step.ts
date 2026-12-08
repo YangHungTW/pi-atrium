@@ -12,6 +12,7 @@ import {
 	type Actor,
 	type Ask,
 	type AskAnswerPayload,
+	type AskAutoAnswerPayload,
 	type AskOpenPayload,
 	type AskPersonEffect,
 	type AskWithdrawPayload,
@@ -70,6 +71,7 @@ interface Route {
 const TABLE: Record<string, Route> = {
 	"ask.open": { by: ["host"], run: askOpen },
 	"ask.answer": { by: ["person"], run: askAnswer },
+	"ask.autoAnswer": { by: ["host"], run: askAutoAnswer },
 	"ask.withdraw": { by: ["host"], run: askWithdraw },
 	"effect.report": { by: ["host"], run: effectReport },
 	"attention.dismiss": { by: ["person"], run: attentionDismiss },
@@ -145,11 +147,23 @@ function askOpen(state: FlowState, cmd: Command, env: StepEnv): Applied | Refuse
 	if (Object.hasOwn(state.asks, id) || Object.hasOwn(state.pending, effectId)) return { refused: "id_taken", detail: { id, effectId } };
 	const choices = p.choices.map((c): Choice => ({ id: c.id, label: c.label, ...(c.risk !== undefined ? { risk: c.risk } : {}), ...(c.default ? { default: true } : {}) }));
 	const subject = p.subject ? { ...p.subject } : undefined;
-	const ask: Ask = { id, effectId, kind: p.kind, title: p.title, detail: p.detail, choices, allowNote: p.allowNote === true, askedAt: env.now, ...(subject ? { subject } : {}) };
+	const autoPolicies = p.autoPolicies?.length ? [...p.autoPolicies] : undefined;
+	const ask: Ask = {
+		id,
+		effectId,
+		kind: p.kind,
+		title: p.title,
+		detail: p.detail,
+		choices,
+		allowNote: p.allowNote === true,
+		...(subject ? { subject } : {}),
+		...(autoPolicies ? { autoPolicies } : {}),
+		askedAt: env.now,
+	};
 	const effect: AskPersonEffect = { effectId, kind: "ask.person", askId: id, ...(p.deadlineMs !== undefined ? { deadlineMs: p.deadlineMs } : {}) };
 	return {
 		state: { ...state, asks: { ...state.asks, [id]: ask }, pending: { ...state.pending, [effectId]: effect } },
-		events: [{ type: "confirm.asked", id, effectId, kind: ask.kind, title: ask.title, detail: ask.detail, choices, allowNote: ask.allowNote, ...(subject ? { subject } : {}) }],
+		events: [{ type: "confirm.asked", id, effectId, kind: ask.kind, title: ask.title, detail: ask.detail, choices, allowNote: ask.allowNote, ...(subject ? { subject } : {}), ...(autoPolicies ? { autoPolicies } : {}) }],
 		effects: [effect],
 		data: { id, effectId },
 	};
@@ -179,6 +193,31 @@ function askAnswer(state: FlowState, cmd: Command, _env: StepEnv): Applied | Ref
 		events: [{ type: "confirm.answered", id: ask.id, choice, by: cmd.by, ...(p.note !== undefined ? { note: p.note } : {}) }],
 		effects: [],
 		data: { id: ask.id, choice },
+	};
+}
+
+/**
+ * The host answers an ask itself, under a policy the ask declared when it was opened (atrium's
+ * auto-approval of a single-project plan with a gate). Never in the person's name: the event says
+ * the host did it, and under which policy. An ask that declared no policies waits for the person.
+ */
+function askAutoAnswer(state: FlowState, cmd: Command, _env: StepEnv): Applied | Refused {
+	const p = cmd.payload as AskAutoAnswerPayload;
+	if (typeof p.id !== "string" || !Object.hasOwn(state.asks, p.id)) return { refused: "unknown_ask", detail: { id: p.id } };
+	const ask = state.asks[p.id]!;
+	if (!isText(p.policy)) return { refused: "bad_payload", detail: { problem: "policy" } };
+	if (!ask.autoPolicies?.includes(p.policy)) return { refused: "policy_not_allowed", detail: { policy: p.policy, allowed: ask.autoPolicies ?? [] } };
+	if (ask.kind === "free_text") return { refused: "person_only", detail: { kind: ask.kind } };
+	if (typeof p.choice !== "string" || !ask.choices.some((c) => c.id === p.choice)) {
+		return { refused: "unknown_choice", detail: { choice: p.choice ?? null, choices: ask.choices.map((c) => c.id) } };
+	}
+	const { [ask.id]: _answered, ...asks } = state.asks;
+	const { [ask.effectId]: _done, ...pending } = state.pending;
+	return {
+		state: { ...state, asks, pending },
+		events: [{ type: "confirm.answered", id: ask.id, choice: p.choice, by: cmd.by, policy: p.policy }],
+		effects: [],
+		data: { id: ask.id, choice: p.choice, policy: p.policy },
 	};
 }
 
@@ -261,7 +300,10 @@ function envelopeProblem(cmd: unknown): string | undefined {
 	if (!isObject(by)) return "by";
 	if (by.kind === "person") return by.name === undefined || typeof by.name === "string" ? undefined : "by.name";
 	if (by.kind === "host") return isText(by.name) ? undefined : "by.name";
-	if (by.kind === "agent") return isText(by.role) && isText(by.name) ? undefined : "by.role / by.name";
+	if (by.kind === "agent") {
+		if (!isText(by.role) || !isText(by.name)) return "by.role / by.name";
+		return by.office === undefined || isText(by.office) ? undefined : "by.office";
+	}
 	return "by.kind";
 }
 
@@ -271,6 +313,11 @@ function askOpenProblem(p: AskOpenPayload): string | undefined {
 	if (typeof p.detail !== "string") return "detail";
 	if (p.allowNote !== undefined && typeof p.allowNote !== "boolean") return "allowNote";
 	if (p.deadlineMs !== undefined && !(Number.isInteger(p.deadlineMs) && p.deadlineMs > 0)) return "deadlineMs";
+	if (p.autoPolicies !== undefined) {
+		if (!Array.isArray(p.autoPolicies) || !p.autoPolicies.every(isText)) return "autoPolicies";
+		if (new Set(p.autoPolicies).size !== p.autoPolicies.length) return "autoPolicies: each once";
+		if (p.kind === "free_text" && p.autoPolicies.length) return "a free_text ask is the person's only";
+	}
 	if (p.subject !== undefined && !(isObject(p.subject) && Object.values(p.subject).every((v) => typeof v === "string"))) return "subject";
 	if (!Array.isArray(p.choices)) return "choices";
 	if (p.kind === "free_text") return p.choices.length === 0 ? undefined : "a free_text ask has no choices";

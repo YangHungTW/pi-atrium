@@ -1,5 +1,5 @@
 {
-  "format": 1,
+  "format": 2,
   "name": "confirm-withdrawn",
   "description": "兩個確認同時在等；撤回的理由只能是 superseded、expired、cancelled；只有宿主能撤回；撤回之後就不能再回答。確認沒人回答時一直等，核心不會自己讓它過期。",
   "given": { "config": { "maxAwaiting": 3 } },
@@ -42,13 +42,15 @@
       "at": "2026-12-08T10:01:00.000Z",
       "note": "rejected is not a withdraw reason",
       "cmd": { "type": "ask.withdraw", "cmdId": "w3", "by": { "kind": "host", "name": "atrium" }, "payload": { "id": "ask-1", "reason": "rejected" } },
-      "reply": { "ok": false, "code": "bad_reason" }
+      "reply": { "ok": false, "code": "bad_reason" },
+      "events": [], "effects": []
     },
     {
       "at": "2026-12-08T10:01:10.000Z",
       "note": "only the host withdraws",
       "cmd": { "type": "ask.withdraw", "cmdId": "w4", "by": { "kind": "person" }, "payload": { "id": "ask-1", "reason": "cancelled" } },
-      "reply": { "ok": false, "code": "not_allowed" }
+      "reply": { "ok": false, "code": "not_allowed" },
+      "events": [], "effects": []
     },
     {
       "at": "2026-12-08T10:02:00.000Z",
@@ -57,13 +59,15 @@
         { "seq": 7, "type": "confirm.withdrawn", "id": "ask-1", "reason": "superseded" },
         { "seq": 8, "type": "awaiting.changed", "count": 1, "limit": 3 },
         { "seq": 9, "type": "attention", "rev": 3, "items": [{ "key": "confirm:ask-2", "kind": "confirm", "title": "要用哪個資料庫？", "ask": "ask-2", "since": "2026-12-08T10:00:30.000Z" }] }
-      ]
+      ],
+      "effects": []
     },
     {
       "at": "2026-12-08T10:03:00.000Z",
       "note": "a withdrawn ask cannot be answered",
       "cmd": { "type": "ask.answer", "cmdId": "w6", "by": { "kind": "person" }, "payload": { "id": "ask-1", "choice": "merge" } },
-      "reply": { "ok": false, "code": "unknown_ask" }
+      "reply": { "ok": false, "code": "unknown_ask" },
+      "events": [], "effects": []
     },
     {
       "at": "2026-12-09T10:00:30.000Z",
@@ -73,7 +77,8 @@
         { "seq": 10, "type": "confirm.withdrawn", "id": "ask-2", "reason": "expired" },
         { "seq": 11, "type": "awaiting.changed", "count": 0, "limit": 3 },
         { "seq": 12, "type": "attention", "rev": 4, "items": [] }
-      ]
+      ],
+      "effects": []
     }
   ],
   "final": { "state": { "asks": {}, "pending": {}, "attention": { "rev": 4, "items": [] } }, "lastSeq": 12 }

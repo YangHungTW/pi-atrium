@@ -15,7 +15,7 @@ step(state, command, env: { now, newId }) → { state, events, effects, reply }
 
 ## 目前的範圍（骨架）
 
-已實作：確認（ask）的開、答、撤回；effect 結果的回報；等你處理的事（attention）；等待數量（awaiting）。需求（Flow）和計畫（Plan，DAG）的規則之後再搬進來，型別已經先定好。
+已實作：確認（ask）的開、答、撤回，以及宿主依政策自動核准；effect 結果的回報；等你處理的事（attention）；等待數量（awaiting）。需求（Flow）和計畫（Plan，DAG）的規則之後再搬進來，型別已經先定好。
 
 ## 規則（`test/boundary.test.ts` 會檢查）
 
@@ -47,12 +47,34 @@ step(state, command, env: { now, newId }) → { state, events, effects, reply }
 
 ## Command
 
-形狀是 `{ type, at, by, cmdId, payload }`。`by` 有三種：`{ kind: "person" }`、`{ kind: "agent", role, name }`、`{ kind: "host", name }`。
+形狀是 `{ type, at, by, cmdId, payload }`。`by`（Actor）有三種：
+
+| kind | 欄位 | 是誰 |
+|---|---|---|
+| `person` | `name?` | 使用者本人。只有 person 能回答確認（`ask.answer`） |
+| `agent` | `role`、`name`、`office?` | 正在工作的 LLM。`role` 是宿主對它職務的稱呼，`office` 是它所在的 office（宿主有多個 office 時用，例如 atrium） |
+| `host` | `name` | 宿主程式本身，或它的某個部分；`name` 說明是哪一個 |
+
+已知的值列在 `src/types.ts` 的 `AGENT_ROLES` 和 `HOST_NAMES`，其他字串也接受：
+
+| 宿主 | Actor |
+|---|---|
+| atrium 的使用者 | `{ kind: "person" }` |
+| atrium 的 desk、manager、worker、checker、post | `{ kind: "agent", role: "desk" \| "manager" \| "worker" \| "checker" \| "post", name, office }` |
+| atrium 的 hub | `{ kind: "host", name: "hub" }` |
+| hub 自己跑 verify、gate，追蹤 PR，重啟後還原，自動核准 | `{ kind: "host", name: "hub:verify" \| "hub:gate" \| "hub:pr" \| "hub:restore" \| "hub:auto-approve" }` |
+| atrium 的 routine | 由 host 發起（`{ kind: "host", name: "routine" }`），實際由 agent 執行：routine 開始時的 command 是 host 送的，之後 routine 自己的 command 由執行它的 agent 送出（`{ kind: "agent", … }`） |
+| pi-atrium 的使用者 | `{ kind: "person" }` |
+| pi-atrium 的 dispatcher、owner、reviewer 等 | `{ kind: "agent", role, name }` |
+| pi-atrium 本身 | `{ kind: "host", name: "pi-atrium" }` |
+
+**安全：核心不驗證身分。** `by` 寫什麼，核心就照著相信。宿主只有在入口確認是使用者本人之後，才能把 `by` 填成 person。atrium 提醒過：本機來的請求只檢查 Host 和 Origin，光靠請求本身證明不了是使用者；宿主要另外確認（例如使用者在 UI 上的操作、帶有使用者 token 的請求），不能因為請求來自本機就填 person。宿主自己決定的核准，要用 `ask.autoAnswer` 以 host 的名義送出，不能冒用 person。
 
 | type | 誰能送 | 說明 |
 |---|---|---|
-| `ask.open` | host | 開一個確認。`kind` 可以是 approve_plan、approve_gate_cmds、merge、kill、choice、free_text；另外帶 `title`、`detail`、`choices[{id, label, risk?, default?}]`、`allowNote?`、`subject?`、`deadlineMs?` |
+| `ask.open` | host | 開一個確認。`kind` 可以是 approve_plan、approve_gate_cmds、merge、kill、choice、free_text；另外帶 `title`、`detail`、`choices[{id, label, risk?, default?}]`、`allowNote?`、`subject?`、`autoPolicies?`、`deadlineMs?` |
 | `ask.answer` | **只有 person** | 帶 `{ id, choice }`。free_text 改帶 `{ id, note }`，`allowNote` 的確認也可以附 `note` |
+| `ask.autoAnswer` | **只有 host** | 宿主依政策自己核准：帶 `{ id, choice, policy }`。只有確認在開啟時的 `autoPolicies` 列了這個 `policy` 才接受，否則回 `policy_not_allowed`。free_text 的確認不能自動回答 |
 | `ask.withdraw` | host | `reason` 只能是 `superseded`、`expired`、`cancelled` |
 | `effect.report` | host | 帶 `{ effectId, outcome: ok \| failed \| cancelled \| guard_denied, data?, reason? }` |
 | `attention.dismiss` | person | 清掉一筆通知（例如 guard_denied）。確認本身不能清，只能回答 |
@@ -60,7 +82,8 @@ step(state, command, env: { now, newId }) → { state, events, effects, reply }
 規則：
 - **被拒的 command 什麼都不改**：不認得的 type、寄件者不對、格式錯、違反規則，都回 `{ ok: false, code, detail? }`，沒有事件也沒有 effect。`code` 只是代碼，給人看的文字由各宿主自己決定。
 - **同一個 `cmdId` 再送一次是 noop**：回 `{ ok: true, noop: true }`。核心記得最近 500 個 cmdId；被拒的 command 不會占用它的 cmdId。
-- **人的決定只接受 `by.kind` 為 person**。agent 或 host 代答都會被拒（`not_allowed`）。宿主要負責證明一個 command 真的來自使用者本人。
+- **人的決定只接受 `by.kind` 為 person**。agent 或 host 用 `ask.answer` 代答都會被拒（`not_allowed`）。宿主要負責證明一個 command 真的來自使用者本人（見上面的〈安全〉）。
+- **自動核准不冒用 person**：確認在 `ask.open` 時用 `autoPolicies`（例如 `["single-project-with-gate"]`）宣告可以依哪些政策自動核准。之後 host 送 `ask.autoAnswer`，產生的事件是 `confirm.answered{ by: { kind: "host", name }, policy }`，看得出是宿主依哪個政策核准的。沒宣告政策的確認只能等使用者回答；agent 送 `ask.autoAnswer` 會被拒（`not_allowed`），都不產生事件。
 - **沒有 UI 時，確認一直等**：核心不會讓確認自己過期或自動拒絕；等待中的確認會算進 awaiting。宿主可以依照 effect 的 `deadlineMs` 自己決定撤回，這時理由是 `expired`。
 - **`guard_denied` 會變成一筆 attention**：宿主的守門（權限閘或使用者）拒絕執行某個 effect 時，核心不會自動重試，而是新增一筆 `guard_denied` 等使用者處理。
 
@@ -75,7 +98,7 @@ pi-atrium 協定 1 既有的事件（`docs/engine-protocol.md`），名稱和欄
 `attention`、`confirm.asked`、`confirm.withdrawn`、`pr.prepared`、`merge.requested`、`close.requested`、`usage`。
 
 新增的事件（屬於相容的新增）：
-- `confirm.answered{ id, choice, by, note? }`
+- `confirm.answered{ id, choice, by, note?, policy? }`：使用者回答時 `by` 是 person；宿主依政策自動核准時 `by` 是 host，並帶 `policy`
 - `dispatch.requested{ effectId, item, role, project, brief, readOnly }`：不帶路徑
 - `land.requested`
 - `plan.status`
@@ -83,7 +106,7 @@ pi-atrium 協定 1 既有的事件（`docs/engine-protocol.md`），名稱和欄
 - `finding{ severity: info | warning | error, what, … }`
 
 各事件的細節：
-- `confirm.asked`：帶 `id`、`effectId`、`kind`、`title`、`detail`、`choices`、`allowNote`、`subject?`。
+- `confirm.asked`：帶 `id`、`effectId`、`kind`、`title`、`detail`、`choices`、`allowNote`、`subject?`、`autoPolicies?`。
 - `attention`：每次都送**完整清單**，`rev` 逐次加 1，只有清單內容改變時才送。
 - `awaiting.changed`：`{ count, limit }`，只有數量改變時才送。
 
@@ -120,32 +143,73 @@ lastSeq()
 
 ## Golden 情境
 
-情境放在 `golden/*.json`，runner 在 `testkit/golden.ts` 的 `runGolden(scenario, { step, initialState, makeStore, project? })`。
+情境放在 `golden/*.json`，runner 在 `testkit/golden.ts` 的 `runGolden(scenario, { step, initialState, makeStore, project? })`。跑之前會先用 `validateScenario` 檢查格式，一次列出所有問題。
 
 ```jsonc
 {
-  "format": 1, "name": "…", "description": "…",
+  "format": 2, "name": "…", "description": "…",
+  "actors": { "user": { "kind": "person" } },  // 選用：step 的 by 可以寫這裡的名字
   "given": { "config": { "maxAwaiting": null }, "state": { /* 蓋在 initialState 上的欄位 */ } },
   "steps": [
     { "at": "2026-12-08T09:00:00.000Z",
       "cmd": { "type": "ask.open", "cmdId": "c1", "by": { "kind": "host", "name": "x" }, "payload": { } },
+      // 或者不寫 cmd，改寫宿主對 effect 的回報（runner 以 host 的名義送 effect.report）：
+      // "report": { "effect": "git.land" 或 "effectId": "eff-3", "outcome": "failed", "data": { }, "reason": "…", "by": "hub" },
+      "group":   "do-3",          // 相鄰、同名的 step 是同一組（對應 atrium 的一個 do）；沒寫就自己一組
       "reply":   { "ok": true },  // 部分比對；沒寫就是 { "ok": true }
-      "events":  [ ],             // 完全相同、順序相同，帶 seq、不寫 ts（ts 一律要等於 at）；沒寫就是 []
-      "effects": [ ],             // 完全相同、順序相同；沒寫就是 []
-      "changes": [ ] }            // 選用：由宿主的 projector 從前後 state 算出的變化，不分順序
+      "events":  [ ],             // 完全相同、順序相同，帶 seq、不寫 ts（ts 一律要等於 at）
+                                  //   沒寫：不檢查；寫 []：要求沒有事件
+      "effects": [ ],             // 完全相同、順序相同；沒寫：不檢查；寫 []：要求沒有 effect
+      "changes": [ ] }            // 宿主的 projector 算出的變化，以「組」為單位比對（見下）
   ],
   "final": { "state": { }, "lastSeq": 6 }  // state 部分比對
 }
 ```
 
+- **changes 以組比對**：預期的是組內任何一步寫的 changes 合在一起；實際的是組內每一步各自用 `project(前一步, 這一步)` 算出的列，全部合在一起（聯集，保留重複）。兩邊都不分順序。所以中間狀態也看得到，例如 `planned→queued`、`queued→running` 兩列，而不是只有 `planned→running`。組內沒有任何一步寫 changes 就不檢查。
+- **events 和 effects 沒寫就不檢查**；要求「沒有」就明寫 `[]`。`golden/` 裡的情境每一步都明寫。
+- **宿主回報**：宿主才知道的結果（verify 和 gate 的 exit、合併衝突、land 被拒、GitHub 的回覆）寫成 `report` step。`effect` 寫 effect 的種類時，當下必須正好有一個那種 effect 在等，否則情境失敗；不確定時用 `effectId`。
 - id 由 runner 產生：`<prefix>-<n>`，每個 prefix 各自從 1 開始數，所以每次跑的結果都一樣。
 - 測試會逐一改動每個預期的事件、effect、reply 和 final，確認 runner 一定會失敗。
-- 目前有 3 個情境：`confirm-answered`、`confirm-withdrawn`、`guard-denied`。
+- 目前有 4 個情境：`confirm-answered`、`confirm-auto-approved`、`confirm-withdrawn`、`guard-denied`。
 
-**對照 atrium 的 fixture**（atrium `docs/flow-golden.md`、`test/fixtures/flow-golden/`）：
-- atrium 每個 `do` 對應一個 step 的 `cmd`。
-- 兩個 `do` 之間的 `on` 列放進那一步的 `changes`，由 atrium 提供的 `project(before, after)` 產生同樣的欄位，不分順序比對。這和 atrium 文件說的「以兩個 do 之間的變化集合比對」一致。
-- verify 和 gate 的 exit code、合併衝突、GitHub 的回覆這些原本由宿主執行的結果，寫成 `effect.report` 的 step 餵回核心。
+### 對照 atrium 的 fixture
+
+atrium 的 10 個 fixture（atrium main `c2627d0` 的 `test/fixtures/flow-golden/`，`docs/flow-golden.md`）原樣複製在 `test/fixtures/atrium/`。`testkit/atrium.ts` 的 `fromAtrium(fixture)` 把它轉成上面的格式，`test/atrium.test.ts` 確認 10 個都轉得過、格式沒有錯誤：
+- 每個 `do` 是一組，組名是 `<第幾個 do>:<do>`。
+- 這個 `do` 之後、下一個 `do` 之前的 `on` 列，就是這組的 `changes`。
+- 時間照 atrium 的規則：從 2026-01-01T00:00:00Z 開始，每個 `do` 加 10 秒。
+- atrium 的 fixture 沒有事件、effect 和 reply，所以轉出來的 step 都不寫，也就不檢查。
+
+人名對 Actor（`ATRIUM_ACTORS`）：
+
+| atrium fixture 的 `by` | Actor |
+|---|---|
+| `user` | `{ kind: "person" }` |
+| `Nadia` | `{ kind: "agent", role: "manager", name: "Nadia", office: "main" }` |
+| `Mika`、`Jun` | `{ kind: "agent", role: "worker", name, office: "main" }`（c1 這類檢查由沒寫那份工作的 worker 做） |
+| 沒寫 `by` 的 `follow_pr` | `{ kind: "host", name: "hub:pr" }` |
+| `hub`、`hub:verify`、`hub:gate`、`hub:pr`、`hub:restore`、`hub:auto-approve`、`routine` | `{ kind: "host", name }` |
+
+**還不能跑**：Plan 和 Item 是 S5 的範圍。要讓這 10 個情境真的通過，核心還缺這些 command（`test/atrium.test.ts` 會比對這份清單和 `COMMAND_TYPES`）：
+
+| atrium 的 `do` | 缺的 command | 用到的情境 |
+|---|---|---|
+| `submit_plan` | `plan.submit` | 全部 |
+| `approve_plan` | `plan.approve` | b–j |
+| `report_done` | `item.report` | 全部 |
+| `retry_item` | `item.retry` | e、f |
+| `revise` | `item.revise` | g |
+| `cancel_plan` | `plan.cancel` | h |
+| `land` | `plan.land` | a、i |
+| `open_pr` | `pr.open` | j |
+| `follow_pr` | `pr.observed` | j |
+| `merge_pr` | `pr.merge` | j |
+
+另外還要：
+- 每組補上宿主的 `report` step，例如 verify、gate、合併、land 的結果。
+- atrium 提供 `project(before, after)`，產生 `plan`、`item`、`verify`、`land`、`pr.*` 這些列。
+- i 的 `{"on":"land","result":"refused",…}` 由宿主的守門決定，用 `report` 回報 `git.land` 失敗，再由 projector 從核心記下的結果產生。
 
 ## atrium 怎麼使用（vendor）
 

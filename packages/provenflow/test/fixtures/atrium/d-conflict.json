@@ -1,0 +1,33 @@
+{
+  "scenario": "d-conflict",
+  "sequence": [
+    {"do":"submit_plan","by":"Nadia","items":["w1","w2"],"gate":false},
+    {"on":"plan","from":null,"to":"proposed"},
+    {"on":"landed","from":null,"to":false},
+    {"on":"item","item":"w1","from":null,"to":"planned"},
+    {"on":"verifyReworks","item":"w1","from":null,"to":0},
+    {"on":"reworks","item":"w1","from":null,"to":0},
+    {"on":"item","item":"w2","from":null,"to":"planned"},
+    {"on":"verifyReworks","item":"w2","from":null,"to":0},
+    {"on":"reworks","item":"w2","from":null,"to":0},
+    {"do":"approve_plan","by":"user"},
+    {"on":"plan","from":"proposed","to":"running"},
+    {"on":"item","item":"w1","from":"planned","to":"queued"},
+    {"on":"item","item":"w1","from":"queued","to":"running"},
+    {"on":"item","item":"w2","from":"planned","to":"queued"},
+    {"on":"item","item":"w2","from":"queued","to":"running"},
+    {"do":"report_done","by":"Mika","item":"w1","writes":["README.md"]},
+    {"on":"item","item":"w1","from":"running","to":"done"},
+    {"do":"report_done","by":"Jun","item":"w2","writes":["README.md"]},
+    {"on":"item","item":"w2","from":"running","to":"planned"},
+    {"on":"reworks","item":"w2","from":0,"to":1},
+    {"on":"conflicts","item":"w2","from":null,"to":["README.md"]},
+    {"on":"history","what":"conflict","item":"w2"},
+    {"on":"item","item":"w2","from":"planned","to":"queued"},
+    {"on":"item","item":"w2","from":"queued","to":"running"},
+    {"do":"report_done","by":"Jun","item":"w2","writes":["README.md"]},
+    {"on":"conflicts","item":"w2","from":["README.md"],"to":null},
+    {"on":"plan","from":"running","to":"done"},
+    {"on":"item","item":"w2","from":"running","to":"done"}
+  ]
+}

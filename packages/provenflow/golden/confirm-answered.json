@@ -1,5 +1,5 @@
 {
-  "format": 1,
+  "format": 2,
   "name": "confirm-answered",
   "description": "宿主開一個確認；agent 不能代答；選項要存在；使用者回答後確認關閉；同一個 cmdId 重送是 noop；不認得的 command 被拒。",
   "given": { "config": { "maxAwaiting": null } },
@@ -35,13 +35,15 @@
       "at": "2026-12-08T09:00:10.000Z",
       "note": "an agent cannot answer for the person",
       "cmd": { "type": "ask.answer", "cmdId": "c2", "by": { "kind": "agent", "role": "owner", "name": "owner-shop" }, "payload": { "id": "ask-1", "choice": "allow" } },
-      "reply": { "ok": false, "code": "not_allowed" }
+      "reply": { "ok": false, "code": "not_allowed" },
+      "events": [], "effects": []
     },
     {
       "at": "2026-12-08T09:00:20.000Z",
       "note": "a choice the ask does not offer",
       "cmd": { "type": "ask.answer", "cmdId": "c3", "by": { "kind": "person" }, "payload": { "id": "ask-1", "choice": "always" } },
-      "reply": { "ok": false, "code": "unknown_choice" }
+      "reply": { "ok": false, "code": "unknown_choice" },
+      "events": [], "effects": []
     },
     {
       "at": "2026-12-08T09:01:00.000Z",
@@ -52,19 +54,22 @@
         { "seq": 4, "type": "confirm.answered", "id": "ask-1", "choice": "allow", "by": { "kind": "person" }, "note": "只這一次" },
         { "seq": 5, "type": "awaiting.changed", "count": 0, "limit": null },
         { "seq": 6, "type": "attention", "rev": 2, "items": [] }
-      ]
+      ],
+      "effects": []
     },
     {
       "at": "2026-12-08T09:01:05.000Z",
       "note": "the same cmdId again",
       "cmd": { "type": "ask.answer", "cmdId": "c4", "by": { "kind": "person" }, "payload": { "id": "ask-1", "choice": "allow", "note": "只這一次" } },
-      "reply": { "ok": true, "noop": true }
+      "reply": { "ok": true, "noop": true },
+      "events": [], "effects": []
     },
     {
       "at": "2026-12-08T09:02:00.000Z",
       "note": "a command the core does not know",
       "cmd": { "type": "ask.approve", "cmdId": "c5", "by": { "kind": "person" }, "payload": { "id": "ask-1" } },
-      "reply": { "ok": false, "code": "unknown_command" }
+      "reply": { "ok": false, "code": "unknown_command" },
+      "events": [], "effects": []
     }
   ],
   "final": { "state": { "asks": {}, "pending": {}, "attention": { "rev": 2, "items": [] }, "awaitingSent": 0 }, "lastSeq": 6 }

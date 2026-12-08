@@ -55,6 +55,7 @@ test("a malformed command is refused before anything else", () => {
 		[{ ...good, by: { kind: "robot" } }, "by.kind"],
 		[{ ...good, by: { kind: "host" } }, "by.name"],
 		[{ ...good, by: { kind: "agent", name: "x" } }, "by.role / by.name"],
+		[{ ...good, by: { kind: "agent", role: "worker", name: "Mika", office: 3 } }, "by.office"],
 	] as const) {
 		const r = step(state, bad as unknown as Command, env());
 		assert.deepEqual(r.reply, { ok: false, code: "bad_command", detail: { problem } });
@@ -115,6 +116,65 @@ test("only the person answers an ask: agents and the host are refused", () => {
 	}
 	const ok = step(state, cmd("ask.answer", { kind: "person", name: "yang" }, { id: "ask-1", choice: "kill" }), e);
 	assert.deepEqual(ok.events[0], { type: "confirm.answered", id: "ask-1", choice: "kill", by: { kind: "person", name: "yang" } });
+});
+
+test("an agent may say which office it works in; the host which part of it acts", () => {
+	const { state, e } = withAsk();
+	const r = step(state, cmd("ask.answer", { kind: "agent", role: "checker", name: "Jun", office: "main" }, { id: "ask-1", choice: "kill" }), e);
+	assert.deepEqual(r.reply, { ok: false, code: "not_allowed", detail: { by: "agent", allowed: ["person"] } });
+	for (const name of ["hub", "hub:verify", "hub:gate", "hub:pr", "hub:restore", "hub:auto-approve", "routine"]) {
+		assert.equal(step(initialState(), cmd("ask.open", { kind: "host", name }, { kind: "free_text", title: "t", detail: "", choices: [] }), env()).reply.ok, true, name);
+	}
+});
+
+test("ask.autoAnswer: the host answers under a policy the ask declared, in its own name", () => {
+	const e = env();
+	const auto = { kind: "host", name: "hub:auto-approve" } as const;
+	const opened = step(initialState(), open({ autoPolicies: ["single-project-with-gate"] }), e);
+	assert.deepEqual(opened.state.asks["ask-1"]!.autoPolicies, ["single-project-with-gate"]);
+	assert.deepEqual((opened.events[0] as { autoPolicies?: string[] }).autoPolicies, ["single-project-with-gate"]);
+	const state = deepFreeze(opened.state);
+	const r = step(state, cmd("ask.autoAnswer", auto, { id: "ask-1", choice: "kill", policy: "single-project-with-gate" }), e);
+	assert.deepEqual(r.reply, { ok: true, data: { id: "ask-1", choice: "kill", policy: "single-project-with-gate" } });
+	assert.deepEqual(r.events[0], { type: "confirm.answered", id: "ask-1", choice: "kill", by: auto, policy: "single-project-with-gate" });
+	assert.deepEqual(r.events.map((x) => x.type), ["confirm.answered", "awaiting.changed", "attention"]);
+	assert.deepEqual([r.state.asks, r.state.pending, r.effects], [{}, {}, []]);
+});
+
+test("ask.autoAnswer is refused, with no events: undeclared policy, no policies, not the host, bad choice", () => {
+	const e = env();
+	const auto = { kind: "host", name: "hub:auto-approve" } as const;
+	const withPolicy = deepFreeze(step(initialState(), open({ autoPolicies: ["single-project-with-gate"] }), e).state);
+	const without = deepFreeze(step(initialState(), open(), env()).state);
+	const policy = "single-project-with-gate";
+	for (const [state, by, payload, code] of [
+		[without, auto, { id: "ask-1", choice: "kill", policy }, "policy_not_allowed"],
+		[withPolicy, auto, { id: "ask-1", choice: "kill", policy: "always" }, "policy_not_allowed"],
+		[withPolicy, auto, { id: "ask-1", choice: "kill" }, "bad_payload"],
+		[withPolicy, auto, { id: "ask-1", choice: "maybe", policy }, "unknown_choice"],
+		[withPolicy, auto, { id: "ask-9", choice: "kill", policy }, "unknown_ask"],
+		[withPolicy, agent, { id: "ask-1", choice: "kill", policy }, "not_allowed"],
+		[withPolicy, { kind: "agent", role: "manager", name: "Nadia", office: "main" }, { id: "ask-1", choice: "kill", policy }, "not_allowed"],
+		[withPolicy, person, { id: "ask-1", choice: "kill", policy }, "not_allowed"],
+	] as const) {
+		const r = step(state, cmd("ask.autoAnswer", by, payload), e);
+		assert.equal(r.reply.ok, false);
+		assert.equal((r.reply as { code: string }).code, code, JSON.stringify(payload));
+		assert.deepEqual([r.events, r.effects], [[], []]);
+		assert.equal(r.state, state);
+	}
+	// ask.answer stays the person's: the host cannot use it, even on an ask with a policy
+	assert.deepEqual(step(withPolicy, cmd("ask.answer", auto, { id: "ask-1", choice: "kill" }), e).reply, { ok: false, code: "not_allowed", detail: { by: "host", allowed: ["person"] } });
+	assert.equal(step(withPolicy, cmd("ask.answer", person, { id: "ask-1", choice: "kill" }), e).reply.ok, true);
+});
+
+test("autoPolicies on ask.open: a list of names, each once, never on a free_text ask", () => {
+	for (const bad of ["x", [""], ["a", "a"], [1]]) assert.equal(step(initialState(), open({ autoPolicies: bad }), env()).reply.ok, false, JSON.stringify(bad));
+	const ft = step(initialState(), cmd("ask.open", host, { kind: "free_text", title: "t", detail: "", choices: [], autoPolicies: ["p"] }), env());
+	assert.equal(ft.reply.ok, false);
+	const none = step(initialState(), open({ autoPolicies: [] }), env());
+	assert.equal(none.reply.ok, true);
+	assert.equal("autoPolicies" in none.state.asks["ask-1"]!, false);
 });
 
 test("an open ask waits: it counts in awaiting (with the PRs) until answered or withdrawn, and nothing expires it", () => {

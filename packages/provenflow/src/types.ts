@@ -13,11 +13,31 @@
 
 // ---- who sends a command ---------------------------------------------------------------------
 
-/** Only the host may say a command comes from the person, and only after proving it (atrium R1). */
+/**
+ * Who sends a command. The core does not check identity: it trusts `by` as given. Only the host may
+ * write `person`, and only after it has made sure at its own door that the person is there (atrium R1:
+ * a request from this machine proves nothing by itself; checking Host and Origin is not enough).
+ *
+ * - person: the human the office works for. Only a person answers an ask (ask.answer).
+ * - agent: an LLM at work. `role` is the host's word for its job (AGENT_ROLES lists the known ones);
+ *   `office` says which office it works in, where a host has several (atrium).
+ * - host: the program itself, or one part of it: `name` says which (HOST_NAMES lists the known ones).
+ *   A routine is started by the host (name "routine") and carried out by an agent: the routine's
+ *   own commands come from that agent.
+ */
 export type Actor =
 	| { kind: "person"; name?: string }
-	| { kind: "agent"; role: string; name: string }
+	| { kind: "agent"; role: string; name: string; office?: string }
 	| { kind: "host"; name: string };
+
+/** Agent roles in use. atrium: desk, manager, worker, checker, post. pi-atrium: the rest. Others are allowed. */
+export const AGENT_ROLES = ["desk", "manager", "worker", "checker", "post", "dispatcher", "owner", "reviewer", "assistant", "admin", "solo"] as const;
+
+/**
+ * Host names in use. atrium's hub and its parts (verify and gate runs, PR following, a restart's
+ * restore, auto-approval), routines, and pi-atrium. Others are allowed.
+ */
+export const HOST_NAMES = ["hub", "hub:verify", "hub:gate", "hub:pr", "hub:restore", "hub:auto-approve", "routine", "pi-atrium"] as const;
 
 // ---- commands --------------------------------------------------------------------------------
 
@@ -57,6 +77,11 @@ export interface AskOpenPayload {
 	choices: Choice[];
 	allowNote?: boolean;
 	subject?: Subject;
+	/**
+	 * Policies under which the host may answer this ask itself (ask.autoAnswer), e.g.
+	 * "single-project-with-gate". Absent or empty: only the person answers it.
+	 */
+	autoPolicies?: string[];
 	/** Passed on to the host with the effect. The core never expires an ask by itself. */
 	deadlineMs?: number;
 }
@@ -67,6 +92,13 @@ export interface AskAnswerPayload {
 	choice?: string;
 	/** The person's note (allowNote) or the answer of a free_text ask. */
 	note?: string;
+}
+
+/** The host answers an ask itself, under a policy the ask declared when it was opened. */
+export interface AskAutoAnswerPayload {
+	id: string;
+	choice: string;
+	policy: string;
 }
 
 export const WITHDRAW_REASONS = ["superseded", "expired", "cancelled"] as const;
@@ -94,10 +126,11 @@ export interface AttentionDismissPayload {
 
 export type AskOpen = Command<"ask.open", AskOpenPayload>;
 export type AskAnswer = Command<"ask.answer", AskAnswerPayload>;
+export type AskAutoAnswer = Command<"ask.autoAnswer", AskAutoAnswerPayload>;
 export type AskWithdraw = Command<"ask.withdraw", AskWithdrawPayload>;
 export type EffectReport = Command<"effect.report", EffectReportPayload>;
 export type AttentionDismiss = Command<"attention.dismiss", AttentionDismissPayload>;
-export type KnownCommand = AskOpen | AskAnswer | AskWithdraw | EffectReport | AttentionDismiss;
+export type KnownCommand = AskOpen | AskAnswer | AskAutoAnswer | AskWithdraw | EffectReport | AttentionDismiss;
 
 // ---- effects ---------------------------------------------------------------------------------
 
@@ -204,9 +237,10 @@ export type FlowEvent =
 	| { type: "pr.verified"; project: string; id: string; env: string }
 	| { type: "awaiting.changed"; count: number; limit: number | null }
 	| { type: "attention"; rev: number; items: AttentionItem[] }
-	| { type: "confirm.asked"; id: string; effectId: string; kind: ConfirmKind; title: string; detail: string; choices: Choice[]; allowNote: boolean; subject?: Subject }
+	| { type: "confirm.asked"; id: string; effectId: string; kind: ConfirmKind; title: string; detail: string; choices: Choice[]; allowNote: boolean; subject?: Subject; autoPolicies?: string[] }
 	| { type: "confirm.withdrawn"; id: string; reason: WithdrawReason }
-	| { type: "confirm.answered"; id: string; choice: string | null; by: Actor; note?: string }
+	/** by: the person (ask.answer), or the host with the policy it answered under (ask.autoAnswer). */
+	| { type: "confirm.answered"; id: string; choice: string | null; by: Actor; note?: string; policy?: string }
 	| { type: "pr.prepared"; effectId: string; project: string; id: string; env: string; base: string; branch: string }
 	| { type: "merge.requested"; effectId: string; url: string; subject?: Subject }
 	| { type: "close.requested"; effectId: string; url: string; reason: string; subject?: Subject }
@@ -237,6 +271,8 @@ export interface Ask {
 	choices: Choice[];
 	allowNote: boolean;
 	subject?: Subject;
+	/** Policies the host may answer it under; absent: the person only. */
+	autoPolicies?: string[];
 	askedAt: string;
 }
 

@@ -1,0 +1,27 @@
+{
+  "scenario": "f-gate-retry",
+  "sequence": [
+    {"do":"submit_plan","by":"Nadia","items":["w1"],"gate":true},
+    {"on":"plan","from":null,"to":"proposed"},
+    {"on":"landed","from":null,"to":false},
+    {"on":"item","item":"w1","from":null,"to":"planned"},
+    {"on":"verifyReworks","item":"w1","from":null,"to":0},
+    {"on":"reworks","item":"w1","from":null,"to":0},
+    {"do":"approve_plan","by":"user"},
+    {"on":"plan","from":"proposed","to":"running"},
+    {"on":"item","item":"w1","from":"planned","to":"queued"},
+    {"on":"item","item":"w1","from":"queued","to":"running"},
+    {"do":"report_done","by":"Mika","item":"w1","writes":["A.md"]},
+    {"on":"plan","from":"running","to":"gating"},
+    {"on":"gate","from":null,"to":"running"},
+    {"on":"item","item":"w1","from":"running","to":"done"},
+    {"on":"plan","from":"gating","to":"blocked"},
+    {"on":"gate","from":"running","to":"failed","exits":[1]},
+    {"on":"history","what":"gate_failed"},
+    {"do":"retry_item","by":"Nadia","item":"gate"},
+    {"on":"plan","from":"blocked","to":"gating"},
+    {"on":"gate","from":"failed","to":"running"},
+    {"on":"plan","from":"gating","to":"done"},
+    {"on":"gate","from":"running","to":"passed","exits":[0]}
+  ]
+}

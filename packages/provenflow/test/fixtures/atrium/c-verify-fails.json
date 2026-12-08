@@ -1,0 +1,33 @@
+{
+  "scenario": "c-verify-fails",
+  "sequence": [
+    {"do":"submit_plan","by":"Nadia","items":["w1","w2"],"gate":false},
+    {"on":"plan","from":null,"to":"proposed"},
+    {"on":"landed","from":null,"to":false},
+    {"on":"item","item":"w1","from":null,"to":"planned"},
+    {"on":"verifyReworks","item":"w1","from":null,"to":0},
+    {"on":"reworks","item":"w1","from":null,"to":0},
+    {"on":"item","item":"w2","from":null,"to":"planned"},
+    {"on":"verifyReworks","item":"w2","from":null,"to":0},
+    {"on":"reworks","item":"w2","from":null,"to":0},
+    {"do":"approve_plan","by":"user"},
+    {"on":"plan","from":"proposed","to":"running"},
+    {"on":"item","item":"w1","from":"planned","to":"queued"},
+    {"on":"item","item":"w1","from":"queued","to":"running"},
+    {"do":"report_done","by":"Mika","item":"w1"},
+    {"on":"verify","item":"w1","from":null,"to":"running"},
+    {"on":"item","item":"w1","from":"running","to":"planned"},
+    {"on":"verify","item":"w1","from":"running","to":"failed","exit":1},
+    {"on":"verifyReworks","item":"w1","from":0,"to":1},
+    {"on":"history","what":"verify_failed","item":"w1"},
+    {"on":"item","item":"w1","from":"planned","to":"queued"},
+    {"on":"item","item":"w1","from":"queued","to":"running"},
+    {"do":"report_done","by":"Mika","item":"w1"},
+    {"on":"verify","item":"w1","from":"failed","to":"running"},
+    {"on":"verify","item":"w1","from":"running","to":"failed","exit":1},
+    {"on":"history","what":"verify_failed","item":"w1"},
+    {"on":"plan","from":"running","to":"blocked"},
+    {"on":"item","item":"w1","from":"running","to":"failed"},
+    {"on":"item","item":"w2","from":"planned","to":"blocked"}
+  ]
+}

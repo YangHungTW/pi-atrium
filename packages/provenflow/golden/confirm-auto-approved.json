@@ -1,0 +1,110 @@
+{
+  "format": 2,
+  "name": "confirm-auto-approved",
+  "description": "宿主依政策自己核准：只有確認在開啟時宣告了該政策、而且由 host 送出時才接受；事件記下是 host 依哪個政策核准，不會冒用使用者。沒宣告政策的確認只能由使用者回答；agent 和使用者都不能用 ask.autoAnswer。",
+  "actors": {
+    "hub": { "kind": "host", "name": "hub" },
+    "auto": { "kind": "host", "name": "hub:auto-approve" },
+    "Nadia": { "kind": "agent", "role": "manager", "name": "Nadia", "office": "main" },
+    "user": { "kind": "person" }
+  },
+  "given": { "config": { "maxAwaiting": null } },
+  "steps": [
+    {
+      "at": "2026-12-08T12:00:00.000Z",
+      "note": "a plan approval that may be approved under a policy",
+      "cmd": {
+        "type": "ask.open", "cmdId": "p1", "by": "hub",
+        "payload": {
+          "kind": "approve_plan", "title": "核准計畫：購物車", "detail": "w1, w2, c1；gate: npm test",
+          "choices": [{ "id": "approve", "label": "核准", "default": true }, { "id": "reject", "label": "退回" }],
+          "subject": { "plan": "plan-a" }, "autoPolicies": ["single-project-with-gate"]
+        }
+      },
+      "reply": { "ok": true, "data": { "id": "ask-1", "effectId": "eff-1" } },
+      "events": [
+        {
+          "seq": 1, "type": "confirm.asked", "id": "ask-1", "effectId": "eff-1", "kind": "approve_plan", "title": "核准計畫：購物車", "detail": "w1, w2, c1；gate: npm test",
+          "choices": [{ "id": "approve", "label": "核准", "default": true }, { "id": "reject", "label": "退回" }],
+          "allowNote": false, "subject": { "plan": "plan-a" }, "autoPolicies": ["single-project-with-gate"]
+        },
+        { "seq": 2, "type": "awaiting.changed", "count": 1, "limit": null },
+        { "seq": 3, "type": "attention", "rev": 1, "items": [{ "key": "confirm:ask-1", "kind": "confirm", "title": "核准計畫：購物車", "ask": "ask-1", "since": "2026-12-08T12:00:00.000Z", "subject": { "plan": "plan-a" } }] }
+      ],
+      "effects": [{ "effectId": "eff-1", "kind": "ask.person", "askId": "ask-1" }]
+    },
+    {
+      "at": "2026-12-08T12:00:00.000Z",
+      "note": "a plan approval with no policy: the person's only",
+      "cmd": {
+        "type": "ask.open", "cmdId": "p2", "by": "hub",
+        "payload": { "kind": "approve_plan", "title": "核准計畫：兩個專案", "detail": "", "choices": [{ "id": "approve", "label": "核准" }, { "id": "reject", "label": "退回" }], "subject": { "plan": "plan-b" } }
+      },
+      "reply": { "ok": true, "data": { "id": "ask-2", "effectId": "eff-2" } },
+      "events": [
+        { "seq": 4, "type": "confirm.asked", "id": "ask-2", "effectId": "eff-2", "kind": "approve_plan", "title": "核准計畫：兩個專案", "detail": "", "choices": [{ "id": "approve", "label": "核准" }, { "id": "reject", "label": "退回" }], "allowNote": false, "subject": { "plan": "plan-b" } },
+        { "seq": 5, "type": "awaiting.changed", "count": 2, "limit": null },
+        {
+          "seq": 6, "type": "attention", "rev": 2,
+          "items": [
+            { "key": "confirm:ask-1", "kind": "confirm", "title": "核准計畫：購物車", "ask": "ask-1", "since": "2026-12-08T12:00:00.000Z", "subject": { "plan": "plan-a" } },
+            { "key": "confirm:ask-2", "kind": "confirm", "title": "核准計畫：兩個專案", "ask": "ask-2", "since": "2026-12-08T12:00:00.000Z", "subject": { "plan": "plan-b" } }
+          ]
+        }
+      ],
+      "effects": [{ "effectId": "eff-2", "kind": "ask.person", "askId": "ask-2" }]
+    },
+    {
+      "at": "2026-12-08T12:00:01.000Z",
+      "note": "the ask did not declare this policy",
+      "cmd": { "type": "ask.autoAnswer", "cmdId": "p3", "by": "auto", "payload": { "id": "ask-2", "choice": "approve", "policy": "single-project-with-gate" } },
+      "reply": { "ok": false, "code": "policy_not_allowed" },
+      "events": [], "effects": []
+    },
+    {
+      "at": "2026-12-08T12:00:02.000Z",
+      "note": "a policy the ask did not declare",
+      "cmd": { "type": "ask.autoAnswer", "cmdId": "p4", "by": "auto", "payload": { "id": "ask-1", "choice": "approve", "policy": "always" } },
+      "reply": { "ok": false, "code": "policy_not_allowed" },
+      "events": [], "effects": []
+    },
+    {
+      "at": "2026-12-08T12:00:03.000Z",
+      "note": "an agent cannot use a policy",
+      "cmd": { "type": "ask.autoAnswer", "cmdId": "p5", "by": "Nadia", "payload": { "id": "ask-1", "choice": "approve", "policy": "single-project-with-gate" } },
+      "reply": { "ok": false, "code": "not_allowed" },
+      "events": [], "effects": []
+    },
+    {
+      "at": "2026-12-08T12:00:04.000Z",
+      "note": "the host cannot answer as the person",
+      "cmd": { "type": "ask.answer", "cmdId": "p6", "by": "auto", "payload": { "id": "ask-1", "choice": "approve" } },
+      "reply": { "ok": false, "code": "not_allowed" },
+      "events": [], "effects": []
+    },
+    {
+      "at": "2026-12-08T12:00:05.000Z",
+      "note": "the host approves under the declared policy, in its own name",
+      "cmd": { "type": "ask.autoAnswer", "cmdId": "p7", "by": "auto", "payload": { "id": "ask-1", "choice": "approve", "policy": "single-project-with-gate" } },
+      "reply": { "ok": true, "data": { "id": "ask-1", "choice": "approve", "policy": "single-project-with-gate" } },
+      "events": [
+        { "seq": 7, "type": "confirm.answered", "id": "ask-1", "choice": "approve", "by": { "kind": "host", "name": "hub:auto-approve" }, "policy": "single-project-with-gate" },
+        { "seq": 8, "type": "awaiting.changed", "count": 1, "limit": null },
+        { "seq": 9, "type": "attention", "rev": 3, "items": [{ "key": "confirm:ask-2", "kind": "confirm", "title": "核准計畫：兩個專案", "ask": "ask-2", "since": "2026-12-08T12:00:00.000Z", "subject": { "plan": "plan-b" } }] }
+      ],
+      "effects": []
+    },
+    {
+      "at": "2026-12-08T12:05:00.000Z",
+      "note": "the other one waits for the person",
+      "cmd": { "type": "ask.answer", "cmdId": "p8", "by": "user", "payload": { "id": "ask-2", "choice": "approve" } },
+      "events": [
+        { "seq": 10, "type": "confirm.answered", "id": "ask-2", "choice": "approve", "by": { "kind": "person" } },
+        { "seq": 11, "type": "awaiting.changed", "count": 0, "limit": null },
+        { "seq": 12, "type": "attention", "rev": 4, "items": [] }
+      ],
+      "effects": []
+    }
+  ],
+  "final": { "state": { "asks": {}, "pending": {} }, "lastSeq": 12 }
+}

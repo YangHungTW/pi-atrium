@@ -1,0 +1,28 @@
+{
+  "scenario": "h-cancel",
+  "sequence": [
+    {"do":"submit_plan","by":"Nadia","items":["w1","w2","w3"],"gate":false},
+    {"on":"plan","from":null,"to":"proposed"},
+    {"on":"landed","from":null,"to":false},
+    {"on":"item","item":"w1","from":null,"to":"planned"},
+    {"on":"verifyReworks","item":"w1","from":null,"to":0},
+    {"on":"reworks","item":"w1","from":null,"to":0},
+    {"on":"item","item":"w2","from":null,"to":"planned"},
+    {"on":"verifyReworks","item":"w2","from":null,"to":0},
+    {"on":"reworks","item":"w2","from":null,"to":0},
+    {"on":"item","item":"w3","from":null,"to":"planned"},
+    {"on":"verifyReworks","item":"w3","from":null,"to":0},
+    {"on":"reworks","item":"w3","from":null,"to":0},
+    {"do":"approve_plan","by":"user"},
+    {"on":"plan","from":"proposed","to":"running"},
+    {"on":"item","item":"w1","from":"planned","to":"queued"},
+    {"on":"item","item":"w1","from":"queued","to":"running"},
+    {"on":"item","item":"w2","from":"planned","to":"queued"},
+    {"do":"cancel_plan","by":"Nadia"},
+    {"on":"item","item":"w2","from":"queued","to":"cancelled"},
+    {"on":"plan","from":"running","to":"cancelled"},
+    {"on":"item","item":"w3","from":"planned","to":"cancelled"},
+    {"do":"report_done","by":"Mika","item":"w1","writes":["A.md"]},
+    {"on":"item","item":"w1","from":"running","to":"done"}
+  ]
+}
