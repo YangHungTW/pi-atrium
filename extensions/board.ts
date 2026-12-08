@@ -28,6 +28,7 @@ import {
 	absPath,
 	appendLedger,
 	BOARD_DIR,
+	clock,
 	getRole,
 	herdrBranchSlug,
 	herdrWorktreesRoot,
@@ -115,7 +116,7 @@ export default function board(pi: ExtensionAPI) {
 			mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
 			writeFileSync(
 				DISPATCHER_FILE,
-				JSON.stringify({ address: process.env.HC_TERMINAL_ID, cwd: ctx.cwd, since: new Date().toISOString() }),
+				JSON.stringify({ address: process.env.HC_TERMINAL_ID, cwd: ctx.cwd, since: clock().toISOString() }),
 				{ mode: 0o600 },
 			);
 		}
@@ -205,7 +206,7 @@ export default function board(pi: ExtensionAPI) {
 			const status = params.status as Status;
 			if (status === "killed") return text("殺掉是使用者的決定。請用 status=blocked 回報殺掉的理由，由總管請使用者決定。");
 			const proj = await currentProject(ctx.cwd);
-			const now = new Date().toISOString();
+			const now = clock().toISOString();
 			let r = readReq(proj.name, params.id);
 			if (!r) {
 				if (!params.title) return text("建立新需求時要給 title。");
@@ -310,7 +311,7 @@ export default function board(pi: ExtensionAPI) {
 				if (!params.killBy || !/^\d{4}-\d{2}-\d{2}$/.test(params.killBy) || Number.isNaN(Date.parse(params.killBy))) {
 					return text("實驗要有殺掉日期（killBy，YYYY-MM-DD）。");
 				}
-				if (Date.parse(`${params.killBy}T23:59:59`) < Date.now()) return text("殺掉日期不能在過去。");
+				if (Date.parse(`${params.killBy}T23:59:59`) < clock().getTime()) return text("殺掉日期不能在過去。");
 			}
 			const before = r.spec;
 			r.spec = {
@@ -322,7 +323,7 @@ export default function board(pi: ExtensionAPI) {
 				constraints: clean(params.constraints),
 				...(kind === "experiment" ? { metric: params.metric!.trim(), killBy: params.killBy!, scope: params.scope!.trim() } : {}),
 			};
-			const now = new Date().toISOString();
+			const now = clock().toISOString();
 			r.updated = now;
 			const changed = before ? "修改了完成定義" : "寫下完成定義";
 			r.history.push({ ts: now, status: r.status, note: changed, by: role });
@@ -383,7 +384,7 @@ export default function board(pi: ExtensionAPI) {
 				space = s && s.code === 0 ? "，已在 Herdr App 開好 space" : "";
 			}
 
-			const now = new Date().toISOString();
+			const now = clock().toISOString();
 			r.worktree = path;
 			r.updated = now;
 			r.history.push({ ts: now, status: r.status, note: `worktree：${path}（${r.branch}，從 ${start}）`, by: role });
@@ -490,7 +491,7 @@ export default function board(pi: ExtensionAPI) {
 			const url = created.ok && typeof created.data.url === "string" ? created.data.url : "";
 			if (!/^https?:\/\//.test(url)) return text(`分支已 push，但開 PR 失敗：${created.ok ? `沒有拿到網址：${JSON.stringify(created.data)}` : created.error}`);
 
-			const now = new Date().toISOString();
+			const now = clock().toISOString();
 			r.prs[env.name] = { url, base: env.base, opened: now, lines: size.lines, files: size.files, commit: gate.commit };
 			r.status = "in_pr";
 			r.updated = now;
@@ -538,7 +539,7 @@ export default function board(pi: ExtensionAPI) {
 			);
 			appendLedger({ type: "verify", project: r.project, id: r.id, env: params.env, decision: ok ? "approved" : "denied" });
 			if (!ok) return text("使用者沒有確認。");
-			const now = new Date().toISOString();
+			const now = clock().toISOString();
 			r.verified[params.env] = now;
 			r.updated = now;
 			r.history.push({ ts: now, status: r.status, note: `使用者確認 ${params.env} 驗證通過`, by: role });
@@ -579,7 +580,7 @@ export default function board(pi: ExtensionAPI) {
 			);
 			appendLedger({ type: "kill", project: r.project, id: r.id, decision: ok ? "approved" : "denied", reason: params.reason });
 			if (!ok) return text("使用者沒有確認殺掉。");
-			const now = new Date().toISOString();
+			const now = clock().toISOString();
 			r.status = "killed";
 			r.killed = { at: now, reason: params.reason };
 			r.updated = now;
@@ -670,7 +671,7 @@ export default function board(pi: ExtensionAPI) {
 				note = `$ ${run}${out ? `\n${out.split("\n").slice(-3).join("\n")}` : ""}`;
 			}
 
-			const now = new Date().toISOString();
+			const now = clock().toISOString();
 			const next = completeStage(r, f.stages, stage, role, note.split("\n")[0]);
 			r.updated = now;
 			r.history.push({ ts: now, status: r.status, note: `完成關卡「${stageName(stage)}」${note ? `：${note.split("\n")[0]}` : ""}`, by: role });
@@ -714,7 +715,7 @@ export default function board(pi: ExtensionAPI) {
 			);
 			appendLedger({ type: "stage-approval", project: r.project, id: r.id, stage: stage.id, decision: ok ? "approved" : "denied" });
 			if (!ok) return text("使用者沒有核准。");
-			const now = new Date().toISOString();
+			const now = clock().toISOString();
 			const next = completeStage(r, f.stages, stage, role, "使用者核准");
 			r.updated = now;
 			r.history.push({ ts: now, status: r.status, note: `使用者核准「${stageName(stage)}」`, by: role });

@@ -1,0 +1,63 @@
+## events
+{"seq":18,"ts":"2026-12-08T09:00:00.000Z","type":"req.created","project":"blog","id":"20261208-deploy","title":"部署","kind":"requirement"}
+{"seq":19,"ts":"2026-12-08T09:00:00.000Z","type":"req.stage","project":"blog","id":"20261208-deploy","stage":{"id":"hook-1","name":"執行 git push origin HEAD:refs/heads/x","type":"hook","who":"owner"}}
+
+## engine status
+exit 0
+{"protocol":1,"generatedAt":"2026-12-08T09:00:00.000Z","eventsSeq":19,"awaiting":{"count":0,"limit":null,"items":[]},"attention":[],"requirements":[{"project":"blog","id":"20261208-deploy","kind":"requirement","title":"部署","status":"planning","statusLabel":"規劃中","open":true,"branch":"req/20261208-deploy","worktree":null,"projectPath":"<T>/projects/blog","owner":"t3","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"hook-1","name":"執行 git push origin HEAD:refs/heads/x","type":"hook","who":"owner"},"stages":[{"id":"hook-1","kind":"hook","name":"執行 git push origin HEAD:refs/heads/x","index":0},{"id":"main-pr","kind":"pr","name":"開 main PR","index":1}],"index":0,"total":2,"stagesDone":{},"spec":null,"prs":{},"verified":{},"awaiting":[],"evidence":null,"killed":null,"rework":0}]}
+
+## engine board --all
+exit 0
+{"protocol":1,"generatedAt":"2026-12-08T09:00:00.000Z","requirements":[{"project":"blog","id":"20261208-deploy","kind":"requirement","title":"部署","status":"planning","statusLabel":"規劃中","open":true,"branch":"req/20261208-deploy","worktree":null,"projectPath":"<T>/projects/blog","owner":"t3","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"hook-1","name":"執行 git push origin HEAD:refs/heads/x","type":"hook","who":"owner"},"stages":[{"id":"hook-1","kind":"hook","name":"執行 git push origin HEAD:refs/heads/x","index":0},{"id":"main-pr","kind":"pr","name":"開 main PR","index":1}],"index":0,"total":2,"stagesDone":{},"spec":null,"prs":{},"verified":{},"awaiting":[],"evidence":null,"killed":null,"rework":0},{"project":"shop","id":"20261208-cart","kind":"requirement","title":"購物車","status":"killed","statusLabel":"已殺掉","open":false,"branch":"req/20261208-cart","worktree":"<T>/herdr-worktrees/shop/req-20261208-cart","projectPath":"<T>/projects/shop","owner":"t2","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"prod-merged","name":"prod PR merge","type":"wait","who":"owner"},"stages":[{"id":"approve-1","kind":"approve","name":"計畫","index":0},{"id":"implement","kind":"implement","name":"實作","index":1},{"id":"gate","kind":"gate","name":"檢查","index":2},{"id":"staging-pr","kind":"pr","name":"開 staging PR","index":3},{"id":"staging-verify","kind":"verify","name":"你驗證 staging","index":4},{"id":"prod-pr","kind":"pr","name":"開 prod PR","index":5},{"id":"prod-merged","kind":"wait","name":"prod PR merge","index":6}],"index":6,"total":7,"stagesDone":{"approve-1":{"at":"2026-12-08T09:00:00.000Z","by":"dispatcher","note":"使用者核准"},"implement":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"購物車完成"},"gate":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"檢查通過 @ 9f1f60ad"},"staging-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/1"},"staging-verify":{"at":"2026-12-08T09:00:00.000Z","by":"dispatcher"},"prod-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/2"}},"spec":{"kind":"feature","goal":"使用者能把商品放進購物車","guardrails":["不改結帳"],"done":["能加入與移除商品"],"checks":["test -f cart.rb"],"constraints":["真正：無"]},"prs":{"staging":{"url":"https://github.com/acme/shop/pull/1","base":"staging","opened":"2026-12-08T09:00:00.000Z","lines":20,"files":1,"commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"},"prod":{"url":"https://github.com/acme/shop/pull/2","base":"main","opened":"2026-12-08T09:00:00.000Z","lines":20,"files":1,"commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"}},"verified":{"staging":"2026-12-08T09:00:00.000Z"},"awaiting":[],"evidence":{"at":"2026-12-08T09:00:00.000Z","commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d","gate":true,"reqChecks":{"passed":1,"total":1}},"killed":{"at":"2026-12-08T09:00:00.000Z","reason":"改用第三方購物車"},"rework":0}]}
+
+## engine req get blog/20261208-deploy
+exit 0
+{"protocol":1,"requirement":{"project":"blog","id":"20261208-deploy","kind":"requirement","title":"部署","status":"planning","statusLabel":"規劃中","open":true,"branch":"req/20261208-deploy","worktree":null,"projectPath":"<T>/projects/blog","owner":"t3","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"hook-1","name":"執行 git push origin HEAD:refs/heads/x","type":"hook","who":"owner"},"stages":[{"id":"hook-1","kind":"hook","name":"執行 git push origin HEAD:refs/heads/x","index":0},{"id":"main-pr","kind":"pr","name":"開 main PR","index":1}],"index":0,"total":2,"stagesDone":{},"spec":null,"prs":{},"verified":{},"awaiting":[],"evidence":null,"killed":null,"rework":0},"history":[{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"n","by":"owner"}]}
+
+## board blog/20261208-deploy.json
+{
+  "id": "20261208-deploy",
+  "project": "blog",
+  "projectPath": "<T>/projects/blog",
+  "title": "部署",
+  "status": "planning",
+  "branch": "req/20261208-deploy",
+  "owner": "t3",
+  "created": "2026-12-08T09:00:00.000Z",
+  "updated": "2026-12-08T09:00:00.000Z",
+  "prs": {},
+  "verified": {},
+  "history": [
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "n",
+      "by": "owner"
+    }
+  ],
+  "flow": [
+    {
+      "id": "hook-1",
+      "kind": "hook",
+      "name": "執行 git push origin HEAD:refs/heads/x"
+    },
+    {
+      "id": "main-pr",
+      "kind": "pr",
+      "name": "開 main PR"
+    }
+  ],
+  "stage": {
+    "id": "hook-1",
+    "name": "執行 git push origin HEAD:refs/heads/x",
+    "type": "hook",
+    "who": "owner"
+  }
+}
+
+## tools
+[0] 已更新 blog/20261208-deploy → 規劃中。已回報給 t1
+這個需求的流程：
+▶ 執行 git push origin HEAD:refs/heads/x（hook-1，負責人）
+· 開 main PR（main-pr，負責人）
+[1] 使用者沒有核准這個指令。請問使用者要怎麼處理，不要換個方式再試。

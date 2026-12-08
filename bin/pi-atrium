@@ -8,8 +8,14 @@ while [ -L "$self" ]; do
   case "$target" in /*) self="$target" ;; *) self="$(dirname "$self")/$target" ;; esac
 done
 here="$(cd "$(dirname "$self")" && pwd)"
-# atrium.env holds settings the engine reports (backpressure limit, folders); missing is fine here:
-# this command never starts an agent, and its errors must stay JSON.
+# atrium.env holds settings the engine reports (backpressure limit, folders). ~/.pi/atrium.env missing
+# is fine here: this command never starts an agent. One named by PI_ATRIUM_ENV (an office's own)
+# must exist: never fall back to ~/.pi's settings. Errors stay JSON.
+if [ -n "${PI_ATRIUM_ENV:-}" ] && [ ! -f "$PI_ATRIUM_ENV" ]; then
+  esc="$(printf '%s' "$PI_ATRIUM_ENV" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+  printf '{"protocol":1,"error":{"kind":"config_missing","message":"找不到 PI_ATRIUM_ENV 指定的設定檔：%s（不會改用 ~/.pi 的設定）"}}\n' "$esc" >&2
+  exit 6
+fi
 PI_ATRIUM_ENV="${PI_ATRIUM_ENV:-$HOME/.pi/atrium.env}"
 if [ -f "$PI_ATRIUM_ENV" ]; then
   # shellcheck disable=SC1090

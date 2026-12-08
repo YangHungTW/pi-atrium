@@ -7,7 +7,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BOARD_DIR, type Role } from "./common.ts";
+import { BOARD_DIR, clock, type Role } from "./common.ts";
 import { config } from "./config.ts";
 import { appendEvents, type NewEvent } from "./events.ts";
 
@@ -93,6 +93,8 @@ export interface Requirement {
 	killed?: { at: string; reason: string };
 	/** The flow stage it is at (absent: before flows, or not started). */
 	stage?: { id: string; name: string; type: string; who: "person" | "owner" };
+	/** The flow it goes through, as of the last time it moved (lib/flow.ts pointTo); absent: before that. */
+	flow?: { id: string; kind: string; name: string }[];
 	/** Flow stages done, by stage id. */
 	stages?: Record<string, { at: string; by: string; note?: string }>;
 	/** times work went back after a PR was opened, or after done (slop signal) */
@@ -172,6 +174,8 @@ export function awaitingPerson(r: Requirement): string[] {
 export interface AwaitingPr {
 	project: string;
 	id: string;
+	/** The requirement's kind, as in the engine's requirement.kind. */
+	kind: "requirement" | "task";
 	title: string;
 	env: string;
 	url: string;
@@ -179,7 +183,16 @@ export interface AwaitingPr {
 
 /** Every PR waiting on the person, one entry per PR (a requirement may have more than one). */
 export function awaitingPrs(reqs: Requirement[]): AwaitingPr[] {
-	return reqs.flatMap((r) => awaitingPerson(r).map((env) => ({ project: r.project, id: r.id, title: r.title, env, url: r.prs[env]!.url })));
+	return reqs.flatMap((r) =>
+		awaitingPerson(r).map((env) => ({
+			project: r.project,
+			id: r.id,
+			kind: r.type === "task" ? ("task" as const) : ("requirement" as const),
+			title: r.title,
+			env,
+			url: r.prs[env]!.url,
+		})),
+	);
 }
 
 /** "目前有 N 個 PR 等你驗證：…" once N reaches remindAt; "" below it. */
@@ -189,12 +202,12 @@ export function awaitingReminder(reqs: Requirement[], remindAt: number): string 
 	return `目前有 ${prs.length} 個 PR 等你驗證：${prs.map((p) => `[${p.project}] ${p.id} ${p.env}`).join("、")}`;
 }
 
-export function daysUntil(date: string, now = new Date()): number {
+export function daysUntil(date: string, now = clock()): number {
 	const end = Date.parse(`${date}T23:59:59`);
 	return Math.ceil((end - now.getTime()) / 86_400_000);
 }
 
-export function overdueExperiment(r: Requirement, now = new Date()): number | undefined {
+export function overdueExperiment(r: Requirement, now = clock()): number | undefined {
 	if (!isOpen(r) || r.spec?.kind !== "experiment" || !r.spec.killBy) return undefined;
 	const d = daysUntil(r.spec.killBy, now);
 	return d < 0 ? -d : undefined;
@@ -240,7 +253,7 @@ export function renderBoard(reqs: Requirement[]): string {
 export function recordEvidence(r: Requirement, dir: string, gate: { gatePass: boolean; commit: string; reqChecks?: { passed: number; total: number } }): void {
 	if (!gate.commit) return;
 	r.evidence = {
-		at: new Date().toISOString(),
+		at: clock().toISOString(),
 		commit: gate.commit,
 		dir,
 		gate: gate.gatePass,

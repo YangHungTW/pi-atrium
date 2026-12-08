@@ -1,0 +1,220 @@
+## events
+{"seq":16,"ts":"2026-12-08T09:00:00.000Z","type":"req.status","project":"shop","id":"20261208-cart","from":"in_pr","to":"killed","note":"使用者決定殺掉：改用第三方購物車"}
+{"seq":17,"ts":"2026-12-08T09:00:00.000Z","type":"awaiting.changed","count":0,"limit":null}
+
+## engine status
+exit 0
+{"protocol":1,"generatedAt":"2026-12-08T09:00:00.000Z","eventsSeq":17,"awaiting":{"count":0,"limit":null,"items":[]},"attention":[],"requirements":[]}
+
+## engine board --all
+exit 0
+{"protocol":1,"generatedAt":"2026-12-08T09:00:00.000Z","requirements":[{"project":"shop","id":"20261208-cart","kind":"requirement","title":"購物車","status":"killed","statusLabel":"已殺掉","open":false,"branch":"req/20261208-cart","worktree":"<T>/herdr-worktrees/shop/req-20261208-cart","projectPath":"<T>/projects/shop","owner":"t2","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"prod-merged","name":"prod PR merge","type":"wait","who":"owner"},"stages":[{"id":"approve-1","kind":"approve","name":"計畫","index":0},{"id":"implement","kind":"implement","name":"實作","index":1},{"id":"gate","kind":"gate","name":"檢查","index":2},{"id":"staging-pr","kind":"pr","name":"開 staging PR","index":3},{"id":"staging-verify","kind":"verify","name":"你驗證 staging","index":4},{"id":"prod-pr","kind":"pr","name":"開 prod PR","index":5},{"id":"prod-merged","kind":"wait","name":"prod PR merge","index":6}],"index":6,"total":7,"stagesDone":{"approve-1":{"at":"2026-12-08T09:00:00.000Z","by":"dispatcher","note":"使用者核准"},"implement":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"購物車完成"},"gate":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"檢查通過 @ 9f1f60ad"},"staging-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/1"},"staging-verify":{"at":"2026-12-08T09:00:00.000Z","by":"dispatcher"},"prod-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/2"}},"spec":{"kind":"feature","goal":"使用者能把商品放進購物車","guardrails":["不改結帳"],"done":["能加入與移除商品"],"checks":["test -f cart.rb"],"constraints":["真正：無"]},"prs":{"staging":{"url":"https://github.com/acme/shop/pull/1","base":"staging","opened":"2026-12-08T09:00:00.000Z","lines":20,"files":1,"commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"},"prod":{"url":"https://github.com/acme/shop/pull/2","base":"main","opened":"2026-12-08T09:00:00.000Z","lines":20,"files":1,"commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"}},"verified":{"staging":"2026-12-08T09:00:00.000Z"},"awaiting":[],"evidence":{"at":"2026-12-08T09:00:00.000Z","commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d","gate":true,"reqChecks":{"passed":1,"total":1}},"killed":{"at":"2026-12-08T09:00:00.000Z","reason":"改用第三方購物車"},"rework":0}]}
+
+## engine req get shop/20261208-cart
+exit 0
+{"protocol":1,"requirement":{"project":"shop","id":"20261208-cart","kind":"requirement","title":"購物車","status":"killed","statusLabel":"已殺掉","open":false,"branch":"req/20261208-cart","worktree":"<T>/herdr-worktrees/shop/req-20261208-cart","projectPath":"<T>/projects/shop","owner":"t2","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"prod-merged","name":"prod PR merge","type":"wait","who":"owner"},"stages":[{"id":"approve-1","kind":"approve","name":"計畫","index":0},{"id":"implement","kind":"implement","name":"實作","index":1},{"id":"gate","kind":"gate","name":"檢查","index":2},{"id":"staging-pr","kind":"pr","name":"開 staging PR","index":3},{"id":"staging-verify","kind":"verify","name":"你驗證 staging","index":4},{"id":"prod-pr","kind":"pr","name":"開 prod PR","index":5},{"id":"prod-merged","kind":"wait","name":"prod PR merge","index":6}],"index":6,"total":7,"stagesDone":{"approve-1":{"at":"2026-12-08T09:00:00.000Z","by":"dispatcher","note":"使用者核准"},"implement":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"購物車完成"},"gate":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"檢查通過 @ 9f1f60ad"},"staging-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/1"},"staging-verify":{"at":"2026-12-08T09:00:00.000Z","by":"dispatcher"},"prod-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/2"}},"spec":{"kind":"feature","goal":"使用者能把商品放進購物車","guardrails":["不改結帳"],"done":["能加入與移除商品"],"checks":["test -f cart.rb"],"constraints":["真正：無"]},"prs":{"staging":{"url":"https://github.com/acme/shop/pull/1","base":"staging","opened":"2026-12-08T09:00:00.000Z","lines":20,"files":1,"commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"},"prod":{"url":"https://github.com/acme/shop/pull/2","base":"main","opened":"2026-12-08T09:00:00.000Z","lines":20,"files":1,"commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"}},"verified":{"staging":"2026-12-08T09:00:00.000Z"},"awaiting":[],"evidence":{"at":"2026-12-08T09:00:00.000Z","commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d","gate":true,"reqChecks":{"passed":1,"total":1}},"killed":{"at":"2026-12-08T09:00:00.000Z","reason":"改用第三方購物車"},"rework":0},"history":[{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"開始規劃","by":"owner"},{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"寫下完成定義","by":"owner"},{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"使用者核准「計畫」","by":"dispatcher"},{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"worktree：<T>/herdr-worktrees/shop/req-20261208-cart（req/20261208-cart，從 origin/main）","by":"owner"},{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"完成關卡「實作」：購物車完成","by":"owner"},{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"完成關卡「檢查」：檢查通過 @ 9f1f60ad","by":"owner"},{"ts":"2026-12-08T09:00:00.000Z","status":"in_pr","note":"staging PR：https://github.com/acme/shop/pull/1","by":"owner"},{"ts":"2026-12-08T09:00:00.000Z","status":"in_pr","note":"使用者確認 staging 驗證通過","by":"dispatcher"},{"ts":"2026-12-08T09:00:00.000Z","status":"in_pr","note":"prod PR：https://github.com/acme/shop/pull/2","by":"owner"},{"ts":"2026-12-08T09:00:00.000Z","status":"killed","note":"使用者決定殺掉：改用第三方購物車","by":"dispatcher"}]}
+
+## board shop/20261208-cart.json
+{
+  "id": "20261208-cart",
+  "project": "shop",
+  "projectPath": "<T>/projects/shop",
+  "title": "購物車",
+  "status": "killed",
+  "branch": "req/20261208-cart",
+  "owner": "t2",
+  "created": "2026-12-08T09:00:00.000Z",
+  "updated": "2026-12-08T09:00:00.000Z",
+  "prs": {
+    "staging": {
+      "url": "https://github.com/acme/shop/pull/1",
+      "base": "staging",
+      "opened": "2026-12-08T09:00:00.000Z",
+      "lines": 20,
+      "files": 1,
+      "commit": "9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"
+    },
+    "prod": {
+      "url": "https://github.com/acme/shop/pull/2",
+      "base": "main",
+      "opened": "2026-12-08T09:00:00.000Z",
+      "lines": 20,
+      "files": 1,
+      "commit": "9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"
+    }
+  },
+  "verified": {
+    "staging": "2026-12-08T09:00:00.000Z"
+  },
+  "history": [
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "開始規劃",
+      "by": "owner"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "寫下完成定義",
+      "by": "owner"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "使用者核准「計畫」",
+      "by": "dispatcher"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "worktree：<T>/herdr-worktrees/shop/req-20261208-cart（req/20261208-cart，從 origin/main）",
+      "by": "owner"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "完成關卡「實作」：購物車完成",
+      "by": "owner"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "完成關卡「檢查」：檢查通過 @ 9f1f60ad",
+      "by": "owner"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "in_pr",
+      "note": "staging PR：https://github.com/acme/shop/pull/1",
+      "by": "owner"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "in_pr",
+      "note": "使用者確認 staging 驗證通過",
+      "by": "dispatcher"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "in_pr",
+      "note": "prod PR：https://github.com/acme/shop/pull/2",
+      "by": "owner"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "killed",
+      "note": "使用者決定殺掉：改用第三方購物車",
+      "by": "dispatcher"
+    }
+  ],
+  "flow": [
+    {
+      "id": "approve-1",
+      "kind": "approve",
+      "name": "計畫"
+    },
+    {
+      "id": "implement",
+      "kind": "implement",
+      "name": "實作"
+    },
+    {
+      "id": "gate",
+      "kind": "gate",
+      "name": "檢查"
+    },
+    {
+      "id": "staging-pr",
+      "kind": "pr",
+      "name": "開 staging PR"
+    },
+    {
+      "id": "staging-verify",
+      "kind": "verify",
+      "name": "你驗證 staging"
+    },
+    {
+      "id": "prod-pr",
+      "kind": "pr",
+      "name": "開 prod PR"
+    },
+    {
+      "id": "prod-merged",
+      "kind": "wait",
+      "name": "prod PR merge"
+    }
+  ],
+  "stage": {
+    "id": "prod-merged",
+    "name": "prod PR merge",
+    "type": "wait",
+    "who": "owner"
+  },
+  "spec": {
+    "kind": "feature",
+    "goal": "使用者能把商品放進購物車",
+    "guardrails": [
+      "不改結帳"
+    ],
+    "done": [
+      "能加入與移除商品"
+    ],
+    "checks": [
+      "test -f cart.rb"
+    ],
+    "constraints": [
+      "真正：無"
+    ]
+  },
+  "stages": {
+    "approve-1": {
+      "at": "2026-12-08T09:00:00.000Z",
+      "by": "dispatcher",
+      "note": "使用者核准"
+    },
+    "implement": {
+      "at": "2026-12-08T09:00:00.000Z",
+      "by": "owner",
+      "note": "購物車完成"
+    },
+    "gate": {
+      "at": "2026-12-08T09:00:00.000Z",
+      "by": "owner",
+      "note": "檢查通過 @ 9f1f60ad"
+    },
+    "staging-pr": {
+      "at": "2026-12-08T09:00:00.000Z",
+      "by": "owner",
+      "note": "https://github.com/acme/shop/pull/1"
+    },
+    "staging-verify": {
+      "at": "2026-12-08T09:00:00.000Z",
+      "by": "dispatcher"
+    },
+    "prod-pr": {
+      "at": "2026-12-08T09:00:00.000Z",
+      "by": "owner",
+      "note": "https://github.com/acme/shop/pull/2"
+    }
+  },
+  "worktree": "<T>/herdr-worktrees/shop/req-20261208-cart",
+  "evidence": {
+    "at": "2026-12-08T09:00:00.000Z",
+    "commit": "9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d",
+    "dir": "<T>/herdr-worktrees/shop/req-20261208-cart",
+    "gate": true,
+    "reqChecks": {
+      "passed": 1,
+      "total": 1
+    }
+  },
+  "killed": {
+    "at": "2026-12-08T09:00:00.000Z",
+    "reason": "改用第三方購物車"
+  }
+}
+
+## tools
+[0] 已殺掉 shop/20261208-cart。已回報給 owner-shop
+[1] 看板上沒有需求。

@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { appendLedger, getRole, IMPOSSIBLE_FILE } from "./lib/common.ts";
+import { appendLedger, clock, getRole, IMPOSSIBLE_FILE } from "./lib/common.ts";
 
 export interface Entry {
 	n: number;
@@ -101,7 +101,7 @@ export default function impossible(pi: ExtensionAPI) {
 				if (!p.project || !p.task || !p.prompt || !p.check || !p.failure) return out("log 需要 project、task、prompt、check、failure。");
 				const e: Entry = {
 					n: (entries.at(-1)?.n ?? 0) + 1,
-					ts: new Date().toISOString(),
+					ts: clock().toISOString(),
 					project: p.project,
 					req: p.req,
 					task: p.task,
@@ -121,14 +121,14 @@ export default function impossible(pi: ExtensionAPI) {
 			if (!e) return out(`找不到 #${p.n}`);
 			if (p.action === "retry") {
 				e.status = "retrying";
-				e.tries.push({ ts: new Date().toISOString(), models: currentModels(), result: "進行中" });
+				e.tries.push({ ts: clock().toISOString(), models: currentModels(), result: "進行中" });
 				save(entries);
 				return out(`#${e.n} 標記為重試中（${currentModels().join("、")}）。`);
 			}
 			if (p.action === "resolve") {
 				const last = e.tries.at(-1);
 				if (last && last.result === "進行中") last.result = p.result ?? (p.solved ? "成功" : "失敗");
-				else e.tries.push({ ts: new Date().toISOString(), models: currentModels(), result: p.result ?? (p.solved ? "成功" : "失敗") });
+				else e.tries.push({ ts: clock().toISOString(), models: currentModels(), result: p.result ?? (p.solved ? "成功" : "失敗") });
 				e.status = p.solved ? "solved" : "open";
 				save(entries);
 				return out(`#${e.n} ${p.solved ? "已解決" : "仍然做不到，保留"}。`);

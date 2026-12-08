@@ -29,7 +29,8 @@ atrium 把 pi-atrium 當成工作流程引擎時，只透過這份文件描述�
 pi-atrium <子指令> [參數...]
 ```
 
-- 安裝後指令在 `~/.local/bin/pi-atrium`（pi-atrium 本體的 `bin/pi-atrium`）。它會讀 `~/.pi/atrium.env`（有的話），再用 node 執行 `extensions/lib/engine-cli.ts`；需要 Node 22.19 以上。
+- 安裝後指令在 `~/.local/bin/pi-atrium`（pi-atrium 本體的 `bin/pi-atrium`）。它會讀 `PI_ATRIUM_ENV` 指定的 atrium.env（沒設定時讀 `~/.pi/atrium.env`，沒有也可以），再用 node 執行 `extensions/lib/engine-cli.ts`；需要 Node 22.19 以上。
+- `engine status`、`engine board`、`engine req get`、`engine events` 跟不加 `engine` 的寫法完全相同，兩種都可以用。
 - 輸出一律是 JSON，寫在 stdout；`events` 以外的子指令輸出**恰好一個** JSON 物件加一個換行。
 - 每個輸出物件（`events` 則是每一行）都帶 `"protocol": 1`。
 - 時間一律是 ISO 8601 UTC 字串（例如 `2026-12-07T15:04:05.000Z`），日期（`killBy`）是 `YYYY-MM-DD`。
@@ -38,7 +39,23 @@ pi-atrium <子指令> [參數...]
 
 ### 資料位置
 
-引擎讀的是自己的資料，路徑規則跟 pi-atrium 其他部分一樣（`extensions/lib/common.ts`）：看板 `PI_ATRIUM_BOARD`（預設 `~/.pi/board`）、紀錄 `PI_ATRIUM_LEDGER`（預設 `~/.pi/ledger`）、事件 `PI_ATRIUM_EVENTS`（預設 `~/.pi/atrium-state/events.jsonl`）、設定檔 `PI_ATRIUM_CONFIG`。atrium 要讓引擎讀另一份資料（例如測試），設定這些環境變數即可，不需要額外參數。
+引擎讀的是自己的資料，路徑規則跟 pi-atrium 其他部分一樣（`extensions/lib/common.ts`）。atrium 要讓引擎讀另一份資料（每個 office 一份、測試），設定環境變數即可，不需要額外參數。
+
+| 環境變數 | 作用 |
+| --- | --- |
+| `PI_ATRIUM_DATA` | 一個 office 的資料根目錄。設定後，下表的資料預設都放在它底下（括號內是相對位置）；agent 的對話紀錄也改放 `<PI_ATRIUM_DATA>/sessions`（啟動腳本會傳 `--session-dir` 給 pi），不再寫進 `~/.pi`。沒設定時一切照舊 |
+| `PI_ATRIUM_STATE` | 狀態資料夾（`atrium-state/`，預設 `~/.pi/atrium-state`） |
+| `PI_ATRIUM_EVENTS` | 事件檔（預設 `<狀態資料夾>/events.jsonl`） |
+| `PI_ATRIUM_BOARD` | 看板（`board/`，預設 `~/.pi/board`） |
+| `PI_ATRIUM_LEDGER` | 成本與操作紀錄（`ledger/`，預設 `~/.pi/ledger`） |
+| `PI_ATRIUM_MEMORY` | 專案記憶（`memory/`，預設 `~/.pi/memory`）。每個 office 的專案記憶各自分開 |
+| `PI_ATRIUM_TASKS_ROOT` | 無專案任務的資料夾（`tasks/`，預設 `~/pi-tasks`；`atrium.json` 的 `tasksRoot` 優先於 `PI_ATRIUM_DATA` 推出的預設） |
+| `PI_ATRIUM_IMPOSSIBLE` | 做不到的事（`impossible.json`，預設 `~/.pi/impossible.json`） |
+| `PI_ATRIUM_CONFIG` | 設定檔（`atrium.json`，預設 `~/.pi/atrium.json`） |
+| `PI_ATRIUM_ENV` | 這個 office 的 atrium.env（模型、帳號）。**有設定但檔案不存在時，引擎和啟動腳本都回 `config_missing` 並結束**，絕不退回 `~/.pi/atrium.env`（每個 office 各自計費） |
+| `PI_ATRIUM_PI_BIN` | 啟動腳本執行的 pi（預設 PATH 上的 `pi`）；`engine info` 的 `pi.version` 也看它 |
+
+優先順序：個別的環境變數 > `PI_ATRIUM_DATA` 推出的位置 > `~/.pi` 底下的預設。
 
 ### 錯誤
 
@@ -54,6 +71,7 @@ pi-atrium <子指令> [參數...]
 | `not_found` | 3 | 指定的專案或需求不存在 |
 | `protocol` | 4 | 呼叫端要求的協定版本，這個引擎不支援 |
 | `unsupported` | 5 | 子指令存在於協定中，但這個引擎沒實作（例如第一階段的 `dispatch`、`decide`） |
+| `config_missing` | 6 | `PI_ATRIUM_ENV` 指定的設定檔不存在（引擎和啟動腳本都一樣，不會改用 `~/.pi` 的設定） |
 | `io` | 1 | 讀不到資料（權限、損毀的檔案…） |
 | `internal` | 1 | 其他錯誤 |
 
@@ -74,12 +92,18 @@ pi-atrium <子指令> [參數...]
   "protocol": 1,
   "engine": "pi-atrium",
   "version": "0.7.0",
+  "commit": "abe0efe5d0769983abc4db0e1c4234d2ca004ad5",
   "protocols": [1],
-  "capabilities": ["status", "board", "req", "events"]
+  "capabilities": ["status", "board", "req", "events"],
+  "stageKinds": ["approve", "implement", "gate", "hook", "pr", "verify", "wait"],
+  "pi": { "version": "1.5.2" }
 }
 ```
 
 - `version`：引擎自己的版本（pi-atrium 的 `package.json`）。
+- `commit`：pi-atrium 的 commit。`install.sh` 安裝時寫進安裝目錄的 `COMMIT`；直接在 repo 裡執行時用 `git rev-parse HEAD`；都拿不到時是 `null`。
+- `stageKinds`：流程關卡的種類，也就是需求 `stages[].kind` 和 `stage.type` 可能的值。之後可能增加。
+- `pi.version`：啟動腳本會執行的 pi（`PI_ATRIUM_PI_BIN`，否則 PATH 上的 `pi`）的版本；拿不到時是 `null`。
 - `protocols`：支援的協定版本。
 - `capabilities`：實作了哪些子指令。目前是 `status`、`board`、`req`、`events`；`dispatch`、`decide` 是草案。呼叫端看到才去用，沒列出的子指令回 `unsupported`。
 
@@ -96,7 +120,7 @@ pi-atrium <子指令> [參數...]
     "count": 2,
     "limit": null,
     "items": [
-      { "project": "shop", "id": "add-cart", "title": "購物車", "env": "staging", "url": "https://github.com/acme/shop/pull/12" }
+      { "project": "shop", "id": "add-cart", "kind": "requirement", "title": "購物車", "env": "staging", "url": "https://github.com/acme/shop/pull/12" }
     ]
   },
   "attention": [
@@ -107,7 +131,7 @@ pi-atrium <子指令> [參數...]
 ```
 
 - `eventsSeq`：讀看板之前最後一筆事件的 `seq`（還沒有事件時是 `0`）。接著用 `events --since-seq <eventsSeq> --follow` 追後續變化，就不會漏；可能會看到一兩筆 `status` 已經反映的變化，照常套用即可。
-- `awaiting`：等使用者驗證的 PR。`count` 是 PR 的數量（一個需求可能有多個環境的 PR 在等）；每個 PR 一個 `item`。`limit` 是設定的背壓上限，`null` 表示無上限（預設）。atrium 用 `count` 顯示提醒。
+- `awaiting`：等使用者驗證的 PR。`count` 是 PR 的數量（一個需求可能有多個環境的 PR 在等）；每個 PR 一個 `item`，`item.kind` 是那個需求的種類（`requirement` 或 `task`，同 Requirement 的 `kind`）。`limit` 是設定的背壓上限，`null` 表示無上限（預設）。atrium 用 `count` 顯示提醒。
 - `attention`：等使用者處理的事，依急迫程度排序（跟 `/status` 一樣），只列出有項目的類別。
 
 | `kind` | 意思 |
@@ -166,6 +190,9 @@ pi-atrium <子指令> [參數...]
 | `owner` | string \| null | 負責的 herdr 終端名稱（例如 `owner-shop`） |
 | `created`、`updated` | string | ISO 時間 |
 | `stage` | object \| null | 目前的流程關卡：`{ id, name, type, who }`，`who` 是 `person` 或 `owner` |
+| `stages` | array | 整條流程，依順序：`{ id, kind, name, index }`，`kind` 是 `engine info` 的 `stageKinds` 之一，`index` 從 0 開始。任務沒有流程，是空陣列。需求自己記下的流程優先；更早建立、還沒記下的需求，用專案目前的設定推出 |
+| `index` | integer \| null | 目前關卡在 `stages` 裡的 `index`；全部完成時等於 `total`。兩種情況是 `null`：沒有流程（任務，`total` 是 0）；或目前的關卡不在 `stages` 裡（還沒記下流程的舊需求，專案的流程後來改過，`stage` 指的關卡已經不在推出的流程裡；這時 `total` 大於 0） |
+| `total` | integer | 關卡數（`stages` 的長度） |
 | `stagesDone` | object | 已完成的關卡，key 是關卡 id：`{ at, by, note? }` |
 | `spec` | object \| null | 合約：`kind`（`feature`/`experiment`）、`goal`、`guardrails`、`done`、`checks`、`constraints`，實驗另有 `metric`、`killBy`、`scope` |
 | `prs` | object | key 是環境名稱：`{ url, base, opened, lines, files, commit? }` |

@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { appendLedger, LEDGER_DIR } from "./lib/common.ts";
+import { appendLedger, clock, LEDGER_DIR } from "./lib/common.ts";
 
 interface UsageLike {
 	input?: number;
@@ -46,7 +46,7 @@ export default function ledger(pi: ExtensionAPI) {
 	pi.registerCommand("ledger", {
 		description: "This month's model cost by role and model (from ~/.pi/ledger)",
 		handler: async (_args, ctx) => {
-			const file = join(LEDGER_DIR, `${new Date().toISOString().slice(0, 7)}.jsonl`);
+			const file = join(LEDGER_DIR, `${clock().toISOString().slice(0, 7)}.jsonl`);
 			if (!existsSync(file)) {
 				ctx.ui.notify("這個月還沒有紀錄", "info");
 				return;

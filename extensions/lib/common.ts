@@ -5,7 +5,7 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
-import { config } from "./config.ts";
+import { config, dataPath } from "./config.ts";
 
 export type Role = "dispatcher" | "owner" | "worker" | "reviewer" | "assistant" | "admin" | "solo";
 
@@ -17,18 +17,30 @@ export function getRole(): Role {
 	return r && ROLES.includes(r) ? r : "solo";
 }
 
+/**
+ * The time pi-atrium records (board, events, ledger, task ids). PI_ATRIUM_TEST_CLOCK, for tests only
+ * (test/baseline.test.mjs), fixes it to one ISO time so a recorded run repeats byte for byte.
+ * Unset, or not a time: the real clock.
+ */
+export function clock(): Date {
+	const fixed = process.env.PI_ATRIUM_TEST_CLOCK;
+	const t = fixed ? Date.parse(fixed) : Number.NaN;
+	return Number.isNaN(t) ? new Date() : new Date(t);
+}
+
 export const ATRIUM_HOME = process.env.PI_ATRIUM_HOME ?? join(homedir(), ".pi", "atrium");
-export const MEMORY_ROOT = process.env.PI_ATRIUM_MEMORY ?? join(homedir(), ".pi", "memory");
-export const LEDGER_DIR = process.env.PI_ATRIUM_LEDGER ?? join(homedir(), ".pi", "ledger");
-export const STATE_DIR = process.env.PI_ATRIUM_STATE ?? join(homedir(), ".pi", "atrium-state");
+// One office's data: its own variable, else under PI_ATRIUM_DATA, else under ~/.pi (config.ts dataPath).
+export const MEMORY_ROOT = dataPath(process.env.PI_ATRIUM_MEMORY, "memory", join(homedir(), ".pi", "memory"));
+export const LEDGER_DIR = dataPath(process.env.PI_ATRIUM_LEDGER, "ledger", join(homedir(), ".pi", "ledger"));
+export const STATE_DIR = dataPath(process.env.PI_ATRIUM_STATE, "atrium-state", join(homedir(), ".pi", "atrium-state"));
 /** Your own plugins (PR providers...): <PLUGINS_DIR>/pr/<name>. Run only after you approve each file. */
 export const PLUGINS_DIR = process.env.PI_ATRIUM_PLUGINS ?? join(homedir(), ".pi", "atrium-plugins");
 /** Tokens for plugins (Bitbucket...). Read by the plugins themselves, never by the model. */
 export const CREDENTIALS_FILE = process.env.PI_ATRIUM_CREDENTIALS ?? join(homedir(), ".pi", "atrium-credentials.env");
 /** Tasks the agents could not do yet, kept outside client repos. */
-export const IMPOSSIBLE_FILE = process.env.PI_ATRIUM_IMPOSSIBLE ?? join(homedir(), ".pi", "impossible.json");
+export const IMPOSSIBLE_FILE = dataPath(process.env.PI_ATRIUM_IMPOSSIBLE, "impossible.json", join(homedir(), ".pi", "impossible.json"));
 /** Cross-project requirement board: <BOARD_DIR>/<project>/<requirement id>.json */
-export const BOARD_DIR = process.env.PI_ATRIUM_BOARD ?? join(homedir(), ".pi", "board");
+export const BOARD_DIR = dataPath(process.env.PI_ATRIUM_BOARD, "board", join(homedir(), ".pi", "board"));
 
 /** Tasks that belong to no project: one folder each, ~/pi-tasks/<id>/ (`tasksRoot` in atrium.json). */
 export const TASKS_ROOT = config().tasksRoot;
@@ -113,7 +125,7 @@ export interface LedgerRecord {
 export function appendLedger(record: LedgerRecord): void {
 	try {
 		mkdirSync(LEDGER_DIR, { recursive: true, mode: 0o700 });
-		const now = new Date();
+		const now = clock();
 		const file = join(LEDGER_DIR, `${now.toISOString().slice(0, 7)}.jsonl`);
 		const line = {
 			ts: now.toISOString(),

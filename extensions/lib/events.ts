@@ -11,7 +11,7 @@
  */
 import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { STATE_DIR } from "./common.ts";
+import { clock, STATE_DIR } from "./common.ts";
 
 export const EVENTS_FILE = process.env.PI_ATRIUM_EVENTS ?? join(STATE_DIR, "events.jsonl");
 /** Every line stays under this many bytes (a single small O_APPEND write is never interleaved). */
@@ -35,7 +35,7 @@ export interface StoredEvent extends NewEvent {
  * Append the events of one change: one write, one timestamp, consecutive seq numbers.
  * Never throws (like the ledger): the board write that caused them has already happened.
  */
-export function appendEvents(events: NewEvent[], now = new Date()): void {
+export function appendEvents(events: NewEvent[], now = clock()): void {
 	if (!events.length) return;
 	try {
 		mkdirSync(dirname(EVENTS_FILE), { recursive: true, mode: 0o700 });

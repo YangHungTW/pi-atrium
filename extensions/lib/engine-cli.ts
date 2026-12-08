@@ -6,7 +6,7 @@
  *   pi-atrium board [--project <project>] [--all]
  *   pi-atrium req get <project>/<id>
  *   pi-atrium events [--since-seq <n> | --since <ts>] [--follow]
- *   (every subcommand also takes --protocol <n>)
+ *   (every subcommand also takes --protocol <n>; `engine status` etc. are the same as `status`)
  *
  * One JSON object on stdout (events: one JSON line per event). On failure: nothing on stdout, exit != 0 and
  * { "protocol": 1, "error": { "kind", "message" } } on stderr.
@@ -62,6 +62,8 @@ export function run(argv: string[]): unknown {
 	if (args.protocol !== undefined && !PROTOCOLS.some((p) => String(p) === args.protocol)) {
 		throw new EngineError("protocol", `這個引擎只支援協定版本 ${PROTOCOLS.join("、")}，不支援 ${args.protocol}`);
 	}
+	// `engine status|board|req|events` is the same as without `engine` (atrium calls them that way)
+	if (args.words[0] === "engine" && ["status", "board", "req", "events"].includes(args.words[1] ?? "")) args.words.shift();
 	const [command, ...rest] = args.words;
 	const noMore = (extra: string[]) => {
 		if (extra.length) throw new EngineError("usage", `多了參數：${extra.join(" ")}。${USAGE}`);

@@ -1,4 +1,5 @@
 // Settings file: ~/.pi/atrium.json (PI_ATRIUM_CONFIG), environment > file > built-in defaults.
+import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -136,5 +137,70 @@ check("admin may change atrium.json (with approval)", adminZones().includes(real
 rmSync(realFile);
 const { BASH_RULES } = await import("../extensions/lib/rules.ts");
 check("shell writes to atrium.json ask first", BASH_RULES.some((r) => r.id === "protected-config" && r.pattern.test(`echo '{}' > ~/.pi/atrium.json`)));
+
+
+// PI_ATRIUM_DATA: one office's data root --------------------------------------------------------
+const DATA = `${T}/office-data`;
+const { dataDir } = await import("../extensions/lib/config.ts");
+check("PI_ATRIUM_DATA unset: no data root", dataDir({}) === undefined && dataDir({ PI_ATRIUM_DATA: "  " }) === undefined);
+check("PI_ATRIUM_DATA: atrium.json and tasks live under it", configFile({ PI_ATRIUM_DATA: DATA }) === `${DATA}/atrium.json` && loadConfig({ PI_ATRIUM_DATA: DATA }).config.tasksRoot === `${DATA}/tasks`);
+check("PI_ATRIUM_DATA: ~ expanded", dataDir({ PI_ATRIUM_DATA: "~/office" }) === join(HOME, "office"));
+check("PI_ATRIUM_CONFIG beats PI_ATRIUM_DATA", configFile({ PI_ATRIUM_DATA: DATA, PI_ATRIUM_CONFIG: `${T}/own.json` }) === `${T}/own.json`);
+check("PI_ATRIUM_TASKS_ROOT beats PI_ATRIUM_DATA", loadConfig({ PI_ATRIUM_DATA: DATA, PI_ATRIUM_TASKS_ROOT: "/srv/tasks" }).config.tasksRoot === "/srv/tasks");
+mkdirSync(DATA, { recursive: true });
+writeFileSync(`${DATA}/atrium.json`, JSON.stringify({ tasksRoot: "/data/t", backpressure: { maxAwaiting: 7 } }));
+const fromData = loadConfig({ PI_ATRIUM_DATA: DATA });
+check("PI_ATRIUM_DATA: its atrium.json is read, and its tasksRoot beats the data default", fromData.config.tasksRoot === "/data/t" && fromData.config.backpressure.maxAwaiting === 7, show(fromData));
+check("PI_ATRIUM_DATA unset: same files as before", configFile({}) === join(HOME, ".pi", "atrium.json") && loadConfig({ PI_ATRIUM_CONFIG: `${T}/missing.json` }).config.tasksRoot === join(HOME, "pi-tasks"));
+
+/** The data paths common.ts computes when it loads under `env` (a fresh process each time). */
+function paths(env) {
+	const code = `const c = await import(${show(new URL("../extensions/lib/common.ts", import.meta.url).pathname)});
+console.log(JSON.stringify({ state: c.STATE_DIR, board: c.BOARD_DIR, ledger: c.LEDGER_DIR, memory: c.MEMORY_ROOT, tasks: c.TASKS_ROOT, impossible: c.IMPOSSIBLE_FILE, home: c.ATRIUM_HOME }));`;
+	const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PI_ATRIUM_")));
+	const out = execFileSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", code], { env: { ...clean, HOME, ...env }, encoding: "utf8" });
+	return JSON.parse(out);
+}
+const underData = paths({ PI_ATRIUM_DATA: DATA });
+check(
+	"PI_ATRIUM_DATA: state, board, ledger, memory, tasks, impossible.json under it",
+	show(underData) ===
+		show({ state: `${DATA}/atrium-state`, board: `${DATA}/board`, ledger: `${DATA}/ledger`, memory: `${DATA}/memory`, tasks: "/data/t", impossible: `${DATA}/impossible.json`, home: join(HOME, ".pi", "atrium") }),
+	show(underData),
+);
+const own = paths({ PI_ATRIUM_DATA: DATA, PI_ATRIUM_BOARD: `${T}/own-board`, PI_ATRIUM_MEMORY: `${T}/own-memory` });
+check("each variable beats PI_ATRIUM_DATA", own.board === `${T}/own-board` && own.memory === `${T}/own-memory` && own.state === `${DATA}/atrium-state`, show(own));
+const before = paths({});
+check(
+	"PI_ATRIUM_DATA unset: every path as before",
+	show(before) ===
+		show({ state: join(HOME, ".pi", "atrium-state"), board: join(HOME, ".pi", "board"), ledger: join(HOME, ".pi", "ledger"), memory: join(HOME, ".pi", "memory"), tasks: join(HOME, "pi-tasks"), impossible: join(HOME, ".pi", "impossible.json"), home: join(HOME, ".pi", "atrium") }),
+	show(before),
+);
+
+// shell writes into the data root ask first, like ~/.pi (a fresh process: the rules read the env when they load)
+const rulesWith = (env, cmd) =>
+	execFileSync(
+		process.execPath,
+		["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `const { BASH_RULES } = await import(${show(new URL("../extensions/lib/rules.ts", import.meta.url).pathname)}); console.log(BASH_RULES.filter((r) => r.pattern.test(${show(cmd)})).map((r) => r.id).join(","));`],
+		{ env: { ...process.env, ...env }, encoding: "utf8" },
+	).trim();
+check("PI_ATRIUM_DATA: shell writes into it ask first", rulesWith({ PI_ATRIUM_DATA: DATA }, `echo '{}' > ${DATA}/board/shop/x.json`) === "protected-data");
+check("PI_ATRIUM_DATA: reading it is not asked", rulesWith({ PI_ATRIUM_DATA: DATA }, `cat ${DATA}/board/shop/x.json`) === "" && rulesWith({ PI_ATRIUM_DATA: DATA }, `echo x > ${DATA}-other/y`) === "");
+check("PI_ATRIUM_DATA unset: no extra rule", !BASH_RULES.some((r) => r.id === "protected-data"));
+
+// PI_ATRIUM_TEST_CLOCK (test/baseline.test.mjs): fixes the time pi-atrium records; unset or not a time, the real clock
+const clockWith = (value) => {
+	const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "PI_ATRIUM_TEST_CLOCK"));
+	const code = `const { clock } = await import(${show(new URL("../extensions/lib/common.ts", import.meta.url).pathname)}); console.log(clock().toISOString());`;
+	const env = value === undefined ? clean : { ...clean, PI_ATRIUM_TEST_CLOCK: value };
+	return execFileSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", code], { env: { ...env, HOME }, encoding: "utf8" }).trim();
+};
+const near = (iso, ms = 60_000) => Math.abs(Date.parse(iso) - Date.now()) < ms;
+check("test clock: set, every reading is that time", clockWith("2026-12-08T09:00:00.000Z") === "2026-12-08T09:00:00.000Z");
+const realClock = clockWith(undefined);
+check("test clock: unset, the real clock", near(realClock), realClock);
+const badClock = clockWith("not a time");
+check("test clock: not a time, the real clock", near(badClock), badClock);
 
 process.exit(failures ? 1 : 0);

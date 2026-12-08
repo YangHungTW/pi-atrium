@@ -73,6 +73,11 @@
 
 專案根目錄（設定檔的 `projectsRoot`，預設 `~/projects`，可以是多個）底下，每個 git repo 就是一個專案。
 
+**每個 office 一份資料**（atrium 用）：設定 `PI_ATRIUM_DATA=<資料夾>` 後，上表的狀態、看板、紀錄、事件、專案記憶、無專案任務、`impossible.json`、`atrium.json` 都改放在那個資料夾底下（`atrium-state/`、`board/`、`ledger/`、`memory/`、`tasks/`…），agent 的對話紀錄放 `sessions/`（啟動腳本會傳 `--session-dir` 給 pi），不再寫進 `~/.pi`。個別的環境變數（`PI_ATRIUM_BOARD`、`PI_ATRIUM_MEMORY`、`PI_ATRIUM_CONFIG`…）仍然優先；沒設定 `PI_ATRIUM_DATA` 時一切照舊。
+- `PI_ATRIUM_ENV=<檔案>`：這個 office 的 atrium.env（模型、帳號）。有設定但檔案不存在時，啟動腳本和 `pi-atrium` 都會以 `config_missing` 錯誤結束，不會改用 `~/.pi/atrium.env`。
+- `PI_ATRIUM_PI_BIN=<路徑>`：啟動腳本要執行的 pi（預設 PATH 上的 `pi`）。
+- 完整的對照表見 [docs/engine-protocol.md](docs/engine-protocol.md) 的〈資料位置〉。
+
 ### 設定檔
 
 `~/.pi/atrium.json`（環境變數 `PI_ATRIUM_CONFIG` 可以指到別的檔案）。沒有這個檔案就全部用預設；每個欄位都可以省略。
@@ -370,7 +375,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 489 項：權限規則 107 項、設定檔 43 項、引擎介面 97 項、行為 242 項
+npm test           # 598 項：provenflow 43 項，加上 test/run.sh 的 555 項（權限規則 107 項、設定檔 59 項、引擎介面 120 項、行為 269 項）
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
 ```
@@ -380,14 +385,15 @@ npm run lint:sh    # 需要 shellcheck
 | 測試 | 涵蓋 |
 | --- | --- |
 | `rules` | 64 條危險指令會被攔、43 條一般開發指令不會被誤攔 |
-| `config` | 設定檔：預設值、環境變數 > 設定檔 > 預設、寫錯或不認得的欄位會報錯、各處的資料夾從設定檔取值 |
-| `engine` | 引擎介面 `pi-atrium`：engine info、status、board、req get、events 的輸出符合 `docs/engine.schema.json`，錯誤的 exit code 與 JSON，`/status` 與 CLI 用同一份邏輯；每次狀態、關卡、PR 變化剛好一筆事件；`seq` 連續不重複（多個行程同時寫入也一樣），`--since-seq` 續接、同一毫秒的事件不漏、`--follow` 斷線後接回；schema 本身通過 2020-12 meta-schema（TypeBox） |
+| `config` | 設定檔：預設值、環境變數 > 設定檔 > 預設、寫錯或不認得的欄位會報錯、各處的資料夾從設定檔取值；`PI_ATRIUM_DATA` 推出的資料位置、個別環境變數優先、沒設定時照舊；測試時鐘 `PI_ATRIUM_TEST_CLOCK` 沒設定時用真正的時間 |
+| `engine` | 引擎介面 `pi-atrium`：engine info、status、board、req get、events 的輸出符合 `docs/engine.schema.json`，錯誤的 exit code 與 JSON，`/status` 與 CLI 用同一份邏輯；每次狀態、關卡、PR 變化剛好一筆事件；`seq` 連續不重複（多個行程同時寫入也一樣），`--since-seq` 續接、同一毫秒的事件不漏、`--follow` 斷線後接回；schema 本身通過 2020-12 meta-schema（TypeBox）；engine info 的 commit、stageKinds、pi.version，需求的 stages、index、total（目前關卡已不在流程裡時 index 是 null）；install.sh 只從 checkout 寫 COMMIT；`PI_ATRIUM_DATA` 的檔案只在該資料夾、`PI_ATRIUM_ENV` 缺檔回 `config_missing`、啟動腳本的 `--session-dir` 與 `PI_ATRIUM_PI_BIN` |
 | `security` | 角色的工具限制、機密檔、自我保護、記憶、紀錄 |
 | `approvals` | 確認視窗的核准與拒絕、閘門核准、worker 回報改成 follow-up |
 | `multi-project` | 總管、負責人、worktree、PR 環境順序、PR 大小、驗證、完成 |
 | `verification` | 合約、需求檢查與證據、驗證背壓（預設無上限、提醒等待數量、設了上限才擋）、回退次數、實驗與殺掉、指標、IMPOSSIBLE、選配的 herdr layout 切換 |
 | `tasks` | 無專案任務：開任務、助理交付、收下、要求修改、殺掉，以及助理的權限範圍 |
 | `admin` | 管理員：啟動前確認、每個寫入的 diff 與核准、備份、不能碰的位置、唯讀指令判斷、沒有 UI 時全部擋下 |
+| `baseline` | 現有行為的對照（給 provenflow 搬移時比對）：完整流程到 prod PR、殺掉、hook 被拒、背壓、無專案任務、多專案，六個情境各自比對事件序列、`engine status`、`engine board`、`engine req get`、看板 JSON 與工具回應，跟 `test/fixtures/baseline/` 逐位元組相同。時間用 `PI_ATRIUM_TEST_CLOCK` 固定；行為刻意改變時用 `BASELINE_UPDATE=1 npm test` 重新產生，再看 diff |
 
 `npm test` 會先用 `node --test` 跑 `packages/provenflow/test/`（流程核心的單元測試、儲存層一致性、golden 情境、邊界和 vendor 模擬），再跑上面這些。`npm run typecheck` 也涵蓋 `packages/provenflow`。
 

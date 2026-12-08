@@ -24,7 +24,7 @@ import { basename, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { ID_RE, isOpen, readReq, type Requirement, STATUS_LABEL, type Status, writeReq } from "./lib/board-store.ts";
-import { appendLedger, getRole, isWithin, TASKS_PROJECT, TASKS_ROOT } from "./lib/common.ts";
+import { appendLedger, clock, getRole, isWithin, TASKS_PROJECT, TASKS_ROOT } from "./lib/common.ts";
 import { dispatcherAddress, hcSend } from "./lib/herdr.ts";
 
 const KINDS = ["research", "files", "ops", "script", "admin", "other"] as const;
@@ -38,7 +38,7 @@ const KIND_LABEL: Record<(typeof KINDS)[number], string> = {
 };
 const TASK_STATUSES: Status[] = ["implementing", "blocked", "delivered", "cancelled"];
 
-function newId(title: string, now = new Date()): string {
+function newId(title: string, now = clock()): string {
 	const day = now.toISOString().slice(0, 10).replace(/-/g, "");
 	const words = title
 		.toLowerCase()
@@ -108,7 +108,7 @@ export default function tasks(pi: ExtensionAPI) {
 			if (existsSync(dir)) return text(`${dir} 已經存在，換一個 id。`);
 			mkdirSync(dir, { recursive: true });
 
-			const now = new Date().toISOString();
+			const now = clock().toISOString();
 			const done = (p.done ?? []).map((d) => d.trim()).filter(Boolean);
 			const r: Requirement = {
 				type: "task",
@@ -188,7 +188,7 @@ export default function tasks(pi: ExtensionAPI) {
 				return text("交付前要在任務資料夾寫 RESULT.md：結論、成果檔案、怎麼驗證的、還有什麼不確定。");
 			}
 			if (r.status === "delivered" && status === "implementing") r.rework = (r.rework ?? 0) + 1;
-			const now = new Date().toISOString();
+			const now = clock().toISOString();
 			r.status = status;
 			r.updated = now;
 			r.history.push({ ts: now, status, note: p.note, by: role });
@@ -210,7 +210,7 @@ export default function tasks(pi: ExtensionAPI) {
 			const r = readReq(TASKS_PROJECT, p.id);
 			if (!r || r.type !== "task") return text(`找不到任務 ${p.id}。`);
 			if (r.status !== "delivered") return text(`任務還沒交付（${STATUS_LABEL[r.status]}），不能收下。`);
-			const now = new Date().toISOString();
+			const now = clock().toISOString();
 			r.status = "done";
 			r.updated = now;
 			r.history.push({ ts: now, status: "done", note: "使用者確認收下", by: role });

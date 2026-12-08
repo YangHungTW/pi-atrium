@@ -1,7 +1,7 @@
 // Engine interface: bin/pi-atrium engine info / status / board / req get / events, checked against
 // docs/engine.schema.json, and /status sharing lib/engine.ts.
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const HOME = process.env.PIKIT_TEST_HOME;
@@ -12,12 +12,13 @@ const REPO = new URL("..", import.meta.url).pathname;
 
 rmSync(T, { recursive: true, force: true });
 mkdirSync(T, { recursive: true });
+writeFileSync(`${T}/atrium.env`, "# empty: defaults\n");
 for (const k of Object.keys(process.env)) if (k.startsWith("PI_ATRIUM_")) delete process.env[k];
 Object.assign(process.env, {
 	HOME,
 	PI_ATRIUM_BOARD: BOARD,
 	PI_ATRIUM_CONFIG: `${T}/atrium.json`,
-	PI_ATRIUM_ENV: `${T}/no-atrium.env`,
+	PI_ATRIUM_ENV: `${T}/atrium.env`, // an office's own: it must exist (missing: config_missing, below)
 	PI_ATRIUM_LEDGER: `${T}/ledger`,
 	PI_ATRIUM_EVENTS: `${T}/events.jsonl`,
 });
@@ -122,12 +123,16 @@ req("shop", "cart-two-prs", {
 	stage: { id: "staging-verify", name: "驗證 staging", type: "verify", who: "person" }, stages: { "staging-pr": { at: day(3), by: "owner", note: "pr" } },
 });
 req("shop", "half-verified", { status: "in_pr", spec, prs: { staging: pr(3), prod: pr(4) }, verified: { staging: day(4) } });
-req("shop", "plan-wait", { status: "plan_review", spec, stage: { id: "approve-1", name: "計畫", type: "approve", who: "person" } });
+req("shop", "plan-wait", {
+	status: "plan_review", spec, stage: { id: "approve-1", name: "計畫", type: "approve", who: "person" },
+	flow: [{ id: "approve-1", kind: "approve", name: "計畫" }, { id: "implement-2", kind: "implement", name: "實作" }, { id: "prod-pr", kind: "pr", name: "開 prod PR" }],
+});
 req("shop", "stuck-one", { status: "blocked", history: [{ ts: day(2), status: "blocked", note: "PR 太大，要拆", by: "owner" }] });
 req("shop", "exp-late", { spec: { ...spec, kind: "experiment", metric: "點擊率 > 2%", scope: "5%", killBy: "2026-11-01" } });
 req("shop", "gone-killed", { status: "killed", prs: { staging: pr(5) }, killed: { at: day(5), reason: "沒達標" } });
 req("_tasks", "20261207-report", { type: "task", status: "delivered", worktree: "/home/pi-tasks/20261207-report", owner: "assistant-1" });
-req("blog", "post-old", { status: "done", rework: 2 });
+const allDone = { at: day(4), by: "owner" };
+req("blog", "post-old", { status: "done", rework: 2, stages: { "staging-pr": allDone, "staging-verify": allDone, "prod-pr": allDone, "prod-merged": allDone } });
 
 // --- the CLI -------------------------------------------------------------------------------------
 function cli(...args) {
@@ -152,12 +157,88 @@ check(
 	info.stdout,
 );
 check("output is exactly one JSON line", info.stdout.endsWith("}\n") && info.stdout.trim().split("\n").length === 1, show(info.stdout));
+const { STAGE_TYPES } = await import("../extensions/lib/flow.ts");
+const head = spawnSync("git", ["-C", REPO, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+check("engine info: commit from git in a checkout", info.json?.commit === head && /^[0-9a-f]{40}$/.test(head), `${info.json?.commit} vs ${head}`);
+check("engine info: stageKinds are STAGE_TYPES", show(info.json?.stageKinds) === show(STAGE_TYPES), show(info.json?.stageKinds));
+check("engine info: TypeBox agrees", tbValid(info.json, "engineInfoOutput"));
+const FAKE_PI = `${T}/fake-pi`;
+writeFileSync(FAKE_PI, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "pi 9.8.7"; exit 0; fi\necho "$@" >> ${T}/fake-pi.args\n`);
+chmodSync(FAKE_PI, 0o755);
+const withPi = (bin) => spawnSync(join(REPO, "bin/pi-atrium"), ["engine", "info"], { encoding: "utf8", env: { ...process.env, PI_ATRIUM_PI_BIN: bin } });
+check("engine info: pi.version from PI_ATRIUM_PI_BIN", JSON.parse(withPi(FAKE_PI).stdout).pi.version === "9.8.7", withPi(FAKE_PI).stdout);
+check("engine info: pi.version null when there is no pi", JSON.parse(withPi(`${T}/no-such-pi`).stdout).pi.version === null);
+// installed by install.sh (test/run.sh did, into the test HOME): the copy has no .git, install.sh wrote COMMIT
+const installed = spawnSync(`${HOME}/.pi/atrium/bin/pi-atrium`, ["engine", "info"], { encoding: "utf8", env: process.env });
+check(
+	"engine info: commit from COMMIT when installed",
+	JSON.parse(installed.stdout || "{}").commit === readFileSync(`${HOME}/.pi/atrium/COMMIT`, "utf8").trim() && JSON.parse(installed.stdout).commit === head,
+	installed.stdout + installed.stderr,
+);
+// a plain copy (no .git of its own) inside another repo: install.sh must not write that repo's commit
+const OUTER = `${T}/outer-repo`;
+const COPY_HOME = `${T}/copy-home`;
+mkdirSync(`${COPY_HOME}/shim`, { recursive: true });
+cpSync(`${HOME}/shim/pi`, `${COPY_HOME}/shim/pi`, { verbatimSymlinks: true });
+spawnSync("sh", ["-c", "git init -q -b main && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m outer"], { cwd: (mkdirSync(OUTER, { recursive: true }), OUTER) });
+// what install.sh copies (the test folders live inside the repo, so entry by entry)
+for (const f of readdirSync(REPO)) {
+	if (!["node_modules", ".git", "test"].includes(f) && !f.startsWith(".test-work-")) cpSync(join(REPO, f), `${OUTER}/pi-atrium/${f}`, { recursive: true });
+}
+const copyInstall = spawnSync("bash", ["./install.sh", "--yes", "--skip-herdr"], {
+	cwd: `${OUTER}/pi-atrium`,
+	encoding: "utf8",
+	env: {
+		...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PI_ATRIUM_"))),
+		HOME: COPY_HOME, PATH: `${COPY_HOME}/shim:${process.env.PATH}`,
+		PI_ATRIUM_PROVIDER: "amazon-bedrock", AWS_PROFILE: "test", AWS_REGION: "us-east-1", PI_OWNER_MODEL: "test-owner", PI_WORKER_MODEL: "test-worker", PI_ATRIUM_PROJECTS_ROOT: `${T}/copy-projects`,
+	},
+});
+const outerHead = spawnSync("git", ["-C", `${OUTER}/pi-atrium`, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+check(
+	"install.sh: a copy without its own .git (inside another repo) writes no COMMIT",
+	copyInstall.status === 0 && /^[0-9a-f]{40}$/.test(outerHead) && existsSync(`${COPY_HOME}/.pi/atrium/bin/pi-atrium`) && !existsSync(`${COPY_HOME}/.pi/atrium/COMMIT`),
+	`${copyInstall.status} ${outerHead} ${copyInstall.stderr}${copyInstall.stdout.slice(-400)}`,
+);
+
+// PI_ATRIUM_ENV names a file that is not there: never fall back to ~/.pi's settings
+const missingEnv = spawnSync(join(REPO, "bin/pi-atrium"), ["engine", "info"], { encoding: "utf8", env: { ...process.env, PI_ATRIUM_ENV: `${T}/gone.env` } });
+const missingErr = (() => {
+	try {
+		return JSON.parse(missingEnv.stderr);
+	} catch {
+		return undefined;
+	}
+})();
+check(
+	"PI_ATRIUM_ENV missing: engine exits non-zero, stderr JSON config_missing, nothing on stdout",
+	missingEnv.status !== 0 && missingErr?.error?.kind === "config_missing" && missingErr.error.message.includes("gone.env") && missingEnv.stdout === "" && valid(missingErr, "error").length === 0,
+	`${missingEnv.status} ${missingEnv.stderr}`,
+);
+const owner = (env) => spawnSync(join(REPO, "bin/pi-owner"), ["hello"], { encoding: "utf8", env: { ...process.env, PI_ATRIUM_PI_BIN: FAKE_PI, ...env } });
+const ownerMissing = owner({ PI_ATRIUM_ENV: `${T}/gone.env` });
+check(
+	"PI_ATRIUM_ENV missing: the launcher stops too, config_missing, pi never started",
+	ownerMissing.status !== 0 && JSON.parse(ownerMissing.stderr || "{}").error?.kind === "config_missing" && !existsSync(`${T}/fake-pi.args`),
+	`${ownerMissing.status} ${ownerMissing.stderr}`,
+);
+
+// launchers: PI_ATRIUM_PI_BIN, and sessions under PI_ATRIUM_DATA
+const LAUNCH_DATA = `${T}/launch-data`;
+const launched = owner({ PI_ATRIUM_DATA: LAUNCH_DATA });
+const launchArgs = existsSync(`${T}/fake-pi.args`) ? readFileSync(`${T}/fake-pi.args`, "utf8").trim() : "";
+check("launcher: PI_ATRIUM_DATA adds --session-dir <data>/sessions", launched.status === 0 && launchArgs === `--session-dir ${LAUNCH_DATA}/sessions hello`, `${launched.status} ${launchArgs} ${launched.stderr}`);
+rmSync(`${T}/fake-pi.args`, { force: true });
+const plain = owner({ PI_ATRIUM_DATA: "" });
+check("launcher: no PI_ATRIUM_DATA, no --session-dir", plain.status === 0 && readFileSync(`${T}/fake-pi.args`, "utf8").trim() === "hello", readFileSync(`${T}/fake-pi.args`, "utf8"));
 
 const st = cli("status");
 const stErrs = valid(st.json, "statusOutput");
 check("status: exit 0, schema", st.code === 0 && stErrs.length === 0, st.stderr + show(stErrs));
 check("status: TypeBox agrees", tbValid(st.json, "statusOutput"));
 check("status: eventsSeq 0 before any event", st.json?.eventsSeq === 0, `${st.json?.eventsSeq}`);
+check("status: awaiting items carry the requirement kind", st.json?.awaiting.items.length === 3 && st.json.awaiting.items.every((i) => i.kind === "requirement"), show(st.json?.awaiting.items));
+check("engine status: the same as status", show({ ...cli("engine", "status").json, generatedAt: 0 }) === show({ ...cli("status").json, generatedAt: 0 }));
 check("status: awaiting counts PRs (2 + 1), with each PR", st.json?.awaiting.count === 3 && st.json.awaiting.items.map((i) => `${i.id} ${i.env}`).sort().join(",") === "cart-two-prs prod,cart-two-prs staging,half-verified prod", show(st.json?.awaiting));
 check("status: no limit by default", st.json?.awaiting.limit === null, show(st.json?.awaiting));
 check(
@@ -196,7 +277,67 @@ check(
 );
 check("req get: internal fields left out (evidence.dir)", r1 && !("dir" in r1.evidence) && r1.evidence.reqChecks.passed === 1, show(r1?.evidence));
 check("req get: history", show(rg.json?.history) === show([{ ts: day(1), status: "planning", note: "開始", by: "owner" }]), show(rg.json?.history));
+check(
+	"req get: stages from the project's flow when the requirement has none of its own (index, total)",
+	show(r1?.stages.map((s) => `${s.index} ${s.kind} ${s.id}`)) === show(["0 pr staging-pr", "1 verify staging-verify", "2 pr prod-pr", "3 wait prod-merged"]) && r1.index === 1 && r1.total === 4,
+	show(r1 && { stages: r1.stages, index: r1.index, total: r1.total }),
+);
+const pw = cli("engine", "req", "get", "shop/plan-wait").json?.requirement;
+check(
+	"engine req get: stages from the requirement's own flow",
+	show(pw?.stages) === show([{ id: "approve-1", kind: "approve", name: "計畫", index: 0 }, { id: "implement-2", kind: "implement", name: "實作", index: 1 }, { id: "prod-pr", kind: "pr", name: "開 prod PR", index: 2 }]) && pw.index === 0 && pw.total === 3,
+	show(pw),
+);
+const done = cli("req", "get", "blog/post-old").json?.requirement;
+check("req get: every stage done -> index equals total", done?.total === 4 && done.index === 4, show(done && [done.index, done.total]));
+// an older requirement (no flow of its own) whose project flow changed since: its stage is gone from the flow
+// (on the board only for this check, so the counts above and below stay as they are)
+req("blog", "flow-changed", { stage: { id: "implement-2", name: "實作", type: "implement", who: "owner" } });
+const moved = cli("engine", "req", "get", "blog/flow-changed");
+rmSync(`${BOARD}/blog/flow-changed.json`);
+check(
+	"req get: current stage no longer in the (changed) project flow -> index null, total > 0, schema",
+	moved.code === 0 && valid(moved.json, "reqGetOutput").length === 0 && moved.json.requirement.stage?.id === "implement-2" && moved.json.requirement.index === null && moved.json.requirement.total === 4 && !moved.json.requirement.stages.some((s) => s.id === "implement-2"),
+	show(moved.json?.requirement && { stage: moved.json.requirement.stage, index: moved.json.requirement.index, total: moved.json.requirement.total, stages: moved.json.requirement.stages.map((s) => s.id) }),
+);
+const fresh = cli("req", "get", "shop/stuck-one").json?.requirement;
+check("req get: not pointed at a stage yet -> the first stage not done", fresh?.index === 0 && fresh.total === 4, show(fresh && [fresh.index, fresh.total]));
+
+// PI_ATRIUM_DATA: one office's data, nothing in ~/.pi
+const OFFICE_HOME = `${T}/office-home`;
+const OFFICE = `${T}/office-data`;
+mkdirSync(OFFICE_HOME, { recursive: true });
+mkdirSync(OFFICE, { recursive: true });
+const officeEnv = {
+	...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PI_ATRIUM_"))),
+	HOME: OFFICE_HOME,
+	PI_ATRIUM_DATA: OFFICE,
+	PI_ATRIUM_ENV: `${T}/atrium.env`,
+};
+const seed = spawnSync(
+	process.execPath,
+	["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `const { writeReq } = await import(${show(join(REPO, "extensions/lib/board-store.ts"))});
+writeReq({ id: "office-req", project: "shop", projectPath: "/p/shop", title: "辦公室的需求", status: "planning", branch: "req/office-req", created: "2026-12-08T00:00:00.000Z", updated: "2026-12-08T00:00:00.000Z", prs: {}, verified: {}, history: [] });`],
+	{ encoding: "utf8", env: officeEnv },
+);
+const officeStatus = spawnSync(join(REPO, "bin/pi-atrium"), ["engine", "status"], { encoding: "utf8", env: officeEnv });
+const filesUnder = (d) => (existsSync(d) ? readdirSync(d, { recursive: true }).map(String) : []);
+check(
+	"PI_ATRIUM_DATA: engine status reads that office's board and events",
+	seed.status === 0 && officeStatus.status === 0 && JSON.parse(officeStatus.stdout).requirements.some((r) => r.id === "office-req") && JSON.parse(officeStatus.stdout).eventsSeq === 1,
+	seed.stderr + officeStatus.stdout + officeStatus.stderr,
+);
+check(
+	"PI_ATRIUM_DATA: the files are under it, nothing in ~/.pi",
+	filesUnder(OFFICE).includes("board/shop/office-req.json") && filesUnder(OFFICE).includes("atrium-state/events.jsonl") && !existsSync(`${OFFICE_HOME}/.pi`) && filesUnder(OFFICE_HOME).length === 0,
+	show({ data: filesUnder(OFFICE), home: filesUnder(OFFICE_HOME) }),
+);
+const before = filesUnder(OFFICE).sort().join();
+spawnSync(join(REPO, "bin/pi-atrium"), ["engine", "status"], { encoding: "utf8", env: { ...officeEnv, PI_ATRIUM_DATA: `${T}/office-empty` } });
+check("PI_ATRIUM_DATA: engine status on an empty office writes nothing anywhere", !existsSync(`${T}/office-empty`) && !existsSync(`${OFFICE_HOME}/.pi`) && filesUnder(OFFICE).sort().join() === before);
+check("board: every requirement has stages, index and total", bd.json?.requirements.every((r) => Array.isArray(r.stages) && "index" in r && typeof r.total === "number"));
 const task = cli("req", "get", "_tasks/20261207-report");
+check("req get: a task has no flow (stages [], index null, total 0)", show(task.json?.requirement.stages) === "[]" && task.json.requirement.index === null && task.json.requirement.total === 0);
 check("req get: tasks are kind task, missing fields null", task.json?.requirement.kind === "task" && task.json.requirement.spec === null && task.json.requirement.stage === null && valid(task.json, "reqGetOutput").length === 0, show(task.json));
 
 // --- errors --------------------------------------------------------------------------------------

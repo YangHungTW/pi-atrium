@@ -153,6 +153,11 @@ if [ "$SRC" != "$ATRIUM_HOME" ]; then
     find "$ATRIUM_HOME" -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +
     (cd "$SRC" && tar --exclude node_modules --exclude .git --exclude test --exclude '.test-work-*' -cf - .) | (cd "$ATRIUM_HOME" && tar -xf -)
   fi
+  # the commit `pi-atrium engine info` reports (the copy has no .git). Only from a checkout: SRC itself
+  # has .git (a file in a worktree). A plain copy inside another repo must not report that repo's commit.
+  if [ -e "$SRC/.git" ] && commit="$(git -C "$SRC" rev-parse HEAD 2>/dev/null)"; then
+    echo "$commit" >"$ATRIUM_HOME/COMMIT"
+  fi
 fi
 chmod +x "$ATRIUM_HOME"/bin/pi-*
 ok "檔案已複製"

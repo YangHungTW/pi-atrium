@@ -1,0 +1,105 @@
+## events
+{"seq":28,"ts":"2026-12-08T09:00:00.000Z","type":"req.created","project":"docs","id":"20261208-search","title":"搜尋","kind":"requirement"}
+{"seq":29,"ts":"2026-12-08T09:00:00.000Z","type":"req.stage","project":"docs","id":"20261208-search","stage":{"id":"staging-pr","name":"開 staging PR","type":"pr","who":"owner"}}
+
+## engine status
+exit 0
+{"protocol":1,"generatedAt":"2026-12-08T09:00:00.000Z","eventsSeq":29,"awaiting":{"count":1,"limit":1,"items":[{"project":"web","id":"20261208-login","kind":"requirement","title":"登入","env":"staging","url":"https://github.com/acme/shop/pull/3"}]},"attention":[{"kind":"verify","items":[{"project":"web","id":"20261208-login","title":"登入","detail":"staging https://github.com/acme/shop/pull/3"}]}],"requirements":[{"project":"blog","id":"20261208-deploy","kind":"requirement","title":"部署","status":"planning","statusLabel":"規劃中","open":true,"branch":"req/20261208-deploy","worktree":null,"projectPath":"<T>/projects/blog","owner":"t3","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"hook-1","name":"執行 git push origin HEAD:refs/heads/x","type":"hook","who":"owner"},"stages":[{"id":"hook-1","kind":"hook","name":"執行 git push origin HEAD:refs/heads/x","index":0},{"id":"main-pr","kind":"pr","name":"開 main PR","index":1}],"index":0,"total":2,"stagesDone":{},"spec":null,"prs":{},"verified":{},"awaiting":[],"evidence":null,"killed":null,"rework":0},{"project":"docs","id":"20261208-guide","kind":"requirement","title":"使用說明","status":"planning","statusLabel":"規劃中","open":true,"branch":"req/20261208-guide","worktree":null,"projectPath":"<T>/projects/docs","owner":"t5","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"staging-pr","name":"開 staging PR","type":"pr","who":"owner"},"stages":[{"id":"staging-pr","kind":"pr","name":"開 staging PR","index":0},{"id":"staging-verify","kind":"verify","name":"你驗證 staging","index":1},{"id":"prod-pr","kind":"pr","name":"開 prod PR","index":2},{"id":"prod-merged","kind":"wait","name":"prod PR merge","index":3}],"index":0,"total":4,"stagesDone":{},"spec":null,"prs":{},"verified":{},"awaiting":[],"evidence":null,"killed":null,"rework":0},{"project":"docs","id":"20261208-search","kind":"requirement","title":"搜尋","status":"planning","statusLabel":"規劃中","open":true,"branch":"req/20261208-search","worktree":"<T>/herdr-worktrees/docs/req-20261208-search","projectPath":"<T>/projects/docs","owner":"t5","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"staging-pr","name":"開 staging PR","type":"pr","who":"owner"},"stages":[{"id":"staging-pr","kind":"pr","name":"開 staging PR","index":0},{"id":"staging-verify","kind":"verify","name":"你驗證 staging","index":1},{"id":"prod-pr","kind":"pr","name":"開 prod PR","index":2},{"id":"prod-merged","kind":"wait","name":"prod PR merge","index":3}],"index":0,"total":4,"stagesDone":{},"spec":{"kind":"feature","goal":"能搜尋","guardrails":[],"done":["能搜尋"],"checks":[],"constraints":[]},"prs":{},"verified":{},"awaiting":[],"evidence":null,"killed":null,"rework":0},{"project":"web","id":"20261208-login","kind":"requirement","title":"登入","status":"in_pr","statusLabel":"PR 階段","open":true,"branch":"req/20261208-login","worktree":"<T>/herdr-worktrees/web/req-20261208-login","projectPath":"<T>/projects/web","owner":"t4","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"staging-verify","name":"你驗證 staging","type":"verify","who":"person"},"stages":[{"id":"staging-pr","kind":"pr","name":"開 staging PR","index":0},{"id":"staging-verify","kind":"verify","name":"你驗證 staging","index":1},{"id":"prod-pr","kind":"pr","name":"開 prod PR","index":2},{"id":"prod-merged","kind":"wait","name":"prod PR merge","index":3}],"index":1,"total":4,"stagesDone":{"staging-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/3"}},"spec":{"kind":"feature","goal":"能登入","guardrails":[],"done":["能登入"],"checks":[],"constraints":[]},"prs":{"staging":{"url":"https://github.com/acme/shop/pull/3","base":"staging","opened":"2026-12-08T09:00:00.000Z","lines":10,"files":1,"commit":"741ba39cc4188b1ebfffe00b76216c892a3ebb7b"}},"verified":{},"awaiting":["staging"],"evidence":{"at":"2026-12-08T09:00:00.000Z","commit":"741ba39cc4188b1ebfffe00b76216c892a3ebb7b","gate":true},"killed":null,"rework":0}]}
+
+## engine board --all
+exit 0
+{"protocol":1,"generatedAt":"2026-12-08T09:00:00.000Z","requirements":[{"project":"blog","id":"20261208-deploy","kind":"requirement","title":"部署","status":"planning","statusLabel":"規劃中","open":true,"branch":"req/20261208-deploy","worktree":null,"projectPath":"<T>/projects/blog","owner":"t3","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"hook-1","name":"執行 git push origin HEAD:refs/heads/x","type":"hook","who":"owner"},"stages":[{"id":"hook-1","kind":"hook","name":"執行 git push origin HEAD:refs/heads/x","index":0},{"id":"main-pr","kind":"pr","name":"開 main PR","index":1}],"index":0,"total":2,"stagesDone":{},"spec":null,"prs":{},"verified":{},"awaiting":[],"evidence":null,"killed":null,"rework":0},{"project":"docs","id":"20261208-guide","kind":"requirement","title":"使用說明","status":"planning","statusLabel":"規劃中","open":true,"branch":"req/20261208-guide","worktree":null,"projectPath":"<T>/projects/docs","owner":"t5","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"staging-pr","name":"開 staging PR","type":"pr","who":"owner"},"stages":[{"id":"staging-pr","kind":"pr","name":"開 staging PR","index":0},{"id":"staging-verify","kind":"verify","name":"你驗證 staging","index":1},{"id":"prod-pr","kind":"pr","name":"開 prod PR","index":2},{"id":"prod-merged","kind":"wait","name":"prod PR merge","index":3}],"index":0,"total":4,"stagesDone":{},"spec":null,"prs":{},"verified":{},"awaiting":[],"evidence":null,"killed":null,"rework":0},{"project":"docs","id":"20261208-search","kind":"requirement","title":"搜尋","status":"planning","statusLabel":"規劃中","open":true,"branch":"req/20261208-search","worktree":"<T>/herdr-worktrees/docs/req-20261208-search","projectPath":"<T>/projects/docs","owner":"t5","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"staging-pr","name":"開 staging PR","type":"pr","who":"owner"},"stages":[{"id":"staging-pr","kind":"pr","name":"開 staging PR","index":0},{"id":"staging-verify","kind":"verify","name":"你驗證 staging","index":1},{"id":"prod-pr","kind":"pr","name":"開 prod PR","index":2},{"id":"prod-merged","kind":"wait","name":"prod PR merge","index":3}],"index":0,"total":4,"stagesDone":{},"spec":{"kind":"feature","goal":"能搜尋","guardrails":[],"done":["能搜尋"],"checks":[],"constraints":[]},"prs":{},"verified":{},"awaiting":[],"evidence":null,"killed":null,"rework":0},{"project":"shop","id":"20261208-cart","kind":"requirement","title":"購物車","status":"killed","statusLabel":"已殺掉","open":false,"branch":"req/20261208-cart","worktree":"<T>/herdr-worktrees/shop/req-20261208-cart","projectPath":"<T>/projects/shop","owner":"t2","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"prod-merged","name":"prod PR merge","type":"wait","who":"owner"},"stages":[{"id":"approve-1","kind":"approve","name":"計畫","index":0},{"id":"implement","kind":"implement","name":"實作","index":1},{"id":"gate","kind":"gate","name":"檢查","index":2},{"id":"staging-pr","kind":"pr","name":"開 staging PR","index":3},{"id":"staging-verify","kind":"verify","name":"你驗證 staging","index":4},{"id":"prod-pr","kind":"pr","name":"開 prod PR","index":5},{"id":"prod-merged","kind":"wait","name":"prod PR merge","index":6}],"index":6,"total":7,"stagesDone":{"approve-1":{"at":"2026-12-08T09:00:00.000Z","by":"dispatcher","note":"使用者核准"},"implement":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"購物車完成"},"gate":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"檢查通過 @ 9f1f60ad"},"staging-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/1"},"staging-verify":{"at":"2026-12-08T09:00:00.000Z","by":"dispatcher"},"prod-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/2"}},"spec":{"kind":"feature","goal":"使用者能把商品放進購物車","guardrails":["不改結帳"],"done":["能加入與移除商品"],"checks":["test -f cart.rb"],"constraints":["真正：無"]},"prs":{"staging":{"url":"https://github.com/acme/shop/pull/1","base":"staging","opened":"2026-12-08T09:00:00.000Z","lines":20,"files":1,"commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"},"prod":{"url":"https://github.com/acme/shop/pull/2","base":"main","opened":"2026-12-08T09:00:00.000Z","lines":20,"files":1,"commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"}},"verified":{"staging":"2026-12-08T09:00:00.000Z"},"awaiting":[],"evidence":{"at":"2026-12-08T09:00:00.000Z","commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d","gate":true,"reqChecks":{"passed":1,"total":1}},"killed":{"at":"2026-12-08T09:00:00.000Z","reason":"改用第三方購物車"},"rework":0},{"project":"web","id":"20261208-login","kind":"requirement","title":"登入","status":"in_pr","statusLabel":"PR 階段","open":true,"branch":"req/20261208-login","worktree":"<T>/herdr-worktrees/web/req-20261208-login","projectPath":"<T>/projects/web","owner":"t4","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"staging-verify","name":"你驗證 staging","type":"verify","who":"person"},"stages":[{"id":"staging-pr","kind":"pr","name":"開 staging PR","index":0},{"id":"staging-verify","kind":"verify","name":"你驗證 staging","index":1},{"id":"prod-pr","kind":"pr","name":"開 prod PR","index":2},{"id":"prod-merged","kind":"wait","name":"prod PR merge","index":3}],"index":1,"total":4,"stagesDone":{"staging-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/3"}},"spec":{"kind":"feature","goal":"能登入","guardrails":[],"done":["能登入"],"checks":[],"constraints":[]},"prs":{"staging":{"url":"https://github.com/acme/shop/pull/3","base":"staging","opened":"2026-12-08T09:00:00.000Z","lines":10,"files":1,"commit":"741ba39cc4188b1ebfffe00b76216c892a3ebb7b"}},"verified":{},"awaiting":["staging"],"evidence":{"at":"2026-12-08T09:00:00.000Z","commit":"741ba39cc4188b1ebfffe00b76216c892a3ebb7b","gate":true},"killed":null,"rework":0}]}
+
+## engine req get docs/20261208-search
+exit 0
+{"protocol":1,"requirement":{"project":"docs","id":"20261208-search","kind":"requirement","title":"搜尋","status":"planning","statusLabel":"規劃中","open":true,"branch":"req/20261208-search","worktree":"<T>/herdr-worktrees/docs/req-20261208-search","projectPath":"<T>/projects/docs","owner":"t5","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"staging-pr","name":"開 staging PR","type":"pr","who":"owner"},"stages":[{"id":"staging-pr","kind":"pr","name":"開 staging PR","index":0},{"id":"staging-verify","kind":"verify","name":"你驗證 staging","index":1},{"id":"prod-pr","kind":"pr","name":"開 prod PR","index":2},{"id":"prod-merged","kind":"wait","name":"prod PR merge","index":3}],"index":0,"total":4,"stagesDone":{},"spec":{"kind":"feature","goal":"能搜尋","guardrails":[],"done":["能搜尋"],"checks":[],"constraints":[]},"prs":{},"verified":{},"awaiting":[],"evidence":null,"killed":null,"rework":0},"history":[{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"n","by":"owner"},{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"寫下完成定義","by":"owner"},{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"worktree：<T>/herdr-worktrees/docs/req-20261208-search（req/20261208-search，從 origin/main）","by":"owner"}]}
+
+## board docs/20261208-search.json
+{
+  "id": "20261208-search",
+  "project": "docs",
+  "projectPath": "<T>/projects/docs",
+  "title": "搜尋",
+  "status": "planning",
+  "branch": "req/20261208-search",
+  "owner": "t5",
+  "created": "2026-12-08T09:00:00.000Z",
+  "updated": "2026-12-08T09:00:00.000Z",
+  "prs": {},
+  "verified": {},
+  "history": [
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "n",
+      "by": "owner"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "寫下完成定義",
+      "by": "owner"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "worktree：<T>/herdr-worktrees/docs/req-20261208-search（req/20261208-search，從 origin/main）",
+      "by": "owner"
+    }
+  ],
+  "flow": [
+    {
+      "id": "staging-pr",
+      "kind": "pr",
+      "name": "開 staging PR"
+    },
+    {
+      "id": "staging-verify",
+      "kind": "verify",
+      "name": "你驗證 staging"
+    },
+    {
+      "id": "prod-pr",
+      "kind": "pr",
+      "name": "開 prod PR"
+    },
+    {
+      "id": "prod-merged",
+      "kind": "wait",
+      "name": "prod PR merge"
+    }
+  ],
+  "stage": {
+    "id": "staging-pr",
+    "name": "開 staging PR",
+    "type": "pr",
+    "who": "owner"
+  },
+  "spec": {
+    "kind": "feature",
+    "goal": "能搜尋",
+    "guardrails": [],
+    "done": [
+      "能搜尋"
+    ],
+    "checks": [],
+    "constraints": []
+  },
+  "worktree": "<T>/herdr-worktrees/docs/req-20261208-search"
+}
+
+## tools
+[0] 已更新 docs/20261208-search → 規劃中。已回報給 t1
+這個需求的流程：
+▶ 開 staging PR（staging-pr，負責人）
+· 你驗證 staging（staging-verify，你決定）
+· 開 prod PR（prod-pr，負責人）
+· prod PR merge（prod-merged，負責人）
+[1] 已寫下完成定義：<T>/projects/docs/.pi-task/req/20261208-search/REQ.md
+沒有自動檢查：驗證只能靠 review 與人工確認。
+[2] 已建立 worktree：<T>/herdr-worktrees/docs/req-20261208-search
+分支：req/20261208-search（從 origin/main），已在 Herdr App 開好 space
+[3] 驗證佇列已滿：已有 1 個 PR 在等使用者驗證（上限 1），先不開新的。已通知總管。等有空位再呼叫 open_pr；這段期間可以處理其他需求的規劃或實作。
+[4] 等你驗證：1
+■ 等你驗證的 PR（1）
+  • [web] 20261208-login　登入：staging https://github.com/acme/shop/pull/3

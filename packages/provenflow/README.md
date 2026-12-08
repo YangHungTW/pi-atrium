@@ -66,9 +66,13 @@ step(state, command, env: { now, newId }) → { state, events, effects, reply }
 
 ## Event
 
-協定 1 既有的事件，名稱和欄位都不變：
+pi-atrium 協定 1 既有的事件（`docs/engine-protocol.md`），名稱和欄位都不變：
 
-`req.created`、`req.status`、`req.stage`、`pr.opened`、`pr.verified`、`awaiting.changed`、`attention`、`confirm.asked`、`confirm.withdrawn`、`pr.prepared`、`merge.requested`、`close.requested`、`usage`。
+`req.created`、`req.status`、`req.stage`、`pr.opened`、`pr.verified`、`awaiting.changed`。
+
+已和 atrium 定案、尚未在 pi-atrium 實作的事件（`docs/engine-protocol.md` 還沒有，實作時才加進去）：
+
+`attention`、`confirm.asked`、`confirm.withdrawn`、`pr.prepared`、`merge.requested`、`close.requested`、`usage`。
 
 新增的事件（屬於相容的新增）：
 - `confirm.answered{ id, choice, by, note? }`

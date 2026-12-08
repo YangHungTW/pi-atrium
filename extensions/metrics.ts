@@ -14,7 +14,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { CLOSED, listReqs, type Requirement } from "./lib/board-store.ts";
-import { getRole } from "./lib/common.ts";
+import { clock, getRole } from "./lib/common.ts";
 import { loadProject } from "./lib/project.ts";
 
 const HOUR = 3_600_000;
@@ -46,7 +46,7 @@ export interface Signals {
 	killed: number;
 }
 
-export function computeSignals(reqs: Requirement[], days: number, now = Date.now()): Omit<Signals, "reverts"> {
+export function computeSignals(reqs: Requirement[], days: number, now = clock().getTime()): Omit<Signals, "reverts"> {
 	const since = now - days * 24 * HOUR;
 	const recent = reqs.filter((r) => Date.parse(r.updated) >= since);
 	// reached the person for checking: a PR was opened, or a task was delivered

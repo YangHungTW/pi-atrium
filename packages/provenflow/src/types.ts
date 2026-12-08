@@ -192,7 +192,10 @@ export interface AttentionItem {
 export const SEVERITIES = ["info", "warning", "error"] as const;
 export type Severity = (typeof SEVERITIES)[number];
 
-/** Protocol-1 events, then the additions. Field names follow docs/engine-protocol.md. */
+/**
+ * pi-atrium's protocol-1 events (docs/engine-protocol.md: req.*, pr.opened, pr.verified, awaiting.changed),
+ * then those agreed with atrium but not yet in pi-atrium (attention ... usage), then the additions.
+ */
 export type FlowEvent =
 	| { type: "req.created"; project: string; id: string; title: string; kind: "requirement" | "task" }
 	| { type: "req.status"; project: string; id: string; from: string; to: string; note: string }

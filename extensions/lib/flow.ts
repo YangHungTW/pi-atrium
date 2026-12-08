@@ -27,7 +27,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { appendLedger, STATE_DIR } from "./common.ts";
+import { appendLedger, clock, STATE_DIR } from "./common.ts";
 import type { Requirement } from "./board-store.ts";
 import type { Environment } from "./project.ts";
 
@@ -231,13 +231,14 @@ export function currentStage(r: Requirement, stages: Stage[]): Stage | undefined
 /** Mark a stage done and move the requirement's pointer to the next one. */
 export function completeStage(r: Requirement, stages: Stage[], s: Stage, by: string, note?: string): Stage | undefined {
 	r.stages ??= {};
-	r.stages[s.id] = { at: new Date().toISOString(), by, ...(note ? { note } : {}) };
+	r.stages[s.id] = { at: clock().toISOString(), by, ...(note ? { note } : {}) };
 	return pointTo(r, stages);
 }
 
 /** Point the requirement at its first stage not done; returns that stage. */
 export function pointTo(r: Requirement, stages: Stage[]): Stage | undefined {
 	const next = currentStage(r, stages);
+	r.flow = stages.map((s) => ({ id: s.id, kind: s.type, name: stageName(s) }));
 	r.stage = next ? { id: next.id, name: stageName(next), type: next.type, who: WHO[next.type] } : undefined;
 	return next;
 }

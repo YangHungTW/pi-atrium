@@ -169,3 +169,25 @@ export function matchesGlob(path: string, glob: string): boolean {
 	);
 	return re.test(path) || (!glob.includes("/") && re.test(basename(path)));
 }
+
+/**
+ * The flow written in <dir>/.pi/project.json (or .pi-task/project.json), else the default one for its
+ * environments; undefined when the settings cannot be read. Synchronous and without git, for the
+ * engine (bin/pi-atrium), which reads requirements recorded before they kept their own flow.
+ */
+export function projectFlowSync(dir: string): Stage[] | undefined {
+	const file = candidates(dir, undefined, "project.json").find((f) => existsSync(f));
+	let raw: { environments?: unknown; flow?: unknown } = {};
+	if (file) {
+		try {
+			raw = JSON.parse(readFileSync(file, "utf8")) as typeof raw;
+		} catch {
+			return undefined;
+		}
+	}
+	if (raw.flow !== undefined) {
+		const parsed = parseFlow(raw.flow);
+		return "error" in parsed ? undefined : parsed.stages;
+	}
+	return defaultFlow(validEnvs(raw.environments) ?? DEFAULT_ENVIRONMENTS);
+}

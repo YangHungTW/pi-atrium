@@ -67,7 +67,7 @@
       "type": "object",
       "required": [
         "project", "id", "kind", "title", "status", "statusLabel", "open", "branch", "worktree", "projectPath", "owner",
-        "created", "updated", "stage", "stagesDone", "spec", "prs", "verified", "awaiting", "evidence", "killed", "rework"
+        "created", "updated", "stage", "stages", "index", "total", "stagesDone", "spec", "prs", "verified", "awaiting", "evidence", "killed", "rework"
       ],
       "properties": {
         "project": { "$ref": "#/$defs/project" },
@@ -84,6 +84,26 @@
         "created": { "$ref": "#/$defs/timestamp" },
         "updated": { "$ref": "#/$defs/timestamp" },
         "stage": { "oneOf": [{ "$ref": "#/$defs/stage" }, { "type": "null" }] },
+        "stages": {
+          "description": "the whole flow, in order; empty for tasks",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "kind", "name", "index"],
+            "properties": {
+              "id": { "type": "string" },
+              "kind": { "type": "string", "description": "one of engine info's stageKinds" },
+              "name": { "type": "string" },
+              "index": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "index": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "index of the current stage in stages; equal to total once every stage is done; null in two cases: there is no flow (tasks, total 0), or the current stage is not in stages (an older requirement whose project flow changed since; total above 0)"
+        },
+        "total": { "type": "integer", "minimum": 0, "description": "number of stages" },
         "stagesDone": {
           "type": "object",
           "additionalProperties": {
@@ -122,10 +142,11 @@
     },
     "awaitingItem": {
       "type": "object",
-      "required": ["project", "id", "title", "env", "url"],
+      "required": ["project", "id", "kind", "title", "env", "url"],
       "properties": {
         "project": { "$ref": "#/$defs/project" },
         "id": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["requirement", "task"] },
         "title": { "type": "string" },
         "env": { "type": "string" },
         "url": { "type": "string" }
@@ -145,7 +166,7 @@
           "properties": {
             "kind": {
               "type": "string",
-              "description": "usage (exit 2), not_found (3), protocol (4), unsupported (5), io (1), internal (1). Unknown kinds count as internal."
+              "description": "usage (exit 2), not_found (3), protocol (4), unsupported (5), config_missing (6: PI_ATRIUM_ENV names a missing file), io (1), internal (1). Unknown kinds count as internal."
             },
             "message": { "type": "string" }
           }
@@ -156,11 +177,23 @@
     "engineInfoOutput": {
       "title": "stdout of `pi-atrium engine info`",
       "type": "object",
-      "required": ["protocol", "engine", "version", "protocols", "capabilities"],
+      "required": ["protocol", "engine", "version", "commit", "protocols", "capabilities", "stageKinds", "pi"],
       "properties": {
         "protocol": { "$ref": "#/$defs/protocol" },
         "engine": { "type": "string" },
         "version": { "type": "string" },
+        "commit": { "type": ["string", "null"], "pattern": "^[0-9a-f]{7,64}$", "description": "pi-atrium commit; null when unknown" },
+        "stageKinds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "uniqueItems": true,
+          "description": "flow stage types: approve, implement, gate, hook, pr, verify, wait (more may be added)"
+        },
+        "pi": {
+          "type": "object",
+          "required": ["version"],
+          "properties": { "version": { "type": ["string", "null"], "description": "version of pi the launchers run; null when unknown" } }
+        },
         "protocols": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1 },
         "capabilities": {
           "type": "array",

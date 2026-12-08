@@ -15,8 +15,10 @@
  * the whole file is then left out (a wrong environment variable: that variable only), and the
  * error is shown at session start.
  * Models and AWS stay in atrium.env, which the launchers (bash) read.
- * Where the data lives (PI_ATRIUM_BOARD, _LEDGER, _STATE...) and the role stay environment-only:
- * they are set by the launchers and the tests, not by the person.
+ * Where the data lives (PI_ATRIUM_DATA, or PI_ATRIUM_BOARD, _LEDGER, _STATE...) and the role stay
+ * environment-only: they are set by the launchers, atrium and the tests, not in this file.
+ * With PI_ATRIUM_DATA (one office's data root) this file defaults to <PI_ATRIUM_DATA>/atrium.json and
+ * tasksRoot to <PI_ATRIUM_DATA>/tasks.
  */
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -61,16 +63,35 @@ export const ENV_VARS = {
 
 type Env = Record<string, string | undefined>;
 
-export function configFile(env: Env = process.env): string {
-	return expand(env.PI_ATRIUM_CONFIG || join(homedir(), ".pi", "atrium.json"));
+/**
+ * One office's data root (PI_ATRIUM_DATA): state, board, ledger, memory, tasks, impossible.json,
+ * atrium.json and pi's sessions all live under it. undefined: not set, everything under ~/.pi as before.
+ */
+export function dataDir(env: Env = process.env): string | undefined {
+	const v = env.PI_ATRIUM_DATA?.trim();
+	return v ? resolve(expand(v)) : undefined;
 }
 
-export function defaults(): AtriumConfig {
+/**
+ * Where a piece of pi-atrium data lives: its own variable if set, else `name` under PI_ATRIUM_DATA,
+ * else `home` (the place under ~ it always had).
+ */
+export function dataPath(own: string | undefined, name: string, home: string, env: Env = process.env): string {
+	if (own) return expand(own);
+	const data = dataDir(env);
+	return data ? join(data, name) : home;
+}
+
+export function configFile(env: Env = process.env): string {
+	return dataPath(env.PI_ATRIUM_CONFIG, "atrium.json", join(homedir(), ".pi", "atrium.json"), env);
+}
+
+export function defaults(env: Env = process.env): AtriumConfig {
 	return {
 		backpressure: { maxAwaiting: null, remindAt: 1 },
 		projectsRoot: [join(homedir(), "projects")],
 		worktrees: null,
-		tasksRoot: join(homedir(), "pi-tasks"),
+		tasksRoot: dataPath(undefined, "tasks", join(homedir(), "pi-tasks"), env),
 		adminZones: [],
 		herdr: { layout: null },
 	};
@@ -79,7 +100,7 @@ export function defaults(): AtriumConfig {
 /** Read the settings. Never throws: errors come back in `error`. */
 export function loadConfig(env: Env = process.env): LoadedConfig {
 	const file = configFile(env);
-	const config = defaults();
+	const config = defaults(env);
 	const errors: string[] = [];
 
 	let raw: string | undefined;

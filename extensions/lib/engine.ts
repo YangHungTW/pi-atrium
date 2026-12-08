@@ -6,8 +6,9 @@
  * Read-only: nothing here writes the board, starts an agent or calls a PR platform.
  * No pi imports: bin/pi-atrium runs it with plain node.
  */
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	awaitingPerson,
@@ -22,8 +23,11 @@ import {
 	STATUS_LABEL,
 	type Status,
 } from "./board-store.ts";
+import { clock } from "./common.ts";
 import { config } from "./config.ts";
 import { lastSeq, type StoredEvent } from "./events.ts";
+import { STAGE_TYPES, stageName } from "./flow.ts";
+import { projectFlowSync } from "./project.ts";
 
 export const PROTOCOL = 1;
 export const PROTOCOLS = [PROTOCOL] as const;
@@ -47,6 +51,14 @@ export interface EngineRequirement {
 	created: string;
 	updated: string;
 	stage: { id: string; name: string; type: string; who: "person" | "owner" } | null;
+	/** The whole flow, in order (empty for tasks, which have none). */
+	stages: EngineStage[];
+	/**
+	 * Index of the current stage in `stages`; `total` once every stage is done. null without a flow
+	 * (tasks), or when the current stage is not in the flow (total is then above 0).
+	 */
+	index: number | null;
+	total: number;
 	stagesDone: Record<string, { at: string; by: string; note?: string }>;
 	spec: Spec | null;
 	prs: Record<string, PrInfo>;
@@ -55,6 +67,14 @@ export interface EngineRequirement {
 	evidence: { at: string; commit: string; gate: boolean; reqChecks?: { passed: number; total: number } } | null;
 	killed: { at: string; reason: string } | null;
 	rework: number;
+}
+
+export interface EngineStage {
+	id: string;
+	/** The stage type: one of engine info's stageKinds. */
+	kind: string;
+	name: string;
+	index: number;
 }
 
 export type AttentionKind = "verify" | "overdue_experiment" | "accept" | "approve" | "plan_review" | "blocked";
@@ -84,7 +104,16 @@ export interface EngineStatus {
 // --- queries --------------------------------------------------------------------------
 
 export function engineInfo() {
-	return { protocol: PROTOCOL, engine: "pi-atrium", version: packageVersion(), protocols: [...PROTOCOLS], capabilities: [...CAPABILITIES] };
+	return {
+		protocol: PROTOCOL,
+		engine: "pi-atrium",
+		version: packageVersion(),
+		commit: commit(),
+		protocols: [...PROTOCOLS],
+		capabilities: [...CAPABILITIES],
+		stageKinds: [...STAGE_TYPES],
+		pi: { version: piVersion() },
+	};
 }
 
 /** What waits for the person (awaiting PRs, attention) and the board. `all` adds closed requirements to `requirements` only. */
@@ -96,7 +125,7 @@ export function engineStatus(reqs: Requirement[], { all = false, eventsSeq = las
 	const prs = awaitingPrs(reqs);
 	return {
 		protocol: PROTOCOL,
-		generatedAt: new Date().toISOString(),
+		generatedAt: clock().toISOString(),
 		eventsSeq,
 		awaiting: { count: prs.length, limit: config().backpressure.maxAwaiting, items: prs },
 		attention: attention(reqs),
@@ -105,7 +134,7 @@ export function engineStatus(reqs: Requirement[], { all = false, eventsSeq = las
 }
 
 export function engineBoard(reqs: Requirement[], { all = false } = {}) {
-	return { protocol: PROTOCOL, generatedAt: new Date().toISOString(), requirements: (all ? reqs : reqs.filter(isOpen)).map(toEngineRequirement) };
+	return { protocol: PROTOCOL, generatedAt: clock().toISOString(), requirements: (all ? reqs : reqs.filter(isOpen)).map(toEngineRequirement) };
 }
 
 /** undefined when there is no such requirement. */
@@ -179,8 +208,31 @@ export function toEngineEvent(e: StoredEvent): EngineEvent {
 
 // --- normalizing ----------------------------------------------------------------------
 
+/** The requirement's flow: its own snapshot, else the project's settings (older requirements); none for tasks. */
+function flowOf(r: Requirement): EngineStage[] {
+	if (r.type === "task") return [];
+	const flow = r.flow ?? projectFlowSync(r.projectPath)?.map((s) => ({ id: s.id, kind: s.type, name: stageName(s) })) ?? [];
+	return flow.map((s, index) => ({ id: s.id, kind: s.kind, name: s.name, index }));
+}
+
+/**
+ * Where the requirement is in its flow. null in two cases: there is no flow (tasks), or its current
+ * stage is not in the flow (an older requirement without a snapshot, whose project's flow changed since).
+ */
+function stageIndex(r: Requirement, stages: EngineStage[]): number | null {
+	if (!stages.length) return null;
+	if (r.stage) {
+		const i = stages.findIndex((s) => s.id === r.stage!.id);
+		return i < 0 ? null : i;
+	}
+	// not pointed yet, or finished: the first stage not done
+	const i = stages.findIndex((s) => !r.stages?.[s.id]);
+	return i < 0 ? stages.length : i;
+}
+
 /** The board file as the protocol shows it: every field present, internal ones left out. */
 export function toEngineRequirement(r: Requirement): EngineRequirement {
+	const stages = flowOf(r);
 	return {
 		project: r.project,
 		id: r.id,
@@ -196,6 +248,9 @@ export function toEngineRequirement(r: Requirement): EngineRequirement {
 		created: r.created,
 		updated: r.updated,
 		stage: r.stage ? { id: r.stage.id, name: r.stage.name, type: r.stage.type, who: r.stage.who } : null,
+		stages,
+		index: stageIndex(r, stages),
+		total: stages.length,
 		stagesDone: r.stages ?? {},
 		spec: r.spec ?? null,
 		prs: r.prs,
@@ -209,9 +264,56 @@ export function toEngineRequirement(r: Requirement): EngineRequirement {
 	};
 }
 
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+/** The pi-atrium commit: COMMIT (written by install.sh), else git in a checkout, else null. */
+function commit(): string | null {
+	try {
+		const c = readFileSync(join(ROOT, "COMMIT"), "utf8").trim();
+		if (/^[0-9a-f]{7,64}$/.test(c)) return c;
+	} catch {
+		// not installed by install.sh
+	}
+	if (!existsSync(join(ROOT, ".git"))) return null; // never a repository around the install folder
+	try {
+		const c = execFileSync("git", ["-C", ROOT, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim();
+		return /^[0-9a-f]{7,64}$/.test(c) ? c : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The version of pi the launchers run (PI_ATRIUM_PI_BIN, else pi on PATH): from its package.json
+ * when it is the pi package, else what `<pi> --version` prints; null when neither works.
+ */
+function piVersion(): string | null {
+	const bin = process.env.PI_ATRIUM_PI_BIN || "pi";
+	const found = bin.includes("/") ? bin : (process.env.PATH ?? "").split(delimiter).map((d) => join(d, bin)).find((p) => existsSync(p));
+	if (!found) return null;
+	try {
+		let dir = dirname(realpathSync(found));
+		for (let i = 0; i < 6; i++, dir = dirname(dir)) {
+			const pkg = join(dir, "package.json");
+			if (!existsSync(pkg)) continue;
+			const p = JSON.parse(readFileSync(pkg, "utf8")) as { name?: unknown; version?: unknown };
+			if (typeof p.name === "string" && p.name.endsWith("/pi-coding-agent") && typeof p.version === "string") return p.version;
+			break; // another package: ask the binary
+		}
+	} catch {
+		// unreadable: ask the binary
+	}
+	try {
+		const out = execFileSync(found, ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
+		return /\d+\.\d+\.\d+[\w.+-]*/.exec(out)?.[0] ?? null;
+	} catch {
+		return null;
+	}
+}
+
 function packageVersion(): string {
 	try {
-		const pkg = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "package.json");
+		const pkg = join(ROOT, "package.json");
 		return String((JSON.parse(readFileSync(pkg, "utf8")) as { version?: unknown }).version ?? "unknown");
 	} catch {
 		return "unknown";
