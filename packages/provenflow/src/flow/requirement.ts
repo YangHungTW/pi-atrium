@@ -19,20 +19,6 @@ export const STATUSES = [
 export type Status = (typeof STATUSES)[number];
 export const CLOSED: readonly Status[] = ["done", "killed", "cancelled"];
 
-export const STATUS_LABEL: Record<Status, string> = {
-	queued: "排隊中（等空出位置）",
-	planning: "規劃中",
-	plan_review: "計畫待你確認",
-	implementing: "實作中",
-	verifying: "驗證中（檢查 / review）",
-	in_pr: "PR 階段",
-	delivered: "已交付，等你確認收下",
-	blocked: "卡住，需要你決定",
-	done: "完成",
-	killed: "已殺掉",
-	cancelled: "已取消",
-};
-
 export interface PrInfo {
 	url: string;
 	base: string;

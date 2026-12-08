@@ -15,7 +15,7 @@ step(state, command, env: { now, newId }) → { state, events, effects, reply }
 
 ## 目前的範圍（骨架）
 
-已實作：確認（ask）的開、答、撤回，以及宿主依政策自動核准；effect 結果的回報；等你處理的事（attention）；等待數量（awaiting）。需求（Flow）和計畫（Plan，DAG）的規則之後再搬進來，型別已經先定好。
+已實作：確認（ask）的開、答、撤回，以及宿主依政策自動核准；effect 結果的回報；等你處理的事（attention）；等待數量（awaiting）；需求流程（`src/flow/`，見〈需求流程〉）。計畫（Plan，DAG）的規則之後再搬進來，型別已經先定好。
 
 ## 規則（`test/boundary.test.ts` 會檢查）
 
@@ -210,6 +210,49 @@ atrium 的 10 個 fixture（atrium main `c2627d0` 的 `test/fixtures/flow-golden
 - 每組補上宿主的 `report` step，例如 verify、gate、合併、land 的結果。
 - atrium 提供 `project(before, after)`，產生 `plan`、`item`、`verify`、`land`、`pr.*` 這些列。
 - i 的 `{"on":"land","result":"refused",…}` 由宿主的守門決定，用 `report` 回報 `git.land` 失敗，再由 projector 從核心記下的結果產生。
+
+## 需求流程（`src/flow/`）：核心只回傳代碼
+
+`src/flow/` 放的是從 pi-atrium 搬進來的需求流程規則，從套件入口以 `flow` 匯出：關卡、board 寫入代表的事件、等你處理的事、engine 的顯示格式。
+
+**核心只回傳代碼，不放給人看的文字。** 需要給人看的地方，核心會回傳 `{ code, …值 }`（型別 `FlowMessage`，見 `src/flow/messages.ts`），由宿主決定怎麼寫成文字。pi-atrium 的寫法在 `extensions/lib/flow-text.ts`，內容跟搬家前一字不差。`test/flow-rules.test.ts` 會確認 `src/` 的程式碼（註解除外）沒有任何中日韓文字。
+
+用法有兩種：
+
+- 函式直接回傳代碼：`stageName(s)`、`blockedBy(r, stages, target)`，還有 `parseFlow(raw)` 回傳的 `{ error }`。
+- 函式要產生存起來或顯示的字串時，宿主傳入 `say: (m: FlowMessage) => string`：
+  - `pointTo(r, stages, say)` 和 `completeStage(…, at, say, note?)`：需求上記錄的關卡名稱；
+  - `toEngineRequirement(r, projectFlow, say)`：`statusLabel`；
+  - `attention(reqs, daysLeft, say)`：`detail`。
+
+時間也一樣由宿主決定：`overdueExperiment(r, daysLeft)` 和 `attention` 拿的是宿主算好的天數，型別是 `DaysLeft = (date) => number`，表示到那天結束還有幾天，過了就是負的。哪個時區、一天在哪裡結束，由宿主決定，核心不碰時鐘，也不碰時區。pi-atrium 照舊用本地時間的 23:59:59 計算（`extensions/lib/board-store.ts` 的 `daysUntil`）。
+
+代碼清單：`FLOW_MESSAGE_CODES` 會列出全部代碼。`FlowMessage` 新增代碼卻漏列時，型別檢查會失敗。
+
+| 代碼 | 值 | 用在 |
+|---|---|---|
+| `stage.label` | `label` | 關卡名稱：關卡自己寫的 label |
+| `stage.pr`、`stage.verify`、`stage.wait`、`stage.hook` | `name`、`env`、`pr`、`run` | 關卡名稱：依類型 |
+| `stage.type` | `type` | 關卡名稱：approve、implement、gate 用類型的名稱 |
+| `flow.preset` | `preset` | parseFlow：flow 寫成預設名稱（還沒支援） |
+| `flow.empty` | — | parseFlow：不是陣列，或陣列是空的 |
+| `flow.not_object` | `at` | parseFlow：第 `at` 個關卡（從 1 開始）不是物件 |
+| `flow.bad_type` | `at`、`type`、`allowed` | parseFlow：不支援的 type |
+| `flow.unknown_fields` | `at`、`type`、`fields`、`allowed` | parseFlow：不認得的欄位 |
+| `flow.pr_base` | `at` | parseFlow：pr 沒有 base |
+| `flow.env_repeated` | `at`、`name` | parseFlow：環境名稱重複 |
+| `flow.not_positive` | `at`、`field` | parseFlow：maxLines、maxFiles、timeoutSec 不是正整數 |
+| `flow.verify_env` | `at` | parseFlow：verify 的 env 不是前面的 pr 關卡 |
+| `flow.wait_for`、`flow.wait_pr` | `at` | parseFlow：wait 的 for 不是 merged，或 pr 不是前面的 pr 關卡 |
+| `flow.hook_run` | `at` | parseFlow：hook 沒有 run |
+| `flow.bad_id`、`flow.id_repeated` | `at`、`id` | parseFlow：id 格式不對，或重複 |
+| `blocked.verify` | `env` | blockedBy：前面有環境還沒驗證 |
+| `blocked.approve` | `stage`（關卡名稱的代碼） | blockedBy：前面有關卡還沒核准 |
+| `blocked.pr` | `name` | blockedBy：前面的 PR 還沒開 |
+| `blocked.stage` | `stage`、`id` | blockedBy：前面有其他關卡還沒完成 |
+| `status` | `status` | 需求狀態的名稱（engine 的 `statusLabel`） |
+| `attention.verify` | `prs: { env, url }[]` | attention `verify` 的 detail |
+| `attention.overdue` | `days`、`metric` | attention `overdue_experiment` 的 detail |
 
 ## atrium 怎麼使用（vendor）
 

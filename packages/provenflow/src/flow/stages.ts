@@ -24,6 +24,7 @@
  * commands, so a written flow runs only after you approve that exact flow (flowFingerprint: any
  * change asks again).
  */
+import type { BlockedMessage, FlowErrorMessage, Say, StageNameMessage } from "./messages.ts";
 import type { Environment, Requirement } from "./requirement.ts";
 import { sha256Hex } from "./text.ts";
 
@@ -63,16 +64,6 @@ export const WHO: Record<StageType, "person" | "owner"> = {
 	wait: "owner",
 };
 
-const TYPE_LABEL: Record<StageType, string> = {
-	approve: "等你核准",
-	implement: "實作",
-	gate: "檢查",
-	hook: "執行指令",
-	pr: "開 PR",
-	verify: "等你驗證",
-	wait: "等待",
-};
-
 const FIELDS: Record<StageType, string[]> = {
 	approve: ["label"],
 	implement: ["label"],
@@ -95,65 +86,65 @@ export function defaultFlow(envs: Environment[]): Stage[] {
 	return out;
 }
 
-/** Validate a written flow. Returns stages with ids, or an error for the person. */
-export function parseFlow(raw: unknown): { stages: Stage[] } | { error: string } {
-	if (typeof raw === "string") return { error: `flow 目前要直接寫成關卡陣列（"${raw}" 這種企業預設之後才支援）。` };
-	if (!Array.isArray(raw) || raw.length === 0) return { error: "flow 必須是非空的關卡陣列。" };
+/** Validate a written flow. Returns stages with ids, or why it is refused (the host words it for the person). */
+export function parseFlow(raw: unknown): { stages: Stage[] } | { error: FlowErrorMessage } {
+	if (typeof raw === "string") return { error: { code: "flow.preset", preset: raw } };
+	if (!Array.isArray(raw) || raw.length === 0) return { error: { code: "flow.empty" } };
 	const stages: Stage[] = [];
 	const ids = new Set<string>();
 	const prs = new Set<string>();
 	for (const [i, s] of raw.entries()) {
-		const at = `flow 第 ${i + 1} 個關卡`;
-		if (!s || typeof s !== "object" || Array.isArray(s)) return { error: `${at}不是物件。` };
+		const at = i + 1;
+		if (!s || typeof s !== "object" || Array.isArray(s)) return { error: { code: "flow.not_object", at } };
 		const o = s as Record<string, unknown>;
 		const type = o.type as StageType;
-		if (!STAGE_TYPES.includes(type)) return { error: `${at}的 type「${String(o.type)}」不支援。可用：${STAGE_TYPES.join("、")}` };
+		if (!STAGE_TYPES.includes(type)) return { error: { code: "flow.bad_type", at, type: String(o.type), allowed: STAGE_TYPES } };
 		const extra = Object.keys(o).filter((k) => k !== "type" && k !== "id" && !FIELDS[type].includes(k));
-		if (extra.length) return { error: `${at}（${type}）不認得這些欄位：${extra.join("、")}。可用：id、${FIELDS[type].join("、")}` };
+		if (extra.length) return { error: { code: "flow.unknown_fields", at, type, fields: extra, allowed: FIELDS[type] } };
 		const str = (k: string) => (typeof o[k] === "string" && (o[k] as string).trim() ? (o[k] as string).trim() : undefined);
 		const num = (k: string) => (o[k] === undefined ? undefined : Number.isInteger(o[k]) && (o[k] as number) > 0 ? (o[k] as number) : Number.NaN);
 		const stage: Stage = { id: "", type, ...(str("label") ? { label: str("label") } : {}) };
 		switch (type) {
 			case "pr": {
 				const base = str("base");
-				if (!base) return { error: `${at}（pr）要有 base（目標分支）。` };
+				if (!base) return { error: { code: "flow.pr_base", at } };
 				const name = str("name") ?? base;
-				if (prs.has(name)) return { error: `${at}：環境名稱 ${name} 重複了。` };
+				if (prs.has(name)) return { error: { code: "flow.env_repeated", at, name } };
 				prs.add(name);
 				Object.assign(stage, { name, base });
 				for (const k of ["maxLines", "maxFiles"] as const) {
 					const n = num(k);
-					if (Number.isNaN(n)) return { error: `${at}：${k} 要是正整數。` };
+					if (Number.isNaN(n)) return { error: { code: "flow.not_positive", at, field: k } };
 					if (n !== undefined) stage[k] = n;
 				}
 				break;
 			}
 			case "verify": {
 				const env = str("env");
-				if (!env || !prs.has(env)) return { error: `${at}（verify）的 env 要是前面某個 pr 關卡的名稱。` };
+				if (!env || !prs.has(env)) return { error: { code: "flow.verify_env", at } };
 				stage.env = env;
 				break;
 			}
 			case "wait": {
-				if (o.for !== "merged") return { error: `${at}（wait）目前只支援 "for": "merged"。` };
+				if (o.for !== "merged") return { error: { code: "flow.wait_for", at } };
 				const pr = str("pr");
-				if (!pr || !prs.has(pr)) return { error: `${at}（wait）的 pr 要是前面某個 pr 關卡的名稱。` };
+				if (!pr || !prs.has(pr)) return { error: { code: "flow.wait_pr", at } };
 				Object.assign(stage, { for: "merged", pr });
 				break;
 			}
 			case "hook": {
 				const run = str("run");
-				if (!run) return { error: `${at}（hook）要有 run（指令）。` };
+				if (!run) return { error: { code: "flow.hook_run", at } };
 				stage.run = run;
 				const t = num("timeoutSec");
-				if (Number.isNaN(t)) return { error: `${at}：timeoutSec 要是正整數。` };
+				if (Number.isNaN(t)) return { error: { code: "flow.not_positive", at, field: "timeoutSec" } };
 				if (t !== undefined) stage.timeoutSec = t;
 				break;
 			}
 		}
 		const id = str("id") ?? autoId(stage, i);
-		if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) return { error: `${at}的 id「${id}」只能用小寫英數與 -。` };
-		if (ids.has(id)) return { error: `${at}的 id「${id}」重複了，請給每個關卡不同的 id。` };
+		if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) return { error: { code: "flow.bad_id", at, id } };
+		if (ids.has(id)) return { error: { code: "flow.id_repeated", at, id } };
 		ids.add(id);
 		stage.id = id;
 		stages.push(stage);
@@ -186,29 +177,21 @@ export function flowEnvironments(stages: Stage[]): Environment[] {
 	return stages.filter((s) => s.type === "pr").map((s) => ({ name: s.name!, base: s.base! }));
 }
 
-export function stageName(s: Stage): string {
-	if (s.label) return s.label;
+/** A stage's name, as a message for the host to word. */
+export function stageName(s: Stage): StageNameMessage {
+	if (s.label) return { code: "stage.label", label: s.label };
 	switch (s.type) {
 		case "pr":
-			return `開 ${s.name} PR`;
+			return { code: "stage.pr", name: s.name! };
 		case "verify":
-			return `你驗證 ${s.env}`;
+			return { code: "stage.verify", env: s.env! };
 		case "wait":
-			return `${s.pr} PR merge`;
+			return { code: "stage.wait", pr: s.pr! };
 		case "hook":
-			return `執行 ${s.run}`;
+			return { code: "stage.hook", run: s.run! };
 		default:
-			return TYPE_LABEL[s.type];
+			return { code: "stage.type", type: s.type };
 	}
-}
-
-export function renderFlow(stages: Stage[], r?: Requirement): string {
-	return stages
-		.map((s, i) => {
-			const mark = r ? (isStageDone(r, s) ? "✓" : r.stage?.id === s.id ? "▶" : "·") : `${i + 1}.`;
-			return `${mark} ${stageName(s)}（${s.id}，${WHO[s.type] === "person" ? "你決定" : "負責人"}）`;
-		})
-		.join("\n");
 }
 
 export function isStageDone(r: Requirement, s: Stage): boolean {
@@ -224,35 +207,41 @@ export function currentStage(r: Requirement, stages: Stage[]): Stage | undefined
 	return stages.find((s) => !isStageDone(r, s));
 }
 
-/** Mark a stage done at `at` (ISO time, from the host) and move the requirement's pointer to the next one. */
-export function completeStage(r: Requirement, stages: Stage[], s: Stage, by: string, at: string, note?: string): Stage | undefined {
+/**
+ * Mark a stage done at `at` (ISO time, from the host) and move the requirement's pointer to the next one.
+ * `say` words the stage names the requirement records (see pointTo).
+ */
+export function completeStage(r: Requirement, stages: Stage[], s: Stage, by: string, at: string, say: Say, note?: string): Stage | undefined {
 	r.stages ??= {};
 	r.stages[s.id] = { at, by, ...(note ? { note } : {}) };
-	return pointTo(r, stages);
+	return pointTo(r, stages, say);
 }
 
-/** Point the requirement at its first stage not done; returns that stage. */
-export function pointTo(r: Requirement, stages: Stage[]): Stage | undefined {
+/**
+ * Point the requirement at its first stage not done; returns that stage. The requirement records the
+ * stage names as `say` words them (they are shown as they were when it moved).
+ */
+export function pointTo(r: Requirement, stages: Stage[], say: Say): Stage | undefined {
 	const next = currentStage(r, stages);
-	r.flow = stages.map((s) => ({ id: s.id, kind: s.type, name: stageName(s) }));
-	r.stage = next ? { id: next.id, name: stageName(next), type: next.type, who: WHO[next.type] } : undefined;
+	r.flow = stages.map((s) => ({ id: s.id, kind: s.type, name: say(stageName(s)) }));
+	r.stage = next ? { id: next.id, name: say(stageName(next)), type: next.type, who: WHO[next.type] } : undefined;
 	return next;
 }
 
-/** Why `target` cannot run yet: the first earlier stage not done, in words for the agent. */
-export function blockedBy(r: Requirement, stages: Stage[], target: Stage): string | undefined {
+/** Why `target` cannot run yet: the first earlier stage not done, as a message for the agent. */
+export function blockedBy(r: Requirement, stages: Stage[], target: Stage): BlockedMessage | undefined {
 	for (const s of stages) {
 		if (s.id === target.id) return undefined;
 		if (isStageDone(r, s)) continue;
 		switch (s.type) {
 			case "verify":
-				return `${s.env} 還沒有經過使用者確認驗證通過。請回報總管，等使用者核准。`;
+				return { code: "blocked.verify", env: s.env! };
 			case "approve":
-				return `「${stageName(s)}」還沒有經過使用者核准。請用 req_update 回報（例如 plan_review），等使用者透過總管核准。`;
+				return { code: "blocked.approve", stage: stageName(s) };
 			case "pr":
-				return `${s.name} 的 PR 還沒開。`;
+				return { code: "blocked.pr", name: s.name! };
 			default:
-				return `要先完成關卡「${stageName(s)}」（${s.id}）：用 stage_done 完成它。`;
+				return { code: "blocked.stage", stage: stageName(s), id: s.id };
 		}
 	}
 	return undefined;

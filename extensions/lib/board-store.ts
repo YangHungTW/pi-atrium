@@ -10,17 +10,17 @@ import { join } from "node:path";
 import {
 	awaitingChanged,
 	awaitingPrs,
-	daysUntil as daysUntilAt,
 	overdueExperiment as overdueExperimentAt,
 	reqEvents as reqEventsWith,
 } from "../../packages/provenflow/src/flow/board.ts";
-import { type Requirement as CoreRequirement, isOpen, STATUS_LABEL, type Status } from "../../packages/provenflow/src/flow/requirement.ts";
+import { type Requirement as CoreRequirement, isOpen, type Status } from "../../packages/provenflow/src/flow/requirement.ts";
 import { BOARD_DIR, clock, type Role } from "./common.ts";
 import { config } from "./config.ts";
 import { appendEvents, type NewEvent } from "./events.ts";
+import { STATUS_LABEL } from "./flow-text.ts";
 
 // The requirement and what a write means live in the shared core (packages/provenflow/src/flow/);
-// the host keeps the files, the clock and the backpressure setting.
+// the host keeps the files, the clock and its time zone, the backpressure setting and the words.
 export {
 	CLOSED,
 	type Evidence,
@@ -28,11 +28,11 @@ export {
 	isOpen,
 	type PrInfo,
 	type Spec,
-	STATUS_LABEL,
 	STATUSES,
 	type Status,
 } from "../../packages/provenflow/src/flow/requirement.ts";
 export { type AwaitingPr, awaitingPerson, awaitingPrs } from "../../packages/provenflow/src/flow/board.ts";
+export { STATUS_LABEL } from "./flow-text.ts";
 
 /** A requirement on pi-atrium's board: the core's, with pi-atrium's roles in its history. */
 export interface Requirement extends CoreRequirement {
@@ -92,12 +92,18 @@ export function awaitingReminder(reqs: Requirement[], remindAt: number): string 
 	return `目前有 ${prs.length} 個 PR 等你驗證：${prs.map((p) => `[${p.project}] ${p.id} ${p.env}`).join("、")}`;
 }
 
+/**
+ * Whole days from `now` to the end of `date` (YYYY-MM-DD), negative once it has passed.
+ * The end of the day is in the local time zone, as pi-atrium has always counted it: the host's
+ * calendar, so it stays here and the core gets the count (overdueExperiment, engine attention).
+ */
 export function daysUntil(date: string, now = clock()): number {
-	return daysUntilAt(date, now);
+	const end = Date.parse(`${date}T23:59:59`);
+	return Math.ceil((end - now.getTime()) / 86_400_000);
 }
 
 export function overdueExperiment(r: Requirement, now = clock()): number | undefined {
-	return overdueExperimentAt(r, now);
+	return overdueExperimentAt(r, (date) => daysUntil(date, now));
 }
 
 export function stageText(r: Requirement): string {

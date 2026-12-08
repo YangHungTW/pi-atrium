@@ -65,17 +65,15 @@ export function awaitingChanged(before: Requirement | undefined, after: Requirem
 }
 
 /**
- * Whole days from `now` to the end of `date` (YYYY-MM-DD), negative once it has passed.
- * The end of the day is in the host's local time zone, as pi-atrium has always counted it.
+ * How the host counts the days left until the end of a date (YYYY-MM-DD), negative once it has passed.
+ * The host owns the clock and the time zone, so it decides where a day ends (pi-atrium: its local time);
+ * the core only reads the count.
  */
-export function daysUntil(date: string, now: Date): number {
-	const end = Date.parse(`${date}T23:59:59`);
-	return Math.ceil((end - now.getTime()) / 86_400_000);
-}
+export type DaysLeft = (date: string) => number;
 
 /** Days an open experiment is past its kill date; undefined when it is not. */
-export function overdueExperiment(r: Requirement, now: Date): number | undefined {
+export function overdueExperiment(r: Requirement, daysLeft: DaysLeft): number | undefined {
 	if (!isOpen(r) || r.spec?.kind !== "experiment" || !r.spec.killBy) return undefined;
-	const d = daysUntil(r.spec.killBy, now);
+	const d = daysLeft(r.spec.killBy);
 	return d < 0 ? -d : undefined;
 }

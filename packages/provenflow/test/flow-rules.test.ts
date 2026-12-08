@@ -1,7 +1,10 @@
 // The requirement flow moved from pi-atrium (src/flow/): its rules one by one. pi-atrium's own tests
 // (test/run.sh, and the byte-for-byte baseline) check that the host behaves as before the move.
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
 	attention,
 	awaitingChanged,
@@ -13,6 +16,8 @@ import {
 	engineStages,
 	eventLine,
 	eventLines,
+	FLOW_MESSAGE_CODES,
+	type FlowMessage,
 	lastSeqIn,
 	MAX_LINE,
 	overdueExperiment,
@@ -21,12 +26,19 @@ import {
 	readEventLines,
 	type Requirement,
 	reqEvents,
+	type Say,
 	type Stage,
+	stageName,
 	stageIndex,
 	toEngineRequirement,
 	utf8Length,
 } from "../src/flow/index.ts";
 import { flow } from "../src/index.ts";
+
+const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
+const SRC_FILES = readdirSync(SRC, { recursive: true, encoding: "utf8" })
+	.filter((f) => f.endsWith(".ts"))
+	.map((f) => join(SRC, f));
 
 const AT = "2026-12-08T09:00:00.000Z";
 const req = (fields: Partial<Requirement> = {}): Requirement => ({
@@ -44,6 +56,8 @@ const req = (fields: Partial<Requirement> = {}): Requirement => ({
 	...fields,
 });
 const pr = (n: number) => ({ url: `https://github.com/acme/shop/pull/${n}`, base: "staging", opened: AT, lines: 1, files: 1 });
+// A host's wording, for the tests: a label as it is, every other message as its JSON.
+const say: Say = (m) => (m.code === "stage.label" ? m.label : JSON.stringify(m));
 const DEFAULT = defaultFlow([{ name: "staging", base: "staging" }, { name: "prod", base: "main" }]);
 
 test("the package entry exports the flow as `flow`", () => {
@@ -59,17 +73,49 @@ test("parseFlow: ids, defaults and errors", () => {
 	const ok = parseFlow([{ type: "approve", label: "計畫" }, { type: "implement" }, { type: "hook", run: "x" }, { type: "pr", base: "main", maxLines: 50 }, { type: "wait", for: "merged", pr: "main" }]);
 	assert.ok("stages" in ok);
 	assert.deepEqual(ok.stages.map((s) => s.id), ["approve-1", "implement", "hook-3", "main-pr", "main-merged"]);
-	for (const [raw, part] of [
-		["default", "企業預設"],
-		[[], "非空"],
-		[[{ type: "nope" }], "不支援"],
-		[[{ type: "pr" }], "base"],
-		[[{ type: "verify", env: "x" }], "env"],
-		[[{ type: "hook", run: "x", extra: 1 }], "不認得"],
-		[[{ type: "gate" }, { type: "gate" }], "重複"],
-	] as const) {
-		const r = parseFlow(raw);
-		assert.ok("error" in r && r.error.includes(part), JSON.stringify(r));
+	const cases: [unknown, FlowMessage][] = [
+		["default", { code: "flow.preset", preset: "default" }],
+		[[], { code: "flow.empty" }],
+		[[7], { code: "flow.not_object", at: 1 }],
+		[[{ type: "nope" }], { code: "flow.bad_type", at: 1, type: "nope", allowed: ["approve", "implement", "gate", "hook", "pr", "verify", "wait"] }],
+		[[{ type: "hook", run: "x", extra: 1 }], { code: "flow.unknown_fields", at: 1, type: "hook", fields: ["extra"], allowed: ["label", "run", "timeoutSec"] }],
+		[[{ type: "pr" }], { code: "flow.pr_base", at: 1 }],
+		[[{ type: "pr", base: "main" }, { type: "pr", base: "main" }], { code: "flow.env_repeated", at: 2, name: "main" }],
+		[[{ type: "pr", base: "main", maxFiles: 0 }], { code: "flow.not_positive", at: 1, field: "maxFiles" }],
+		[[{ type: "verify", env: "x" }], { code: "flow.verify_env", at: 1 }],
+		[[{ type: "pr", base: "main" }, { type: "wait", for: "deployed", pr: "main" }], { code: "flow.wait_for", at: 2 }],
+		[[{ type: "wait", for: "merged", pr: "main" }], { code: "flow.wait_pr", at: 1 }],
+		[[{ type: "hook" }], { code: "flow.hook_run", at: 1 }],
+		[[{ type: "hook", run: "x", timeoutSec: 1.5 }], { code: "flow.not_positive", at: 1, field: "timeoutSec" }],
+		[[{ type: "gate", id: "Bad" }], { code: "flow.bad_id", at: 1, id: "Bad" }],
+		[[{ type: "gate" }, { type: "gate" }], { code: "flow.id_repeated", at: 2, id: "gate" }],
+	];
+	for (const [raw, error] of cases) assert.deepEqual(parseFlow(raw), { error }, JSON.stringify(raw));
+});
+
+test("the core holds no text for people: every message is a code with its values", () => {
+	const parsed = parseFlow([{ type: "approve" }, { type: "implement" }, { type: "gate" }, { type: "hook", run: "x" }, { type: "pr", base: "main" }, { type: "verify", env: "main" }, { type: "wait", for: "merged", pr: "main" }, { type: "gate", id: "g2", label: "再檢查" }]);
+	assert.ok("stages" in parsed);
+	assert.deepEqual(parsed.stages.map(stageName), [
+		{ code: "stage.type", type: "approve" },
+		{ code: "stage.type", type: "implement" },
+		{ code: "stage.type", type: "gate" },
+		{ code: "stage.hook", run: "x" },
+		{ code: "stage.pr", name: "main" },
+		{ code: "stage.verify", env: "main" },
+		{ code: "stage.wait", pr: "main" },
+		{ code: "stage.label", label: "再檢查" },
+	]);
+	assert.equal(new Set(FLOW_MESSAGE_CODES).size, FLOW_MESSAGE_CODES.length);
+	assert.ok(FLOW_MESSAGE_CODES.includes("status") && FLOW_MESSAGE_CODES.includes("attention.overdue"));
+	// no CJK character outside comments anywhere in src/ (comments may hold examples in any language)
+	const cjk = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]/;
+	for (const file of SRC_FILES) {
+		const code = readFileSync(file, "utf8")
+			.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, " "))
+			.split("\n")
+			.map((line) => line.replace(/(^|[^:"'`])\/\/.*$/, "$1"));
+		code.forEach((line, i) => assert.ok(!cjk.test(line), `${file}:${i + 1}: ${line.trim()}`));
 	}
 });
 
@@ -78,11 +124,17 @@ test("currentStage, completeStage (the host gives the time), pointTo and blocked
 	assert.ok("stages" in parsed);
 	const stages: Stage[] = parsed.stages;
 	const r = req();
-	assert.equal(pointTo(r, stages)?.id, "approve-1");
+	assert.equal(pointTo(r, stages, say)?.id, "approve-1");
 	assert.deepEqual(r.stage, { id: "approve-1", name: "計畫", type: "approve", who: "person" });
-	assert.deepEqual(r.flow, [{ id: "approve-1", kind: "approve", name: "計畫" }, { id: "implement", kind: "implement", name: "實作" }, { id: "main-pr", kind: "pr", name: "開 main PR" }]);
-	assert.match(blockedBy(r, stages, stages[2]!) ?? "", /計畫/);
-	assert.equal(completeStage(r, stages, stages[0]!, "dispatcher", AT, "ok")?.id, "implement");
+	assert.deepEqual(r.flow, [
+		{ id: "approve-1", kind: "approve", name: "計畫" },
+		{ id: "implement", kind: "implement", name: '{"code":"stage.type","type":"implement"}' },
+		{ id: "main-pr", kind: "pr", name: '{"code":"stage.pr","name":"main"}' },
+	]);
+	assert.deepEqual(blockedBy(r, stages, stages[2]!), { code: "blocked.approve", stage: { code: "stage.label", label: "計畫" } });
+	assert.equal(completeStage(r, stages, stages[0]!, "dispatcher", AT, say, "ok")?.id, "implement");
+	assert.deepEqual(r.stage, { id: "implement", name: '{"code":"stage.type","type":"implement"}', type: "implement", who: "owner" });
+	assert.deepEqual(blockedBy(r, stages, stages[2]!), { code: "blocked.stage", stage: { code: "stage.type", type: "implement" }, id: "implement" });
 	assert.deepEqual(r.stages, { "approve-1": { at: AT, by: "dispatcher", note: "ok" } });
 	assert.equal(currentStage(r, stages)?.id, "implement");
 	// before flows, an opened PR counts as its stage done
@@ -110,12 +162,21 @@ test("awaitingPrs: one item per PR, why it waits and the requirement kind", () =
 	assert.deepEqual(awaitingPrs(reqs), [{ project: "shop", id: "add-cart", kind: "verify", reqKind: "requirement", title: "購物車", env: "prod", url: pr(2).url }]);
 });
 
-test("attention and overdue experiments use the time the host gives", () => {
+test("attention and overdue experiments use the host's day count, never its clock or time zone", () => {
 	const exp = req({ id: "exp", spec: { kind: "experiment", goal: "g", guardrails: [], done: [], checks: [], constraints: [], metric: "點擊率", killBy: "2026-12-01" } });
-	assert.equal(overdueExperiment(exp, new Date("2026-11-01T00:00:00Z")), undefined);
-	assert.ok((overdueExperiment(exp, new Date("2026-12-10T12:00:00Z")) ?? 0) >= 8);
-	assert.deepEqual(attention([exp], new Date("2026-11-01T00:00:00Z")), []);
-	assert.deepEqual(attention([exp, req({ id: "stuck", status: "blocked" })], new Date("2026-12-10T12:00:00Z")).map((a) => a.kind), ["overdue_experiment", "blocked"]);
+	const asked: string[] = [];
+	const left = (n: number) => (date: string) => (asked.push(date), n);
+	assert.equal(overdueExperiment(exp, left(0)), undefined);
+	assert.equal(overdueExperiment(exp, left(-9)), 9);
+	assert.deepEqual(asked, ["2026-12-01", "2026-12-01"]);
+	assert.equal(overdueExperiment(req(), left(-9)), undefined);
+	assert.deepEqual(attention([exp], left(3), say), []);
+	const verifying = req({ id: "v", prs: { staging: pr(1), prod: pr(2) } });
+	assert.deepEqual(attention([exp, verifying, req({ id: "stuck", status: "blocked" })], left(-9), say), [
+		{ kind: "verify", items: [{ project: "shop", id: "v", title: "購物車", detail: say({ code: "attention.verify", prs: [{ env: "staging", url: pr(1).url }, { env: "prod", url: pr(2).url }] }) }] },
+		{ kind: "overdue_experiment", items: [{ project: "shop", id: "exp", title: "購物車", detail: '{"code":"attention.overdue","days":9,"metric":"點擊率"}' }] },
+		{ kind: "blocked", items: [{ project: "shop", id: "stuck", title: "購物車", detail: "開始" }] },
+	]);
 });
 
 test("engine view: stages from the snapshot, else the project (asked only then); index null in its two cases", () => {
@@ -124,11 +185,11 @@ test("engine view: stages from the snapshot, else the project (asked only then);
 	const own = req({ flow: [{ id: "a", kind: "approve", name: "A" }], stage: { id: "a", name: "A", type: "approve", who: "person" } });
 	assert.deepEqual([engineStages(own, project).length, stageIndex(own, engineStages(own, project)), asked], [1, 0, 0]);
 	const older = req({ stage: { id: "staging-verify", name: "x", type: "verify", who: "person" } });
-	const v = toEngineRequirement(older, project);
-	assert.deepEqual([v.index, v.total, asked], [1, 4, 1]);
-	const moved = toEngineRequirement(req({ stage: { id: "implement-2", name: "x", type: "implement", who: "owner" } }), project);
+	const v = toEngineRequirement(older, project, say);
+	assert.deepEqual([v.index, v.total, asked, v.statusLabel], [1, 4, 1, '{"code":"status","status":"implementing"}']);
+	const moved = toEngineRequirement(req({ stage: { id: "implement-2", name: "x", type: "implement", who: "owner" } }), project, say);
 	assert.deepEqual([moved.index, moved.total], [null, 4]);
-	const task = toEngineRequirement(req({ type: "task" }), project);
+	const task = toEngineRequirement(req({ type: "task" }), project, say);
 	assert.deepEqual([task.stages, task.index, task.total, task.kind], [[], null, 0, "task"]);
 	const done = req({ stages: Object.fromEntries(DEFAULT.map((s) => [s.id, { at: AT, by: "owner" }])) });
 	assert.equal(stageIndex(done, engineStages(done, project)), 4);

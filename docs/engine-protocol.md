@@ -133,7 +133,7 @@ pi-atrium <子指令> [參數...]
 - `eventsSeq`：讀看板之前最後一筆事件的 `seq`（還沒有事件時是 `0`）。接著用 `events --since-seq <eventsSeq> --follow` 追後續變化，就不會漏；可能會看到一兩筆 `status` 已經反映的變化，照常套用即可。
 - `awaiting`：等使用者的事。`count` 是數量，`limit` 是設定的背壓上限，`null` 表示無上限（預設）。atrium 用 `count` 顯示提醒。
   - 目前列的都是等使用者驗證的 PR：一個需求可能有多個環境的 PR 在等，每個 PR 一個 `item`，`count` 就是 PR 的數量。
-  - `item.kind`：**為什麼在等使用者**，跟 atrium 的 `attention[].kind`（Need.kind）一致。pi-atrium 自己 `attention[].kind` 的值不同（`verify`、`overdue_experiment`、`accept`、`approve`、`plan_review`、`blocked`），目前只有 `verify` 共用。`verify` 是 pi-atrium 先使用、atrium 目前還沒有的值（atrium 的 Need.kind 還沒有它）。共用的值：
+  - `item.kind`：**為什麼在等使用者**，跟 atrium 的 `attention[].kind`（Need.kind）一致。pi-atrium 自己 `attention[].kind` 的值不同（`verify`、`overdue_experiment`、`accept`、`approve`、`plan_review`、`blocked`），目前只有 `verify` 共用。`verify` 是 pi-atrium 先使用、atrium 目前還沒有的值（atrium 的 Need.kind 還沒有它）。值：
 
     | `kind` | 意思 |
     | --- | --- |

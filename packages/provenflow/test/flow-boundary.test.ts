@@ -45,12 +45,14 @@ import { parseFlow, pointTo, reqEvents, toEngineRequirement, flowFingerprint, ev
 const parsed = parseFlow([{ type: "approve", label: "計畫" }, { type: "pr", base: "main" }]);
 const at = "2026-12-08T09:00:00.000Z";
 const r = { id: "add-cart", project: "shop", projectPath: "/p", title: "購物車", status: "planning", branch: "b", created: at, updated: at, prs: {}, verified: {}, history: [] };
-pointTo(r, parsed.stages);
+const say = (m) => (m.code === "stage.label" ? m.label : m.code);
+pointTo(r, parsed.stages, say);
 console.log(JSON.stringify({
 	same: flow.parseFlow === parseFlow,
 	stage: r.stage.id,
+	names: r.flow.map((s) => s.name),
 	events: reqEvents(undefined, r).map((e) => e.type),
-	view: (({ index, total }) => [index, total])(toEngineRequirement(r, () => undefined)),
+	view: (({ index, total }) => [index, total])(toEngineRequirement(r, () => undefined, say)),
 	fingerprint: flowFingerprint(parsed.stages).length,
 	line: eventLines([{ type: "x" }], 0, at)[0],
 }));
@@ -68,6 +70,7 @@ test("a vendored copy of src/ runs the flow with plain node", () => {
 		assert.deepEqual(JSON.parse(r.stdout), {
 			same: true,
 			stage: "approve-1",
+			names: ["計畫", "stage.pr"],
 			events: ["req.created", "req.stage"],
 			view: [0, 2],
 			fingerprint: 64,

@@ -18,11 +18,12 @@ import {
 	type EngineRequirement,
 	toEngineRequirement as toEngineRequirementWith,
 } from "../../packages/provenflow/src/flow/view.ts";
-import { awaitingPrs, type AwaitingPr, isOpen, type Requirement, readReq } from "./board-store.ts";
+import { awaitingPrs, type AwaitingPr, daysUntil, isOpen, type Requirement, readReq } from "./board-store.ts";
 import { clock } from "./common.ts";
 import { config } from "./config.ts";
 import { lastSeq, type StoredEvent } from "./events.ts";
 import { STAGE_TYPES, stageName } from "./flow.ts";
+import { say } from "./flow-text.ts";
 import { projectFlowSync } from "./project.ts";
 
 export const PROTOCOL = 1;
@@ -32,7 +33,7 @@ export const CAPABILITIES = ["status", "board", "req", "events"] as const;
 
 // --- output shapes (docs/engine.schema.json) --------------------------------------------
 // A requirement as the protocol shows it, and what waits for the person, come from the shared core
-// (packages/provenflow/src/flow/view.ts); the host adds the board, the project settings and the clock.
+// (packages/provenflow/src/flow/view.ts); the host adds the board, the project settings, the clock and the words.
 
 export type { Attention, AttentionItem, AttentionKind, EngineRequirement, EngineStage } from "../../packages/provenflow/src/flow/view.ts";
 
@@ -91,7 +92,8 @@ export function engineReq(project: string, id: string) {
 
 /** What waits for the person, most urgent first: verification is the bottleneck. Only kinds with items. */
 export function attention(reqs: Requirement[]): Attention[] {
-	return attentionAt(reqs, clock());
+	const now = clock();
+	return attentionAt(reqs, (date) => daysUntil(date, now), say);
 }
 
 // --- text for /status and board view=attention ------------------------------------------
@@ -139,7 +141,7 @@ export function toEngineEvent(e: StoredEvent): EngineEvent {
  * requirements without a flow snapshot get the flow of the project's settings.
  */
 export function toEngineRequirement(r: Requirement): EngineRequirement {
-	return toEngineRequirementWith(r, () => projectFlowSync(r.projectPath)?.map((s) => ({ id: s.id, kind: s.type, name: stageName(s) })));
+	return toEngineRequirementWith(r, () => projectFlowSync(r.projectPath)?.map((s) => ({ id: s.id, kind: s.type, name: stageName(s) })), say);
 }
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");

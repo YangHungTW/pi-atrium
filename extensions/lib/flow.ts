@@ -26,32 +26,70 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { completeStage as completeStageAt, flowFingerprint, renderFlow, type Stage } from "../../packages/provenflow/src/flow/stages.ts";
+import {
+	blockedBy as blockedByCore,
+	completeStage as completeStageAt,
+	flowFingerprint,
+	isStageDone,
+	parseFlow as parseFlowCore,
+	pointTo as pointToCore,
+	type Stage,
+	stageName as stageNameCore,
+	WHO,
+} from "../../packages/provenflow/src/flow/stages.ts";
+import type { Requirement as CoreRequirement } from "../../packages/provenflow/src/flow/requirement.ts";
 import type { Requirement } from "./board-store.ts";
 import { appendLedger, clock, STATE_DIR } from "./common.ts";
+import { say } from "./flow-text.ts";
 
-// The flow rules live in the shared core (packages/provenflow/src/flow/stages.ts); the host adds the clock,
-// and keeps the approval of written flows (a file of fingerprints, and asking the person).
+// The flow rules live in the shared core (packages/provenflow/src/flow/stages.ts), which answers in codes;
+// the host adds the words (lib/flow-text.ts) and the clock, and keeps the approval of written flows
+// (a file of fingerprints, and asking the person).
 export {
-	blockedBy,
 	currentStage,
 	defaultFlow,
 	flowEnvironments,
 	flowFingerprint,
 	isStageDone,
-	parseFlow,
-	pointTo,
-	renderFlow,
 	STAGE_TYPES,
 	type Stage,
 	type StageType,
-	stageName,
 	WHO,
 } from "../../packages/provenflow/src/flow/stages.ts";
 
+/** Validate a written flow. Returns stages with ids, or an error for the person. */
+export function parseFlow(raw: unknown): { stages: Stage[] } | { error: string } {
+	const parsed = parseFlowCore(raw);
+	return "error" in parsed ? { error: say(parsed.error) } : parsed;
+}
+
+export function stageName(s: Stage): string {
+	return say(stageNameCore(s));
+}
+
+export function renderFlow(stages: Stage[], r?: CoreRequirement): string {
+	return stages
+		.map((s, i) => {
+			const mark = r ? (isStageDone(r, s) ? "✓" : r.stage?.id === s.id ? "▶" : "·") : `${i + 1}.`;
+			return `${mark} ${stageName(s)}（${s.id}，${WHO[s.type] === "person" ? "你決定" : "負責人"}）`;
+		})
+		.join("\n");
+}
+
+/** Point the requirement at its first stage not done; returns that stage. */
+export function pointTo(r: CoreRequirement, stages: Stage[]): Stage | undefined {
+	return pointToCore(r, stages, say);
+}
+
+/** Why `target` cannot run yet: the first earlier stage not done, in words for the agent. */
+export function blockedBy(r: CoreRequirement, stages: Stage[], target: Stage): string | undefined {
+	const m = blockedByCore(r, stages, target);
+	return m && say(m);
+}
+
 /** Mark a stage done now and move the requirement's pointer to the next one. */
 export function completeStage(r: Requirement, stages: Stage[], s: Stage, by: string, note?: string): Stage | undefined {
-	return completeStageAt(r, stages, s, by, clock().toISOString(), note);
+	return completeStageAt(r, stages, s, by, clock().toISOString(), say, note);
 }
 
 // --- approval of written flows ----------------------------------------------------

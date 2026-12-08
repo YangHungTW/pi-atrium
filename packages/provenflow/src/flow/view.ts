@@ -3,8 +3,9 @@
  * protocol 1): a requirement as the protocol shows it (with its stages, index and total) and what
  * waits for the person. Reading the board, the project's settings and the clock stay in the host.
  */
-import { awaitingPerson, overdueExperiment } from "./board.ts";
-import { isOpen, type PrInfo, type Requirement, type Spec, STATUS_LABEL, type Status } from "./requirement.ts";
+import { awaitingPerson, type DaysLeft, overdueExperiment } from "./board.ts";
+import type { Say } from "./messages.ts";
+import { isOpen, type PrInfo, type Requirement, type Spec, type Status } from "./requirement.ts";
 
 export interface EngineStage {
 	id: string;
@@ -66,19 +67,23 @@ export type FlowSnapshot = { id: string; kind: string; name: string }[];
 
 /**
  * What waits for the person, most urgent first: verification is the bottleneck. Only kinds with items.
- * `now` decides which experiments are past their kill date.
+ * `daysLeft` (the host's calendar) decides which experiments are past their kill date; `say` words the details.
  */
-export function attention(reqs: Requirement[], now: Date): Attention[] {
+export function attention(reqs: Requirement[], daysLeft: DaysLeft, say: Say): Attention[] {
 	const open = reqs.filter(isOpen);
 	const item = (r: Requirement, detail: string): AttentionItem => ({ project: r.project, id: r.id, title: r.title, detail });
 	const all: Attention[] = [
 		{
 			kind: "verify",
-			items: open.filter((r) => awaitingPerson(r).length).map((r) => item(r, awaitingPerson(r).map((e) => `${e} ${r.prs[e]!.url}`).join("、"))),
+			items: open
+				.filter((r) => awaitingPerson(r).length)
+				.map((r) => item(r, say({ code: "attention.verify", prs: awaitingPerson(r).map((env) => ({ env, url: r.prs[env]!.url })) }))),
 		},
 		{
 			kind: "overdue_experiment",
-			items: open.filter((r) => overdueExperiment(r, now) !== undefined).map((r) => item(r, `過期 ${overdueExperiment(r, now)} 天，指標：${r.spec!.metric}`)),
+			items: open
+				.filter((r) => overdueExperiment(r, daysLeft) !== undefined)
+				.map((r) => item(r, say({ code: "attention.overdue", days: overdueExperiment(r, daysLeft)!, metric: r.spec!.metric! }))),
 		},
 		{ kind: "accept", items: open.filter((r) => r.status === "delivered").map((r) => item(r, `${r.worktree}/RESULT.md`)) },
 		{ kind: "approve", items: open.filter((r) => r.stage?.type === "approve").map((r) => item(r, r.stage!.name)) },
@@ -116,8 +121,8 @@ export function stageIndex(r: Requirement, stages: EngineStage[]): number | null
 	return i < 0 ? stages.length : i;
 }
 
-/** The board file as the protocol shows it: every field present, internal ones left out. */
-export function toEngineRequirement(r: Requirement, projectFlow: () => FlowSnapshot | undefined): EngineRequirement {
+/** The board file as the protocol shows it: every field present, internal ones left out. `say` words statusLabel. */
+export function toEngineRequirement(r: Requirement, projectFlow: () => FlowSnapshot | undefined, say: Say): EngineRequirement {
 	const stages = engineStages(r, projectFlow);
 	return {
 		project: r.project,
@@ -125,7 +130,7 @@ export function toEngineRequirement(r: Requirement, projectFlow: () => FlowSnaps
 		kind: r.type === "task" ? "task" : "requirement",
 		title: r.title,
 		status: r.status,
-		statusLabel: STATUS_LABEL[r.status],
+		statusLabel: say({ code: "status", status: r.status }),
 		open: isOpen(r),
 		branch: r.branch,
 		worktree: r.worktree ?? null,
