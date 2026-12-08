@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "name": "guard-denied",
+  "description": "宿主的守門（權限閘、使用者）拒絕執行一個 effect：核心不自動重試，改成一筆等你處理的事；只有使用者能把它清掉。",
+  "given": {
+    "config": { "maxAwaiting": null },
+    "state": {
+      "pending": { "eff-9": { "effectId": "eff-9", "kind": "proof.run", "subject": { "project": "shop", "req": "add-cart" }, "command": "npm test" } }
+    }
+  },
+  "steps": [
+    {
+      "at": "2026-12-08T11:00:00.000Z",
+      "cmd": { "type": "effect.report", "cmdId": "g1", "by": { "kind": "host", "name": "pi-atrium" }, "payload": { "effectId": "eff-9", "outcome": "guard_denied", "reason": "permission_denied" } },
+      "reply": { "ok": true, "data": { "effectId": "eff-9", "outcome": "guard_denied" } },
+      "events": [
+        {
+          "seq": 1, "type": "attention", "rev": 1,
+          "items": [{ "key": "guard:eff-9", "kind": "guard_denied", "title": "proof.run", "effectId": "eff-9", "effect": "proof.run", "reason": "permission_denied", "since": "2026-12-08T11:00:00.000Z", "subject": { "project": "shop", "req": "add-cart" } }]
+        }
+      ],
+      "effects": []
+    },
+    {
+      "at": "2026-12-08T11:00:05.000Z",
+      "note": "the effect is no longer pending: a second report is refused",
+      "cmd": { "type": "effect.report", "cmdId": "g2", "by": { "kind": "host", "name": "pi-atrium" }, "payload": { "effectId": "eff-9", "outcome": "ok" } },
+      "reply": { "ok": false, "code": "unknown_effect" }
+    },
+    {
+      "at": "2026-12-08T11:01:00.000Z",
+      "note": "an agent cannot clear it",
+      "cmd": { "type": "attention.dismiss", "cmdId": "g3", "by": { "kind": "agent", "role": "dispatcher", "name": "dispatcher" }, "payload": { "key": "guard:eff-9" } },
+      "reply": { "ok": false, "code": "not_allowed" }
+    },
+    {
+      "at": "2026-12-08T11:02:00.000Z",
+      "cmd": { "type": "attention.dismiss", "cmdId": "g4", "by": { "kind": "person" }, "payload": { "key": "guard:eff-9" } },
+      "events": [{ "seq": 2, "type": "attention", "rev": 2, "items": [] }]
+    }
+  ],
+  "final": { "state": { "pending": {}, "notices": {}, "attention": { "rev": 2, "items": [] } }, "lastSeq": 2 }
+}

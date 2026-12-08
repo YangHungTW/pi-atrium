@@ -1,0 +1,71 @@
+{
+  "format": 1,
+  "name": "confirm-answered",
+  "description": "宿主開一個確認；agent 不能代答；選項要存在；使用者回答後確認關閉；同一個 cmdId 重送是 noop；不認得的 command 被拒。",
+  "given": { "config": { "maxAwaiting": null } },
+  "steps": [
+    {
+      "at": "2026-12-08T09:00:00.000Z",
+      "note": "host opens an ask",
+      "cmd": {
+        "type": "ask.open", "cmdId": "c1", "by": { "kind": "host", "name": "pi-atrium" },
+        "payload": {
+          "kind": "approve_gate_cmds", "title": "第一次執行這組閘門指令", "detail": "$ npm test",
+          "choices": [{ "id": "allow", "label": "允許", "default": true }, { "id": "deny", "label": "不允許" }],
+          "allowNote": true, "subject": { "project": "shop", "req": "add-cart" }
+        }
+      },
+      "reply": { "ok": true, "data": { "id": "ask-1", "effectId": "eff-1" } },
+      "events": [
+        {
+          "seq": 1, "type": "confirm.asked", "id": "ask-1", "effectId": "eff-1", "kind": "approve_gate_cmds",
+          "title": "第一次執行這組閘門指令", "detail": "$ npm test",
+          "choices": [{ "id": "allow", "label": "允許", "default": true }, { "id": "deny", "label": "不允許" }],
+          "allowNote": true, "subject": { "project": "shop", "req": "add-cart" }
+        },
+        { "seq": 2, "type": "awaiting.changed", "count": 1, "limit": null },
+        {
+          "seq": 3, "type": "attention", "rev": 1,
+          "items": [{ "key": "confirm:ask-1", "kind": "confirm", "title": "第一次執行這組閘門指令", "ask": "ask-1", "since": "2026-12-08T09:00:00.000Z", "subject": { "project": "shop", "req": "add-cart" } }]
+        }
+      ],
+      "effects": [{ "effectId": "eff-1", "kind": "ask.person", "askId": "ask-1" }]
+    },
+    {
+      "at": "2026-12-08T09:00:10.000Z",
+      "note": "an agent cannot answer for the person",
+      "cmd": { "type": "ask.answer", "cmdId": "c2", "by": { "kind": "agent", "role": "owner", "name": "owner-shop" }, "payload": { "id": "ask-1", "choice": "allow" } },
+      "reply": { "ok": false, "code": "not_allowed" }
+    },
+    {
+      "at": "2026-12-08T09:00:20.000Z",
+      "note": "a choice the ask does not offer",
+      "cmd": { "type": "ask.answer", "cmdId": "c3", "by": { "kind": "person" }, "payload": { "id": "ask-1", "choice": "always" } },
+      "reply": { "ok": false, "code": "unknown_choice" }
+    },
+    {
+      "at": "2026-12-08T09:01:00.000Z",
+      "note": "the person answers",
+      "cmd": { "type": "ask.answer", "cmdId": "c4", "by": { "kind": "person" }, "payload": { "id": "ask-1", "choice": "allow", "note": "只這一次" } },
+      "reply": { "ok": true, "data": { "id": "ask-1", "choice": "allow" } },
+      "events": [
+        { "seq": 4, "type": "confirm.answered", "id": "ask-1", "choice": "allow", "by": { "kind": "person" }, "note": "只這一次" },
+        { "seq": 5, "type": "awaiting.changed", "count": 0, "limit": null },
+        { "seq": 6, "type": "attention", "rev": 2, "items": [] }
+      ]
+    },
+    {
+      "at": "2026-12-08T09:01:05.000Z",
+      "note": "the same cmdId again",
+      "cmd": { "type": "ask.answer", "cmdId": "c4", "by": { "kind": "person" }, "payload": { "id": "ask-1", "choice": "allow", "note": "只這一次" } },
+      "reply": { "ok": true, "noop": true }
+    },
+    {
+      "at": "2026-12-08T09:02:00.000Z",
+      "note": "a command the core does not know",
+      "cmd": { "type": "ask.approve", "cmdId": "c5", "by": { "kind": "person" }, "payload": { "id": "ask-1" } },
+      "reply": { "ok": false, "code": "unknown_command" }
+    }
+  ],
+  "final": { "state": { "asks": {}, "pending": {}, "attention": { "rev": 2, "items": [] }, "awaitingSent": 0 }, "lastSeq": 6 }
+}

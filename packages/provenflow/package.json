@@ -1,0 +1,10 @@
+{
+  "name": "provenflow",
+  "version": "0.1.0",
+  "description": "The shared flow core of atrium and pi-atrium: step(state, command) -> { state, events, effects, reply }. Zero dependencies; plain TypeScript run by node.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": { ".": "./src/index.ts" },
+  "engines": { "node": ">=22.19.0" }
+}

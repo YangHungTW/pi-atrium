@@ -361,6 +361,7 @@ roles/        總管、負責人、worker、reviewer、助理、管理員的系�
 herdr-templates/  負責人、worker、reviewer、助理、管理員的 herdr template
 bin/          pi-dispatcher、pi-owner、pi-worker、pi-reviewer、pi-assistant、pi-admin；pi-atrium（引擎介面）
 docs/         引擎介面的說明與 JSON Schema
+packages/provenflow/  atrium 和 pi-atrium 共用的流程核心（零相依的純 TypeScript），見它自己的 README
 agents/       全域 AGENTS.md 範本
 aws/          只能呼叫 Bedrock 的 IAM policy 範本
 ```
@@ -387,6 +388,8 @@ npm run lint:sh    # 需要 shellcheck
 | `verification` | 合約、需求檢查與證據、驗證背壓（預設無上限、提醒等待數量、設了上限才擋）、回退次數、實驗與殺掉、指標、IMPOSSIBLE、選配的 herdr layout 切換 |
 | `tasks` | 無專案任務：開任務、助理交付、收下、要求修改、殺掉，以及助理的權限範圍 |
 | `admin` | 管理員：啟動前確認、每個寫入的 diff 與核准、備份、不能碰的位置、唯讀指令判斷、沒有 UI 時全部擋下 |
+
+`npm test` 會先用 `node --test` 跑 `packages/provenflow/test/`（流程核心的單元測試、儲存層一致性、golden 情境、邊界和 vendor 模擬），再跑上面這些。`npm run typecheck` 也涵蓋 `packages/provenflow`。
 
 ## 從 pi-kit 改名
 

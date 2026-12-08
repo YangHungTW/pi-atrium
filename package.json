@@ -15,8 +15,8 @@
     "typebox": "*"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json",
-    "test": "bash test/run.sh",
+    "typecheck": "tsc -p tsconfig.json && tsc -p packages/provenflow/tsconfig.json && tsc -p packages/provenflow/tsconfig.test.json",
+    "test": "node --test \"packages/provenflow/test/*.test.ts\" && bash test/run.sh",
     "lint:sh": "shellcheck -x -S warning install.sh uninstall.sh bin/* test/run.sh"
   },
   "devDependencies": {

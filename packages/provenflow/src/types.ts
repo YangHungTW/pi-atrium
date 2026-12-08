@@ -1,0 +1,287 @@
+/**
+ * provenflow: the shared flow core of atrium and pi-atrium. Types only.
+ *
+ * step(state, command, env) -> { state, events, effects, reply }. The core decides; the host does
+ * (runs commands, asks the person, opens PRs, dispatches agents) and reports back with commands.
+ * Events are facts in the shared event stream (docs/engine-protocol.md, protocol 1); the store adds
+ * `seq` and `ts`. Names and fields of the protocol-1 events do not change; new ones are additions.
+ *
+ * Words: a stage of kind `verify` is the person verifying an environment; an item's own command is
+ * its `proof`; a `check` is acceptance by someone who did not write the work; the `gate` is the
+ * command for the whole result, run on a clean checkout.
+ */
+
+// ---- who sends a command ---------------------------------------------------------------------
+
+/** Only the host may say a command comes from the person, and only after proving it (atrium R1). */
+export type Actor =
+	| { kind: "person"; name?: string }
+	| { kind: "agent"; role: string; name: string }
+	| { kind: "host"; name: string };
+
+// ---- commands --------------------------------------------------------------------------------
+
+export interface Command<T extends string = string, P = unknown> {
+	type: T;
+	/** ISO time, given by the host. */
+	at: string;
+	by: Actor;
+	/** Idempotency key: the same cmdId again is a noop. */
+	cmdId: string;
+	payload: P;
+}
+
+export const CONFIRM_KINDS = ["approve_plan", "approve_gate_cmds", "merge", "kill", "choice", "free_text"] as const;
+export type ConfirmKind = (typeof CONFIRM_KINDS)[number];
+
+export interface Choice {
+	id: string;
+	label: string;
+	risk?: string;
+	default?: boolean;
+}
+
+/** What an ask is about, when it is about a requirement or a plan. */
+export interface Subject {
+	project?: string;
+	req?: string;
+	plan?: string;
+	item?: string;
+}
+
+export interface AskOpenPayload {
+	kind: ConfirmKind;
+	title: string;
+	detail: string;
+	/** Empty for free_text; otherwise at least one, unique ids, at most one default. */
+	choices: Choice[];
+	allowNote?: boolean;
+	subject?: Subject;
+	/** Passed on to the host with the effect. The core never expires an ask by itself. */
+	deadlineMs?: number;
+}
+
+export interface AskAnswerPayload {
+	id: string;
+	/** A choice id; absent for free_text. */
+	choice?: string;
+	/** The person's note (allowNote) or the answer of a free_text ask. */
+	note?: string;
+}
+
+export const WITHDRAW_REASONS = ["superseded", "expired", "cancelled"] as const;
+export type WithdrawReason = (typeof WITHDRAW_REASONS)[number];
+
+export interface AskWithdrawPayload {
+	id: string;
+	reason: WithdrawReason;
+}
+
+export const OUTCOMES = ["ok", "failed", "cancelled", "guard_denied"] as const;
+/** guard_denied: the host's own guard (permission gate, the person) refused to run the effect. */
+export type Outcome = (typeof OUTCOMES)[number];
+
+export interface EffectReportPayload {
+	effectId: string;
+	outcome: Outcome;
+	data?: Record<string, unknown>;
+	reason?: string;
+}
+
+export interface AttentionDismissPayload {
+	key: string;
+}
+
+export type AskOpen = Command<"ask.open", AskOpenPayload>;
+export type AskAnswer = Command<"ask.answer", AskAnswerPayload>;
+export type AskWithdraw = Command<"ask.withdraw", AskWithdrawPayload>;
+export type EffectReport = Command<"effect.report", EffectReportPayload>;
+export type AttentionDismiss = Command<"attention.dismiss", AttentionDismissPayload>;
+export type KnownCommand = AskOpen | AskAnswer | AskWithdraw | EffectReport | AttentionDismiss;
+
+// ---- effects ---------------------------------------------------------------------------------
+
+interface EffectBase<K extends string> {
+	effectId: string;
+	kind: K;
+	/** How long the host may take before it reports; the core does not time anything itself. */
+	deadlineMs?: number;
+}
+
+export interface AskPersonEffect extends EffectBase<"ask.person"> {
+	askId: string;
+}
+export interface ProofRunEffect extends EffectBase<"proof.run"> {
+	subject: Subject;
+	command: string;
+}
+export interface GateRunEffect extends EffectBase<"gate.run"> {
+	plan: string;
+	commands: string[];
+}
+export interface PrOpenEffect extends EffectBase<"pr.open"> {
+	subject: Subject;
+	env: string;
+	base: string;
+	branch: string;
+}
+export interface PrMergeEffect extends EffectBase<"pr.merge"> {
+	url: string;
+}
+export interface PrCloseEffect extends EffectBase<"pr.close"> {
+	url: string;
+	reason: string;
+}
+export interface DispatchEffect extends EffectBase<"agent.dispatch"> {
+	item: string;
+	role: string;
+	project: string | null;
+	brief: string;
+	readOnly: boolean;
+}
+export interface IntegrateEffect extends EffectBase<"git.integrate"> {
+	plan: string;
+	item: string;
+}
+export interface LandEffect extends EffectBase<"git.land"> {
+	plan: string;
+}
+export interface NotifyEffect extends EffectBase<"notify"> {
+	to: "person" | "dispatcher" | "owner" | "manager";
+	code: string;
+	data?: Record<string, unknown>;
+}
+
+export type Effect =
+	| AskPersonEffect
+	| ProofRunEffect
+	| GateRunEffect
+	| PrOpenEffect
+	| PrMergeEffect
+	| PrCloseEffect
+	| DispatchEffect
+	| IntegrateEffect
+	| LandEffect
+	| NotifyEffect;
+export type EffectKind = Effect["kind"];
+
+// ---- events ----------------------------------------------------------------------------------
+
+export interface StageRef {
+	id: string;
+	name: string;
+	type: string;
+	who: "person" | "owner";
+}
+
+export interface AttentionItem {
+	/** Stable key, e.g. `confirm:<ask id>`, `guard:<effect id>`. */
+	key: string;
+	kind: "confirm" | "guard_denied";
+	title: string;
+	subject?: Subject;
+	/** confirm */
+	ask?: string;
+	/** guard_denied */
+	effectId?: string;
+	effect?: string;
+	reason?: string;
+	since: string;
+}
+
+export const SEVERITIES = ["info", "warning", "error"] as const;
+export type Severity = (typeof SEVERITIES)[number];
+
+/** Protocol-1 events, then the additions. Field names follow docs/engine-protocol.md. */
+export type FlowEvent =
+	| { type: "req.created"; project: string; id: string; title: string; kind: "requirement" | "task" }
+	| { type: "req.status"; project: string; id: string; from: string; to: string; note: string }
+	| { type: "req.stage"; project: string; id: string; stage: StageRef | null }
+	| { type: "pr.opened"; project: string; id: string; env: string; url: string }
+	| { type: "pr.verified"; project: string; id: string; env: string }
+	| { type: "awaiting.changed"; count: number; limit: number | null }
+	| { type: "attention"; rev: number; items: AttentionItem[] }
+	| { type: "confirm.asked"; id: string; effectId: string; kind: ConfirmKind; title: string; detail: string; choices: Choice[]; allowNote: boolean; subject?: Subject }
+	| { type: "confirm.withdrawn"; id: string; reason: WithdrawReason }
+	| { type: "confirm.answered"; id: string; choice: string | null; by: Actor; note?: string }
+	| { type: "pr.prepared"; effectId: string; project: string; id: string; env: string; base: string; branch: string }
+	| { type: "merge.requested"; effectId: string; url: string; subject?: Subject }
+	| { type: "close.requested"; effectId: string; url: string; reason: string; subject?: Subject }
+	| { type: "usage"; model: string; tokens: number; cost: number; subject?: Subject }
+	| { type: "dispatch.requested"; effectId: string; item: string; role: string; project: string | null; brief: string; readOnly: boolean }
+	| { type: "land.requested"; effectId: string; plan: string }
+	| { type: "plan.status"; plan: string; from: PlanStatus | null; to: PlanStatus }
+	| { type: "item.status"; plan: string; item: string; from: ItemStatus | null; to: ItemStatus }
+	| { type: "finding"; severity: Severity; what: string; subject?: Subject; effectId?: string; note?: string };
+export type EventType = FlowEvent["type"];
+
+/** An event as the store keeps it: seq (its place in the stream, from 1) and ts added. */
+export type StoredEvent = FlowEvent & { seq: number; ts: string };
+
+// ---- state -----------------------------------------------------------------------------------
+
+export const PLAN_STATUSES = ["proposed", "running", "gating", "done", "blocked", "rejected", "cancelled", "landed"] as const;
+export type PlanStatus = (typeof PLAN_STATUSES)[number];
+export const ITEM_STATUSES = ["planned", "queued", "running", "done", "failed", "blocked", "cancelled"] as const;
+export type ItemStatus = (typeof ITEM_STATUSES)[number];
+
+export interface Ask {
+	id: string;
+	effectId: string;
+	kind: ConfirmKind;
+	title: string;
+	detail: string;
+	choices: Choice[];
+	allowNote: boolean;
+	subject?: Subject;
+	askedAt: string;
+}
+
+/** A PR waiting on the person (one per requirement and environment). */
+export interface AwaitingPr {
+	project: string;
+	id: string;
+	env: string;
+	url: string;
+}
+
+export interface FlowState {
+	/** Format of this object, for hosts that keep it. */
+	version: 1;
+	config: { maxAwaiting: number | null };
+	/** Open asks, by id. An ask leaves when it is answered or withdrawn. */
+	asks: Record<string, Ask>;
+	/** Effects handed to the host and not yet reported, by effectId. */
+	pending: Record<string, Effect>;
+	/** What only the person can clear (a refused effect...), by attention key. */
+	notices: Record<string, AttentionItem>;
+	/** The last attention list sent, and its rev (rises by one each time it changes). */
+	attention: { rev: number; items: AttentionItem[] };
+	/** PRs waiting on the person; kept by the requirement part of the core (later). */
+	awaitingPrs: AwaitingPr[];
+	/** The waiting count last sent in awaiting.changed. */
+	awaitingSent: number;
+	/** Recent cmdIds that took effect, oldest first (bounded). */
+	seen: string[];
+}
+
+// ---- step ------------------------------------------------------------------------------------
+
+export interface StepEnv {
+	/** ISO time of this step, given by the host. */
+	now: string;
+	/** A new id, unique within the host's state, e.g. newId("ask") -> "ask-7". */
+	newId: (prefix: string) => string;
+}
+
+/** Codes only, never text for people: each host words them itself. */
+export type Reply =
+	| { ok: true; noop?: true; data?: Record<string, unknown> }
+	| { ok: false; code: string; detail?: Record<string, unknown> };
+
+export interface StepResult {
+	state: FlowState;
+	events: FlowEvent[];
+	effects: Effect[];
+	reply: Reply;
+}

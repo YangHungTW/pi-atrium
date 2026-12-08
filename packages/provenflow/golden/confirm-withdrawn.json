@@ -1,0 +1,80 @@
+{
+  "format": 1,
+  "name": "confirm-withdrawn",
+  "description": "兩個確認同時在等；撤回的理由只能是 superseded、expired、cancelled；只有宿主能撤回；撤回之後就不能再回答。確認沒人回答時一直等，核心不會自己讓它過期。",
+  "given": { "config": { "maxAwaiting": 3 } },
+  "steps": [
+    {
+      "at": "2026-12-08T10:00:00.000Z",
+      "cmd": {
+        "type": "ask.open", "cmdId": "w1", "by": { "kind": "host", "name": "atrium" },
+        "payload": { "kind": "merge", "title": "合併 PR：購物車", "detail": "https://example.com/pr/7", "choices": [{ "id": "merge", "label": "合併" }], "subject": { "plan": "plan-a" }, "deadlineMs": 86400000 }
+      },
+      "reply": { "ok": true, "data": { "id": "ask-1", "effectId": "eff-1" } },
+      "events": [
+        { "seq": 1, "type": "confirm.asked", "id": "ask-1", "effectId": "eff-1", "kind": "merge", "title": "合併 PR：購物車", "detail": "https://example.com/pr/7", "choices": [{ "id": "merge", "label": "合併" }], "allowNote": false, "subject": { "plan": "plan-a" } },
+        { "seq": 2, "type": "awaiting.changed", "count": 1, "limit": 3 },
+        { "seq": 3, "type": "attention", "rev": 1, "items": [{ "key": "confirm:ask-1", "kind": "confirm", "title": "合併 PR：購物車", "ask": "ask-1", "since": "2026-12-08T10:00:00.000Z", "subject": { "plan": "plan-a" } }] }
+      ],
+      "effects": [{ "effectId": "eff-1", "kind": "ask.person", "askId": "ask-1", "deadlineMs": 86400000 }]
+    },
+    {
+      "at": "2026-12-08T10:00:30.000Z",
+      "cmd": {
+        "type": "ask.open", "cmdId": "w2", "by": { "kind": "host", "name": "atrium" },
+        "payload": { "kind": "choice", "title": "要用哪個資料庫？", "detail": "", "choices": [{ "id": "pg", "label": "PostgreSQL" }, { "id": "sqlite", "label": "SQLite", "risk": "多個寫入者會互等" }] }
+      },
+      "reply": { "ok": true, "data": { "id": "ask-2", "effectId": "eff-2" } },
+      "events": [
+        { "seq": 4, "type": "confirm.asked", "id": "ask-2", "effectId": "eff-2", "kind": "choice", "title": "要用哪個資料庫？", "detail": "", "choices": [{ "id": "pg", "label": "PostgreSQL" }, { "id": "sqlite", "label": "SQLite", "risk": "多個寫入者會互等" }], "allowNote": false },
+        { "seq": 5, "type": "awaiting.changed", "count": 2, "limit": 3 },
+        {
+          "seq": 6, "type": "attention", "rev": 2,
+          "items": [
+            { "key": "confirm:ask-1", "kind": "confirm", "title": "合併 PR：購物車", "ask": "ask-1", "since": "2026-12-08T10:00:00.000Z", "subject": { "plan": "plan-a" } },
+            { "key": "confirm:ask-2", "kind": "confirm", "title": "要用哪個資料庫？", "ask": "ask-2", "since": "2026-12-08T10:00:30.000Z" }
+          ]
+        }
+      ],
+      "effects": [{ "effectId": "eff-2", "kind": "ask.person", "askId": "ask-2" }]
+    },
+    {
+      "at": "2026-12-08T10:01:00.000Z",
+      "note": "rejected is not a withdraw reason",
+      "cmd": { "type": "ask.withdraw", "cmdId": "w3", "by": { "kind": "host", "name": "atrium" }, "payload": { "id": "ask-1", "reason": "rejected" } },
+      "reply": { "ok": false, "code": "bad_reason" }
+    },
+    {
+      "at": "2026-12-08T10:01:10.000Z",
+      "note": "only the host withdraws",
+      "cmd": { "type": "ask.withdraw", "cmdId": "w4", "by": { "kind": "person" }, "payload": { "id": "ask-1", "reason": "cancelled" } },
+      "reply": { "ok": false, "code": "not_allowed" }
+    },
+    {
+      "at": "2026-12-08T10:02:00.000Z",
+      "cmd": { "type": "ask.withdraw", "cmdId": "w5", "by": { "kind": "host", "name": "atrium" }, "payload": { "id": "ask-1", "reason": "superseded" } },
+      "events": [
+        { "seq": 7, "type": "confirm.withdrawn", "id": "ask-1", "reason": "superseded" },
+        { "seq": 8, "type": "awaiting.changed", "count": 1, "limit": 3 },
+        { "seq": 9, "type": "attention", "rev": 3, "items": [{ "key": "confirm:ask-2", "kind": "confirm", "title": "要用哪個資料庫？", "ask": "ask-2", "since": "2026-12-08T10:00:30.000Z" }] }
+      ]
+    },
+    {
+      "at": "2026-12-08T10:03:00.000Z",
+      "note": "a withdrawn ask cannot be answered",
+      "cmd": { "type": "ask.answer", "cmdId": "w6", "by": { "kind": "person" }, "payload": { "id": "ask-1", "choice": "merge" } },
+      "reply": { "ok": false, "code": "unknown_ask" }
+    },
+    {
+      "at": "2026-12-09T10:00:30.000Z",
+      "note": "the host gives up after its own deadline",
+      "cmd": { "type": "ask.withdraw", "cmdId": "w7", "by": { "kind": "host", "name": "atrium" }, "payload": { "id": "ask-2", "reason": "expired" } },
+      "events": [
+        { "seq": 10, "type": "confirm.withdrawn", "id": "ask-2", "reason": "expired" },
+        { "seq": 11, "type": "awaiting.changed", "count": 0, "limit": 3 },
+        { "seq": 12, "type": "attention", "rev": 4, "items": [] }
+      ]
+    }
+  ],
+  "final": { "state": { "asks": {}, "pending": {}, "attention": { "rev": 4, "items": [] } }, "lastSeq": 12 }
+}
