@@ -375,7 +375,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 624 項：provenflow 69 項，加上 test/run.sh 的 555 項（權限規則 107 項、設定檔 59 項、引擎介面 120 項、行為 269 項）
+npm test           # 640 項：provenflow 84 項，加上 test/run.sh 的 556 項（權限規則 107 項、設定檔 59 項、引擎介面 121 項、行為 269 項）
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
 ```

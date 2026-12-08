@@ -120,7 +120,7 @@ pi-atrium <子指令> [參數...]
     "count": 2,
     "limit": null,
     "items": [
-      { "project": "shop", "id": "add-cart", "kind": "requirement", "title": "購物車", "env": "staging", "url": "https://github.com/acme/shop/pull/12" }
+      { "project": "shop", "id": "add-cart", "kind": "verify", "reqKind": "requirement", "title": "購物車", "env": "staging", "url": "https://github.com/acme/shop/pull/12" }
     ]
   },
   "attention": [
@@ -131,7 +131,23 @@ pi-atrium <子指令> [參數...]
 ```
 
 - `eventsSeq`：讀看板之前最後一筆事件的 `seq`（還沒有事件時是 `0`）。接著用 `events --since-seq <eventsSeq> --follow` 追後續變化，就不會漏；可能會看到一兩筆 `status` 已經反映的變化，照常套用即可。
-- `awaiting`：等使用者驗證的 PR。`count` 是 PR 的數量（一個需求可能有多個環境的 PR 在等）；每個 PR 一個 `item`，`item.kind` 是那個需求的種類（`requirement` 或 `task`，同 Requirement 的 `kind`）。`limit` 是設定的背壓上限，`null` 表示無上限（預設）。atrium 用 `count` 顯示提醒。
+- `awaiting`：等使用者的事。`count` 是數量，`limit` 是設定的背壓上限，`null` 表示無上限（預設）。atrium 用 `count` 顯示提醒。
+  - 目前列的都是等使用者驗證的 PR：一個需求可能有多個環境的 PR 在等，每個 PR 一個 `item`，`count` 就是 PR 的數量。
+  - `item.kind`：**為什麼在等使用者**，跟 atrium 的 `attention[].kind`（Need.kind）一致。pi-atrium 自己 `attention[].kind` 的值不同（`verify`、`overdue_experiment`、`accept`、`approve`、`plan_review`、`blocked`），目前只有 `verify` 共用。`verify` 是 pi-atrium 先使用、atrium 目前還沒有的值（atrium 的 Need.kind 還沒有它）。共用的值：
+
+    | `kind` | 意思 |
+    | --- | --- |
+    | `verify` | 等使用者在某個環境驗證（`env`、`url` 是那個 PR） |
+    | `plan` | 等核准計畫或閘門指令 |
+    | `land` | 等合併 |
+    | `question` | 等使用者選擇或回答 |
+    | `stuck` | 卡住了 |
+    | `refused` | 宿主擋下了一個動作 |
+
+    pi-atrium 目前只會給 `verify`。之後可能出現其他值，呼叫端遇到不認得的值時，直接顯示 `title`。
+  - `item.reqKind`：那個需求的種類（`requirement` 或 `task`，同 Requirement 的 `kind`）。`item.title` 是需求的標題。
+  - 預留的選用欄位：`askId`（等的是哪一個提問）和 `choices`（`[{ id, label, risk?, default? }]`，對應 provenflow 的 `Ask.choices`）。確認框統一之後，**未回答的提問將以 `kind: "question"` 列入**，帶上這兩個欄位，`count` 也會是「等驗證的 PR 加上未回答的提問」，跟 `items` 對得上。
+  - **意思變更**：`item.kind` 原本是需求的種類，現在改成等待原因，需求的種類移到 `reqKind`。這是 protocol 1 中已公開欄位的意思變更，不是向後相容的新增；原因是對齊 atrium 的 `attention[].kind`，而且改的時候還沒有任何呼叫端讀這個欄位，所以沒有升 protocol 版本。
 - `attention`：等使用者處理的事，依急迫程度排序（跟 `/status` 一樣），只列出有項目的類別。
 
 | `kind` | 意思 |
@@ -272,4 +288,5 @@ pi-atrium <子指令> [參數...]
 
 - 協定版本 1 之內只做**向後相容**的變更：新增欄位、新增 `attention.kind`、事件 `type`、錯誤 `kind`、新增子指令。呼叫端必須略過不認得的欄位和值。
 - 移除或改名欄位、改變欄位意思或型別，要升協定版本（`protocol: 2`），並在一段時間內同時支援舊版（`--protocol 1`）。
+- 例外：`status` 的 `awaiting.items[].kind` 在協定版本 1 之內改了意思（從需求的種類改成等待原因），沒有升版本。原因是對齊 atrium，而且當時還沒有任何呼叫端讀這個欄位；見 `status` 一節。
 - schema 的 `$id` 是 `https://github.com/YangHungTW/pi-atrium/docs/engine.schema.json`（符合 JSON Schema 2020-12，不帶 fragment）；協定版本看 `$defs.protocol`（`const: 1`）和每個輸出的 `protocol` 欄位。呼叫端可以用這份 schema 驗證輸出。

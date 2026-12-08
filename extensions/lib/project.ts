@@ -18,6 +18,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import type { Environment } from "../../packages/provenflow/src/flow/requirement.ts";
 import { defaultFlow, flowEnvironments, parseFlow, type Stage } from "./flow.ts";
 import { parseProviderSetting, type ProviderSetting } from "./providers.ts";
 
@@ -26,10 +27,7 @@ export interface GateConfig {
 	timeoutSec?: number;
 }
 
-export interface Environment {
-	name: string;
-	base: string;
-}
+export type { Environment } from "../../packages/provenflow/src/flow/requirement.ts";
 
 export interface PrLimit {
 	maxLines: number;

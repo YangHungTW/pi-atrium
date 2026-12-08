@@ -11,25 +11,16 @@
  */
 import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { eventLines, lastSeqIn, MAX_LINE, type NewEvent, readEventLines, type StoredEvent } from "../../packages/provenflow/src/flow/events.ts";
 import { clock, STATE_DIR } from "./common.ts";
 
+// What a line holds and how a reader picks lines live in the shared core (packages/provenflow/src/flow/events.ts);
+// the file, the lock and the clock stay here.
+export { MAX_LINE, type NewEvent, type StoredEvent } from "../../packages/provenflow/src/flow/events.ts";
+
 export const EVENTS_FILE = process.env.PI_ATRIUM_EVENTS ?? join(STATE_DIR, "events.jsonl");
-/** Every line stays under this many bytes (a single small O_APPEND write is never interleaved). */
-export const MAX_LINE = 4096;
 /** A lock older than this was left by a process that died while writing: take it over. */
 const STALE_LOCK_MS = 10_000;
-
-/** What a writer gives: the event type and its fields (project, id, ...). seq and ts are added here. */
-export interface NewEvent {
-	type: string;
-	[field: string]: unknown;
-}
-
-/** One line of events.jsonl. */
-export interface StoredEvent extends NewEvent {
-	seq: number;
-	ts: string;
-}
 
 /**
  * Append the events of one change: one write, one timestamp, consecutive seq numbers.
@@ -41,8 +32,7 @@ export function appendEvents(events: NewEvent[], now = clock()): void {
 		mkdirSync(dirname(EVENTS_FILE), { recursive: true, mode: 0o700 });
 		withLock(() => {
 			const { seq, torn } = tail();
-			const ts = now.toISOString();
-			const lines = events.map((e, i) => fit({ seq: seq + i + 1, ts, ...e }));
+			const lines = eventLines(events, seq, now.toISOString());
 			// a line cut short by a crash would swallow ours: end it first
 			appendFileSync(EVENTS_FILE, (torn ? "\n" : "") + lines.join(""), { mode: 0o600 });
 		});
@@ -60,19 +50,6 @@ export function lastSeq(): number {
 	}
 }
 
-/** The JSON line for one event, shortened (note, title) until it is under MAX_LINE bytes. */
-function fit(e: StoredEvent): string {
-	let line = `${JSON.stringify(e)}\n`;
-	for (let keep = 1000; Buffer.byteLength(line) >= MAX_LINE && keep > 0; keep = Math.floor(keep / 2)) {
-		const short = { ...e };
-		for (const k of ["note", "title"]) if (typeof short[k] === "string") short[k] = cut(short[k] as string, keep);
-		line = `${JSON.stringify(short)}\n`;
-	}
-	return line;
-}
-
-const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
-
 /** The last whole line's seq, and whether the file ends in a line that was never finished. */
 function tail(): { seq: number; torn: boolean } {
 	let fd: number;
@@ -88,18 +65,7 @@ function tail(): { seq: number; torn: boolean } {
 		const len = Math.min(size, 2 * MAX_LINE);
 		const buf = Buffer.alloc(len);
 		readSync(fd, buf, 0, len, size - len);
-		const torn = buf[len - 1] !== 0x0a;
-		const lines = buf.toString("utf8").split("\n");
-		lines.pop(); // after the last "\n": empty, or the torn line
-		for (let i = lines.length - 1; i >= 0; i--) {
-			try {
-				const seq = (JSON.parse(lines[i]!) as { seq?: unknown }).seq;
-				if (Number.isInteger(seq)) return { seq: seq as number, torn };
-			} catch {
-				// a broken line (or the cut-off start of the window): look further back
-			}
-		}
-		return { seq: 0, torn };
+		return { seq: lastSeqIn(buf.toString("utf8")), torn: buf[len - 1] !== 0x0a };
 	} finally {
 		closeSync(fd);
 	}
@@ -151,21 +117,9 @@ export class EventReader {
 	}
 
 	poll(): StoredEvent[] {
-		const out: StoredEvent[] = [];
-		for (const line of this.newLines()) {
-			let e: StoredEvent;
-			try {
-				e = JSON.parse(line) as StoredEvent;
-			} catch {
-				continue; // a broken line is skipped
-			}
-			if (!Number.isInteger(e.seq) || typeof e.type !== "string" || typeof e.ts !== "string") continue;
-			if (e.seq <= this.after) continue;
-			this.after = e.seq;
-			if (this.since !== undefined && !(Date.parse(e.ts) > this.since)) continue;
-			out.push(e);
-		}
-		return out;
+		const { events, after } = readEventLines(this.newLines(), this.after, this.since);
+		this.after = after;
+		return events;
 	}
 
 	private newLines(): string[] {

@@ -237,7 +237,20 @@ const stErrs = valid(st.json, "statusOutput");
 check("status: exit 0, schema", st.code === 0 && stErrs.length === 0, st.stderr + show(stErrs));
 check("status: TypeBox agrees", tbValid(st.json, "statusOutput"));
 check("status: eventsSeq 0 before any event", st.json?.eventsSeq === 0, `${st.json?.eventsSeq}`);
-check("status: awaiting items carry the requirement kind", st.json?.awaiting.items.length === 3 && st.json.awaiting.items.every((i) => i.kind === "requirement"), show(st.json?.awaiting.items));
+check(
+	"status: awaiting items say why they wait (verify), the requirement kind (reqKind) and the title",
+	st.json?.awaiting.items.length === 3 &&
+		st.json.awaiting.items.every((i) => i.kind === "verify" && i.reqKind === "requirement" && i.title === `T ${i.id}` && !("askId" in i) && !("choices" in i)),
+	show(st.json?.awaiting.items),
+);
+check(
+	"schema: awaiting kind is open (other reasons allowed), askId and choices optional, reqKind required",
+	valid({ project: "shop", id: "add-cart", kind: "question", reqKind: "task", title: "要用哪個方案？", env: "", url: "", askId: "ask-1", choices: [{ id: "a", label: "A", default: true }] }, "awaitingItem").length === 0 &&
+		valid({ project: "shop", id: "add-cart", kind: "something-new", reqKind: "requirement", title: "t", env: "staging", url: "u" }, "awaitingItem").length === 0 &&
+		valid({ project: "shop", id: "add-cart", kind: "verify", title: "t", env: "staging", url: "u" }, "awaitingItem").some((e) => e.includes("reqKind")) &&
+		valid({ project: "shop", id: "add-cart", kind: 3, reqKind: "requirement", title: "t", env: "staging", url: "u" }, "awaitingItem").length > 0,
+	show(valid({ project: "shop", id: "add-cart", kind: "question", reqKind: "task", title: "t", env: "", url: "" }, "awaitingItem")),
+);
 check("engine status: the same as status", show({ ...cli("engine", "status").json, generatedAt: 0 }) === show({ ...cli("status").json, generatedAt: 0 }));
 check("status: awaiting counts PRs (2 + 1), with each PR", st.json?.awaiting.count === 3 && st.json.awaiting.items.map((i) => `${i.id} ${i.env}`).sort().join(",") === "cart-two-prs prod,cart-two-prs staging,half-verified prod", show(st.json?.awaiting));
 check("status: no limit by default", st.json?.awaiting.limit === null, show(st.json?.awaiting));

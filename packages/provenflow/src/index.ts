@@ -6,3 +6,4 @@
 export { attentionItems, awaitingCount, COMMAND_TYPES, initialState, SEEN_LIMIT, step } from "./step.ts";
 export { type CommitInput, type CommitResult, type FlowStore, MemoryStore } from "./store.ts";
 export * from "./types.ts";
+export * as flow from "./flow/index.ts";

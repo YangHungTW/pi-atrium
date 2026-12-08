@@ -142,14 +142,34 @@
     },
     "awaitingItem": {
       "type": "object",
-      "required": ["project", "id", "kind", "title", "env", "url"],
+      "required": ["project", "id", "kind", "reqKind", "title", "env", "url"],
       "properties": {
         "project": { "$ref": "#/$defs/project" },
         "id": { "$ref": "#/$defs/id" },
-        "kind": { "enum": ["requirement", "task"] },
+        "kind": {
+          "type": "string",
+          "description": "Why it waits on the person, as atrium's attention[].kind (Need.kind); pi-atrium's own attention[].kind has other values (verify, overdue_experiment, accept, approve, plan_review, blocked), only verify is shared. verify is a value pi-atrium uses first; atrium's Need.kind does not have it yet. Values: verify (a PR to verify in an environment), plan (a plan or gate commands to approve), land (a merge), question (a choice or an answer; unanswered asks will be listed with this kind), stuck (stuck), refused (the host refused an action). Other values may appear: show the title. Until protocol 1 changed its meaning this field held the requirement kind, now reqKind.",
+          "anyOf": [{ "enum": ["verify", "plan", "land", "question", "stuck", "refused"] }, { "type": "string" }]
+        },
+        "reqKind": { "enum": ["requirement", "task"], "description": "the requirement's kind, as requirement.kind" },
         "title": { "type": "string" },
         "env": { "type": "string" },
-        "url": { "type": "string" }
+        "url": { "type": "string" },
+        "askId": { "type": "string", "description": "optional, for kind question: the ask it waits on (provenflow Ask.id)" },
+        "choices": {
+          "type": "array",
+          "description": "optional, for kind question: the ask's choices (provenflow Ask.choices)",
+          "items": {
+            "type": "object",
+            "required": ["id", "label"],
+            "properties": {
+              "id": { "type": "string" },
+              "label": { "type": "string" },
+              "risk": { "type": "string" },
+              "default": { "type": "boolean" }
+            }
+          }
+        }
       }
     },
     "limit": { "type": ["integer", "null"], "minimum": 1, "description": "Backpressure limit; null means no limit (the default)." },
