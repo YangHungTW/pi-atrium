@@ -71,6 +71,11 @@ const check = (name, cond, extra = "") => {
 	if (!cond) failures++;
 };
 const log = (f) => (existsSync(f) ? readFileSync(f, "utf8") : "");
+/** hc sends are fire-and-forget: wait (up to 5 s) until the fake hc has logged one, instead of a fixed pause. */
+async function logged(f, text) {
+	for (let i = 0; i < 50 && !log(f).includes(text); i++) await new Promise((r) => setTimeout(r, 100));
+	return log(f);
+}
 const board = (id) => JSON.parse(readFileSync(`${HOME}/.pi/board/shop/${id}.json`, "utf8"));
 
 async function run(role, cwd, steps, { answers = [], terminal } = {}) {
@@ -148,7 +153,8 @@ const o1 = await run(
 check("owner: tools", ["board", "req_update", "req_worktree", "open_pr", "memory_propose", "run_gate"].every((t) => o1.active.includes(t)) && !["edit", "req_verify", "projects_list"].some((t) => o1.active.includes(t)), o1.active.join(","));
 check("owner: role prompt + project memory section", o1.sys.includes("你的角色：專案負責人") && o1.sys.includes("專案記憶（"));
 check("owner: creates requirement on the board", existsSync(`${HOME}/.pi/board/shop/${id}.json`) && o1.results[0].text.includes("規劃中"), o1.results[0].text);
-check("owner: reports to dispatcher via hc", log(HCLOG).includes("hc send t1 [shop] 20261204-coupon「優惠券到期提醒」：規劃中"), log(HCLOG));
+const planningSent = await logged(HCLOG, "hc send t1 [shop] 20261204-coupon「優惠券到期提醒」：規劃中");
+check("owner: reports to dispatcher via hc", planningSent.includes("hc send t1 [shop] 20261204-coupon「優惠券到期提醒」：規劃中"), planningSent);
 check("owner: req_define writes the contract as REQ.md", !o1.results[1].isError && readFileSync(`${SHOP}/.pi-task/req/${id}/REQ.md`, "utf8").includes("到期前三天寄出提醒"), o1.results[1].text);
 check("owner: cannot write code", o1.results[2].isError, o1.results[2].text);
 check("owner: manual git worktree add is refused", o1.results[3].isError && o1.results[3].text.includes("req_worktree") && !existsSync(`${ROOT}/elsewhere`), o1.results[3].text);
@@ -160,7 +166,8 @@ check("open_pr: prod before staging is refused", o1.results[5].text.includes("�
 check("open_pr: staging asks gate approval then PR approval", o1.dialogs[0]?.title.includes("閘門") && o1.dialogs[1]?.title.includes("開 staging PR") && o1.dialogs[1]?.message.includes("+30 / -0"), JSON.stringify(o1.dialogs));
 check("open_pr: staging PR opened against staging", o1.results[7].text.includes("已開 staging PR") && log(GHLOG).includes("--base staging --head req/20261204-coupon") && board(id).prs.staging?.url.startsWith("https://"), o1.results[7].text + log(GHLOG));
 check("open_pr: branch pushed to remote", sh("git branch -a", `${T}/remotes/shop.git`).includes(`req/${id}`));
-check("open_pr: reports PR + next step to dispatcher", log(HCLOG).includes("staging PR 已開") && log(HCLOG).includes("才會開 prod PR"), log(HCLOG));
+const prSent = await logged(HCLOG, "才會開 prod PR");
+check("open_pr: reports PR + next step to dispatcher", prSent.includes("staging PR 已開") && prSent.includes("才會開 prod PR"), prSent);
 check("owner: cannot mark done before prod PR", o1.results[8].text.includes("prod 的 PR 還沒開"), o1.results[8].text);
 check("owner: cannot verify environments itself", o1.results[9].isError, o1.results[9].text);
 
@@ -195,7 +202,7 @@ check("open_pr: too large is refused with split guidance", o2.results[5].text.in
 // 4. dispatcher verifies staging; owner opens prod PR; done only after merge --------------
 const d2 = await run("dispatcher", ROOT, [call("req_verify", { project: "shop", id, env: "prod" }), call("req_verify", { project: "shop", id, env: "staging" }), call("board", {})], { answers: [true], terminal: "t1" });
 check("verify: cannot verify an env with no PR", d2.results[0].text.includes("還沒開"), d2.results[0].text);
-check("verify: asks the person, records, tells owner", d2.dialogs[0]?.title.includes("staging 驗證通過") && board(id).verified.staging && log(HCLOG).includes("hc send owner-shop"), JSON.stringify(d2.dialogs) + log(HCLOG));
+check("verify: asks the person, records, tells owner", d2.dialogs[0]?.title.includes("staging 驗證通過") && board(id).verified.staging && (await logged(HCLOG, "hc send owner-shop")).includes("hc send owner-shop"), JSON.stringify(d2.dialogs) + log(HCLOG));
 check("board: shows stage and PR link", d2.results[2].text.includes("staging 已驗證") && d2.results[2].text.includes("pull/"), d2.results[2].text);
 
 const o3 = await run("owner", SHOP, [call("open_pr", { id, env: "prod", title: "優惠券到期提醒", body: "b" }), call("req_update", { id, status: "done", note: "上線" }), () => { process.env.FAKE_GH_STATE = "MERGED"; return call("req_update", { id, status: "done", note: "上線" }); }], { answers: [true], terminal: "t2" });
@@ -216,6 +223,11 @@ check("reviewer: writes REVIEW.md only", !r.results[0].isError && r.results[1].i
 const month = new Date().toISOString().slice(0, 7);
 const ledger = readFileSync(`${HOME}/.pi/ledger/${month}.jsonl`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 check("ledger: requirement, PR approval, verify and report entries", ["req", "pr-approval", "verify", "report"].every((t) => ledger.some((x) => x.type === t)));
+const stream = readFileSync(`${HOME}/.pi/atrium-state/events.jsonl`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+const evs = stream.map((x) => x.type);
+check("events: board changes made by the tools are events", ["req.created", "req.status", "req.stage", "pr.opened", "pr.verified", "awaiting.changed"].every((t) => evs.includes(t)), evs.join(","));
+check("events: seq is the line number", stream.every((x, i) => x.seq === i + 1));
+check("events: not in the ledger", !ledger.some((x) => x.type === "event"));
 
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
 process.exit(failures ? 1 : 0);

@@ -1,0 +1,426 @@
+// Engine interface: bin/pi-atrium engine info / status / board / req get / events, checked against
+// docs/engine.schema.json, and /status sharing lib/engine.ts.
+import { spawn, spawnSync } from "node:child_process";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const HOME = process.env.PIKIT_TEST_HOME;
+const TMP = process.env.PIKIT_TEST_TMP;
+const T = `${TMP}/engine`;
+const BOARD = `${T}/board`;
+const REPO = new URL("..", import.meta.url).pathname;
+
+rmSync(T, { recursive: true, force: true });
+mkdirSync(T, { recursive: true });
+for (const k of Object.keys(process.env)) if (k.startsWith("PI_ATRIUM_")) delete process.env[k];
+Object.assign(process.env, {
+	HOME,
+	PI_ATRIUM_BOARD: BOARD,
+	PI_ATRIUM_CONFIG: `${T}/atrium.json`,
+	PI_ATRIUM_ENV: `${T}/no-atrium.env`,
+	PI_ATRIUM_LEDGER: `${T}/ledger`,
+	PI_ATRIUM_EVENTS: `${T}/events.jsonl`,
+});
+
+let failures = 0;
+const check = (name, cond, extra = "") => {
+	console.log(`${cond ? "PASS" : "FAIL"}  ${name}${cond ? "" : `  ${extra}`}`);
+	if (!cond) failures++;
+};
+const show = (x) => JSON.stringify(x);
+const readdirSafe = (d) => {
+	try {
+		return readdirSync(d);
+	} catch {
+		return [];
+	}
+};
+
+// --- a small JSON Schema (2020-12) checker for the keywords docs/engine.schema.json uses ---------
+const SCHEMA = JSON.parse(readFileSync(join(REPO, "docs/engine.schema.json"), "utf8"));
+const KNOWN = new Set([
+	"$schema", "$id", "$defs", "$ref", "title", "description", "type", "const", "enum", "required", "properties",
+	"additionalProperties", "items", "minItems", "uniqueItems", "minimum", "pattern", "format", "oneOf", "anyOf", "allOf", "if", "then",
+]);
+const unknownKeywords = [];
+(function walk(s, at) {
+	if (!s || typeof s !== "object" || Array.isArray(s)) return;
+	for (const [k, v] of Object.entries(s)) {
+		if (!KNOWN.has(k)) unknownKeywords.push(`${at}/${k}`);
+		if (k === "properties" || k === "$defs") for (const [n, sub] of Object.entries(v)) walk(sub, `${at}/${k}/${n}`);
+		else if (["oneOf", "anyOf", "allOf"].includes(k)) v.forEach((sub, i) => walk(sub, `${at}/${k}/${i}`));
+		else if (["items", "additionalProperties", "if", "then"].includes(k)) walk(v, `${at}/${k}`);
+	}
+})(SCHEMA, "#");
+check("schema: the checker understands every keyword it uses", unknownKeywords.length === 0, unknownKeywords.join(", "));
+
+const typeOf = (v) => (v === null ? "null" : Array.isArray(v) ? "array" : Number.isInteger(v) ? "integer" : typeof v);
+/** Errors of value v against schema s (empty: valid). */
+function validate(v, s, at = "$") {
+	if (s.$ref) return validate(v, SCHEMA.$defs[s.$ref.replace("#/$defs/", "")], at);
+	const errs = [];
+	const types = s.type === undefined ? undefined : [s.type].flat();
+	if (types && !types.some((t) => t === typeOf(v) || (t === "number" && typeOf(v) === "integer"))) return [`${at}: ${typeOf(v)}, want ${types.join("|")}`];
+	if ("const" in s && v !== s.const) errs.push(`${at}: ${show(v)} != ${show(s.const)}`);
+	if (s.enum && !s.enum.includes(v)) errs.push(`${at}: ${show(v)} not in ${show(s.enum)}`);
+	if (typeof v === "string") {
+		if (s.pattern && !new RegExp(s.pattern, "u").test(v)) errs.push(`${at}: ${show(v)} !~ ${s.pattern}`);
+		if (s.format === "date-time" && !(/^\d{4}-\d{2}-\d{2}T/.test(v) && !Number.isNaN(Date.parse(v)))) errs.push(`${at}: not a date-time ${show(v)}`);
+	}
+	if (typeof v === "number" && s.minimum !== undefined && v < s.minimum) errs.push(`${at}: ${v} < ${s.minimum}`);
+	if (Array.isArray(v)) {
+		if (s.minItems !== undefined && v.length < s.minItems) errs.push(`${at}: fewer than ${s.minItems} items`);
+		if (s.uniqueItems && new Set(v.map(show)).size !== v.length) errs.push(`${at}: items not unique`);
+		if (s.items) v.forEach((x, i) => errs.push(...validate(x, s.items, `${at}[${i}]`)));
+	}
+	if (v && typeof v === "object" && !Array.isArray(v)) {
+		for (const k of s.required ?? []) if (!(k in v)) errs.push(`${at}: missing ${k}`);
+		for (const [k, x] of Object.entries(v)) {
+			if (s.properties?.[k]) errs.push(...validate(x, s.properties[k], `${at}.${k}`));
+			else if (s.additionalProperties && typeof s.additionalProperties === "object") errs.push(...validate(x, s.additionalProperties, `${at}.${k}`));
+		}
+	}
+	if (s.allOf) for (const sub of s.allOf) errs.push(...validate(v, sub, at));
+	if (s.anyOf && !s.anyOf.some((sub) => validate(v, sub, at).length === 0)) errs.push(`${at}: matches none of anyOf`);
+	if (s.oneOf && s.oneOf.filter((sub) => validate(v, sub, at).length === 0).length !== 1) errs.push(`${at}: does not match exactly one of oneOf`);
+	if (s.if && validate(v, s.if, at).length === 0 && s.then) errs.push(...validate(v, s.then, at));
+	return errs;
+}
+const valid = (v, def) => validate(v, { $ref: `#/$defs/${def}` });
+check("checker: catches a wrong output", valid({ protocol: 1, generatedAt: "x", requirements: [] }, "boardOutput").length > 0);
+check("checker: catches a missing field", valid({ protocol: 1, engine: "x", version: "1", protocols: [1] }, "engineInfoOutput").some((e) => e.includes("capabilities")));
+
+// --- the schema file itself against the JSON Schema 2020-12 meta-schema (TypeBox, not the checker above) ---
+const { Check, Meta } = await import("typebox/schema");
+const META = Meta["https://json-schema.org/draft/2020-12/schema"];
+const ID_PATTERN = META.allOf.find((m) => m.$id.endsWith("/meta/core")).properties.$id.pattern;
+check("schema: $id has no fragment (2020-12 core meta-schema pattern)", ID_PATTERN === "^[^#]*#?$" && new RegExp(ID_PATTERN).test(SCHEMA.$id), `${SCHEMA.$id} !~ ${ID_PATTERN}`);
+check("schema: the file passes the 2020-12 meta-schema", Check(META, SCHEMA));
+check("meta-schema check: refuses an $id with a fragment", !Check(META, { ...SCHEMA, $id: `${SCHEMA.$id}#protocol-1` }));
+/** A second, independent opinion on outputs: TypeBox's own 2020-12 checker. */
+const tbValid = (v, def) => Check({ $defs: SCHEMA.$defs, $ref: `#/$defs/${def}` }, v);
+check("TypeBox checker: refuses a wrong output", !tbValid({ protocol: 1, generatedAt: "x" }, "boardOutput") && !tbValid({ protocol: 1, ts: "2026-12-08T00:00:00Z", type: "x" }, "event"));
+
+// --- a board with one of everything --------------------------------------------------------------
+const day = (d) => `2026-12-0${d}T10:00:00.000Z`;
+function req(project, id, fields) {
+	const r = {
+		id, project, projectPath: `/p/${project}`, title: `T ${id}`, status: "implementing", branch: `req/${id}`,
+		owner: `owner-${project}`, created: day(1), updated: day(2), prs: {}, verified: {},
+		history: [{ ts: day(1), status: "planning", note: "開始", by: "owner" }],
+		...fields,
+	};
+	mkdirSync(`${BOARD}/${project}`, { recursive: true });
+	writeFileSync(`${BOARD}/${project}/${id}.json`, JSON.stringify(r, null, 2));
+	return r;
+}
+const spec = { kind: "feature", goal: "做出購物車", guardrails: [], done: ["能結帳"], checks: ["test -f cart.rb"], constraints: [] };
+const pr = (n) => ({ url: `https://github.com/acme/shop/pull/${n}`, base: "staging", opened: day(3), lines: 10, files: 2, commit: "abc123" });
+req("shop", "cart-two-prs", {
+	status: "in_pr", worktree: "/w/cart", spec, prs: { staging: pr(1), prod: pr(2) }, verified: {},
+	evidence: { at: day(3), commit: "abc123", dir: "/w/cart", gate: true, reqChecks: { passed: 1, total: 1 } },
+	stage: { id: "staging-verify", name: "驗證 staging", type: "verify", who: "person" }, stages: { "staging-pr": { at: day(3), by: "owner", note: "pr" } },
+});
+req("shop", "half-verified", { status: "in_pr", spec, prs: { staging: pr(3), prod: pr(4) }, verified: { staging: day(4) } });
+req("shop", "plan-wait", { status: "plan_review", spec, stage: { id: "approve-1", name: "計畫", type: "approve", who: "person" } });
+req("shop", "stuck-one", { status: "blocked", history: [{ ts: day(2), status: "blocked", note: "PR 太大，要拆", by: "owner" }] });
+req("shop", "exp-late", { spec: { ...spec, kind: "experiment", metric: "點擊率 > 2%", scope: "5%", killBy: "2026-11-01" } });
+req("shop", "gone-killed", { status: "killed", prs: { staging: pr(5) }, killed: { at: day(5), reason: "沒達標" } });
+req("_tasks", "20261207-report", { type: "task", status: "delivered", worktree: "/home/pi-tasks/20261207-report", owner: "assistant-1" });
+req("blog", "post-old", { status: "done", rework: 2 });
+
+// --- the CLI -------------------------------------------------------------------------------------
+function cli(...args) {
+	const r = spawnSync(join(REPO, "bin/pi-atrium"), args, { encoding: "utf8", env: process.env });
+	let json;
+	let err;
+	try {
+		json = r.stdout.trim() ? JSON.parse(r.stdout) : undefined;
+	} catch {}
+	try {
+		err = r.stderr.trim() ? JSON.parse(r.stderr) : undefined;
+	} catch {}
+	return { code: r.status, stdout: r.stdout, stderr: r.stderr, json, err };
+}
+
+const info = cli("engine", "info");
+const pkg = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
+check("engine info: exit 0, schema", info.code === 0 && valid(info.json, "engineInfoOutput").length === 0, info.stderr + show(valid(info.json, "engineInfoOutput")));
+check(
+	"engine info: engine, version, protocol 1, capabilities",
+	info.json?.engine === "pi-atrium" && info.json.version === pkg.version && info.json.protocol === 1 && show(info.json.protocols) === "[1]" && show(info.json.capabilities) === show(["status", "board", "req", "events"]),
+	info.stdout,
+);
+check("output is exactly one JSON line", info.stdout.endsWith("}\n") && info.stdout.trim().split("\n").length === 1, show(info.stdout));
+
+const st = cli("status");
+const stErrs = valid(st.json, "statusOutput");
+check("status: exit 0, schema", st.code === 0 && stErrs.length === 0, st.stderr + show(stErrs));
+check("status: TypeBox agrees", tbValid(st.json, "statusOutput"));
+check("status: eventsSeq 0 before any event", st.json?.eventsSeq === 0, `${st.json?.eventsSeq}`);
+check("status: awaiting counts PRs (2 + 1), with each PR", st.json?.awaiting.count === 3 && st.json.awaiting.items.map((i) => `${i.id} ${i.env}`).sort().join(",") === "cart-two-prs prod,cart-two-prs staging,half-verified prod", show(st.json?.awaiting));
+check("status: no limit by default", st.json?.awaiting.limit === null, show(st.json?.awaiting));
+check(
+	"status: attention kinds in order",
+	show(st.json?.attention.map((a) => a.kind)) === show(["verify", "overdue_experiment", "accept", "approve", "blocked"]),
+	show(st.json?.attention.map((a) => a.kind)),
+);
+const verify = st.json?.attention.find((a) => a.kind === "verify");
+check("status: verify items carry env and url", verify?.items.find((i) => i.id === "cart-two-prs")?.detail === "staging https://github.com/acme/shop/pull/1、prod https://github.com/acme/shop/pull/2", show(verify));
+check("status: open requirements only", st.json?.requirements.length === 6 && st.json.requirements.every((r) => r.open), show(st.json?.requirements.map((r) => r.id)));
+const stAll = cli("status", "--all");
+check("status --all: closed ones in requirements, not in awaiting", stAll.json?.requirements.length === 8 && stAll.json.awaiting.count === 3 && valid(stAll.json, "statusOutput").length === 0, show(stAll.json?.awaiting));
+
+process.env.PI_ATRIUM_MAX_AWAITING = "4";
+check("status: a limit the person set is reported", cli("status").json?.awaiting.limit === 4);
+delete process.env.PI_ATRIUM_MAX_AWAITING;
+
+const { awaitingPrs, listReqs } = await import("../extensions/lib/board-store.ts");
+check("status.awaiting.count equals the reminder's count (w2)", st.json?.awaiting.count === awaitingPrs(listReqs()).length, `${st.json?.awaiting.count} vs ${awaitingPrs(listReqs()).length}`);
+
+const bd = cli("board");
+check("board: exit 0, schema", bd.code === 0 && valid(bd.json, "boardOutput").length === 0, bd.stderr + show(valid(bd.json, "boardOutput")));
+check("board: newest first", bd.json?.requirements.map((r) => r.updated).join() === [...bd.json.requirements.map((r) => r.updated)].sort().reverse().join());
+const shop = cli("board", "--project", "shop", "--all");
+check("board --project shop --all: that project, closed too", shop.json?.requirements.length === 6 && shop.json.requirements.every((r) => r.project === "shop"), show(shop.json?.requirements.map((r) => r.id)));
+const none = cli("board", "--project", "nothing-here");
+check("board --project with no requirements: empty list, not an error", none.code === 0 && show(none.json?.requirements) === "[]", none.stdout + none.stderr);
+
+const rg = cli("req", "get", "shop/cart-two-prs");
+check("req get: exit 0, schema", rg.code === 0 && valid(rg.json, "reqGetOutput").length === 0, rg.stderr + show(valid(rg.json, "reqGetOutput")));
+const r1 = rg.json?.requirement;
+check(
+	"req get: normalized requirement",
+	r1?.kind === "requirement" && r1.statusLabel === "PR 階段" && r1.open && show(r1.awaiting) === show(["staging", "prod"]) && r1.stage?.who === "person" && r1.stagesDone["staging-pr"]?.by === "owner" && r1.rework === 0 && r1.killed === null,
+	show(r1),
+);
+check("req get: internal fields left out (evidence.dir)", r1 && !("dir" in r1.evidence) && r1.evidence.reqChecks.passed === 1, show(r1?.evidence));
+check("req get: history", show(rg.json?.history) === show([{ ts: day(1), status: "planning", note: "開始", by: "owner" }]), show(rg.json?.history));
+const task = cli("req", "get", "_tasks/20261207-report");
+check("req get: tasks are kind task, missing fields null", task.json?.requirement.kind === "task" && task.json.requirement.spec === null && task.json.requirement.stage === null && valid(task.json, "reqGetOutput").length === 0, show(task.json));
+
+// --- errors --------------------------------------------------------------------------------------
+const errorCases = [
+	[["req", "get", "shop/no-such-req"], "not_found", 3],
+	[["req", "get", "no-slash"], "usage", 2],
+	[["req", "get", "../etc/passwd"], "usage", 2],
+	[["req", "show", "shop/cart-two-prs"], "usage", 2],
+	[["board", "--project", "../x"], "usage", 2],
+	[["board", "--project"], "usage", 2],
+	[["status", "--verbose"], "usage", 2],
+	[["status", "extra"], "usage", 2],
+	[["engine", "info", "--all"], "usage", 2],
+	[["nonsense"], "usage", 2],
+	[[], "usage", 2],
+	[["status", "--protocol", "2"], "protocol", 4],
+	[["events", "--since", "yesterday-ish"], "usage", 2],
+	[["events", "extra"], "usage", 2],
+	[["events", "--all"], "usage", 2],
+	[["status", "--follow"], "usage", 2],
+	[["board", "--since", "2026-12-01"], "usage", 2],
+	[["events", "--since-seq", "-1"], "usage", 2],
+	[["events", "--since-seq", "abc"], "usage", 2],
+	[["events", "--since-seq", "1", "--since", "2026-12-01"], "usage", 2],
+	[["status", "--since-seq", "1"], "usage", 2],
+	[["dispatch", "--project", "shop"], "unsupported", 5],
+	[["decide", "verify", "shop/cart-two-prs"], "unsupported", 5],
+];
+for (const [args, kind, code] of errorCases) {
+	const r = cli(...args);
+	check(
+		`error: ${args.join(" ") || "(nothing)"} -> ${kind}, exit ${code}, JSON on stderr, nothing on stdout`,
+		r.code === code && r.stdout === "" && r.err?.protocol === 1 && r.err.error?.kind === kind && typeof r.err.error.message === "string" && r.err.error.message.length > 0 && valid(r.err, "error").length === 0,
+		`exit ${r.code} stdout=${show(r.stdout)} stderr=${show(r.stderr)}`,
+	);
+}
+check("--protocol 1 is accepted", cli("status", "--protocol", "1").code === 0);
+
+// --- /status shares lib/engine.ts ---------------------------------------------------------------
+const engine = await import("../extensions/lib/engine.ts");
+const { renderAttention } = await import("../extensions/board.ts");
+const text = renderAttention(listReqs());
+check("/status text comes from the engine's status", text === engine.renderAttention(engine.engineStatus(listReqs())), text);
+check("/status: first line is the CLI's awaiting count", text.split("\n")[0] === `等你驗證：${st.json?.awaiting.count}`, text.split("\n")[0]);
+check("/status: one line per attention item", text.includes("■ 等你驗證的 PR（2）") && text.includes("[shop] stuck-one　T stuck-one：PR 太大，要拆") && text.includes("  • 20261207-report　T 20261207-report：/home/pi-tasks/20261207-report/RESULT.md"), text);
+const boardSrc = readFileSync(join(REPO, "extensions/board.ts"), "utf8");
+check("board.ts keeps no attention logic of its own", boardSrc.includes('from "./lib/engine.ts"') && !boardSrc.includes("已過殺掉日期的實驗"), "board.ts still builds attention itself");
+
+// --- events: every status, stage and PR change makes exactly its events -----------------------
+const { writeReq, readReq } = await import("../extensions/lib/board-store.ts");
+const events = (...args) => {
+	const r = cli("events", ...args);
+	return { ...r, list: r.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l)) };
+};
+const brief = (e) => [e.type, e.project, e.id, e.from, e.to, e.env, e.count].filter((x) => x !== undefined).join(" ");
+let seen = 0;
+/** Change the requirement, write it, and return the events that write added. */
+function step(change) {
+	const r = readReq("evt", "evt-one");
+	change(r);
+	writeReq(r);
+	const all = events().list;
+	const added = all.slice(seen);
+	seen = all.length;
+	return added;
+}
+check("events: none before any write", events().code === 0 && events().list.length === 0, events().stdout + events().stderr);
+writeReq({
+	id: "evt-one", project: "evt", projectPath: "/p/evt", title: "事件", status: "planning", branch: "req/evt-one",
+	created: day(1), updated: day(1), prs: {}, verified: {}, history: [{ ts: day(1), status: "planning", note: "開始", by: "owner" }],
+});
+const base = awaitingPrs(listReqs()).length; // the fake board above already has PRs waiting
+const created = events().list;
+seen = created.length;
+const steps = [
+	["create", created, ["req.created evt evt-one"]],
+	[
+		"status change",
+		step((r) => {
+			r.status = "implementing";
+			r.history.push({ ts: day(2), status: "implementing", note: "開工", by: "owner" });
+		}),
+		["req.status evt evt-one planning implementing"],
+	],
+	["stage change", step((r) => (r.stage = { id: "gate", name: "閘門", type: "gate", who: "owner" })), ["req.stage evt evt-one"]],
+	["nothing the protocol tracks (evidence)", step((r) => (r.evidence = { at: day(2), commit: "c", dir: "/w", gate: true })), []],
+	["same stage again", step((r) => (r.updated = day(3))), []],
+	[
+		"PR opened (status, PR, waiting count)",
+		step((r) => {
+			r.status = "in_pr";
+			r.history.push({ ts: day(3), status: "in_pr", note: "staging PR", by: "owner" });
+			r.prs.staging = pr(10);
+		}),
+		["req.status evt evt-one implementing in_pr", "pr.opened evt evt-one staging", `awaiting.changed ${base + 1}`],
+	],
+	["PR verified", step((r) => (r.verified.staging = day(4))), ["pr.verified evt evt-one staging", `awaiting.changed ${base}`]],
+	["second PR", step((r) => (r.prs.prod = pr(11))), ["pr.opened evt evt-one prod", `awaiting.changed ${base + 1}`]],
+	[
+		"killed with a PR open",
+		step((r) => {
+			r.status = "killed";
+			r.stage = undefined;
+			r.history.push({ ts: day(5), status: "killed", note: "不要了", by: "dispatcher" });
+		}),
+		["req.status evt evt-one in_pr killed", "req.stage evt evt-one", `awaiting.changed ${base}`],
+	],
+];
+for (const [name, got, want] of steps) check(`events: ${name} -> exactly ${want.length}`, show(got.map(brief)) === show(want), show(got));
+const allEvents = events().list;
+const badEvents = allEvents.flatMap((e) => valid(e, "event"));
+check("events: every line passes the schema", allEvents.length === 13 && badEvents.length === 0, show(badEvents));
+check("events: TypeBox agrees", allEvents.every((e) => tbValid(e, "event")));
+const stageEv = allEvents.find((e) => e.type === "req.stage");
+check("events: req.stage carries the stage, null when it ends", stageEv?.stage?.id === "gate" && allEvents.at(-2).stage === null, show(allEvents.filter((e) => e.type === "req.stage")));
+check("events: req.status carries the note", allEvents.find((e) => e.to === "killed")?.note === "不要了");
+check("events: one write is one timestamp", new Set(allEvents.slice(-3).map((e) => e.ts)).size === 1, show(allEvents.slice(-3).map((e) => e.ts)));
+check("events: no ledger fields", allEvents.every((e) => !("role" in e) && !("hc" in e) && !("event" in e) && e.protocol === 1));
+check("events: count matches status.awaiting.count", allEvents.at(-1).count === cli("status").json?.awaiting.count, `${allEvents.at(-1).count}`);
+
+// --- seq: the resume cursor --------------------------------------------------------------------
+const EVENTS = `${T}/events.jsonl`;
+const fileLines = (f) => readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+check("seq: 1, 2, 3 ... with no gap", show(allEvents.map((e) => e.seq)) === show(allEvents.map((_, i) => i + 1)), show(allEvents.map((e) => e.seq)));
+check("seq: is the line number in events.jsonl", fileLines(EVENTS).every((e, i) => e.seq === i + 1) && fileLines(EVENTS).length === allEvents.length);
+check("status.eventsSeq is the last seq", cli("status").json?.eventsSeq === allEvents.at(-1).seq, `${cli("status").json?.eventsSeq}`);
+check("--since-seq: only the events after it", show(events("--since-seq", "10").list.map((e) => e.seq)) === show([11, 12, 13]), events("--since-seq", "10").stdout);
+check("--since-seq past the end: nothing, exit 0", events("--since-seq", "99").code === 0 && events("--since-seq", "99").list.length === 0);
+check("events are no longer written to the ledger", !readdirSafe(`${T}/ledger`).some((f) => readFileSync(`${T}/ledger/${f}`, "utf8").includes('"event"')));
+
+/** Run a snippet in its own node process (a separate pi process, as far as the files know). */
+function proc(file, code) {
+	const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `import { appendEvents } from ${show(join(REPO, "extensions/lib/events.ts"))};\n${code}`], {
+		env: { ...process.env, PI_ATRIUM_EVENTS: file },
+		stdio: ["ignore", "ignore", "pipe"],
+	});
+	let err = "";
+	child.stderr.on("data", (d) => (err += d));
+	return new Promise((resolve) => child.on("exit", (code) => resolve({ code, err })));
+}
+const eventsOf = (file, ...args) => {
+	const r = spawnSync(join(REPO, "bin/pi-atrium"), ["events", ...args], { encoding: "utf8", env: { ...process.env, PI_ATRIUM_EVENTS: file } });
+	return { code: r.status, stderr: r.stderr, list: r.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l)) };
+};
+
+// two processes write in the same millisecond: --since <ts> loses the second, --since-seq does not
+const SAME = `${T}/same-ms.jsonl`;
+const MS = "2026-12-08T09:00:00.123Z";
+await proc(SAME, `appendEvents([{ type: "req.created", project: "shop", id: "aaa-one", title: "A", kind: "requirement" }], new Date(${show(MS)}));`);
+const resumeAt = eventsOf(SAME).list.at(-1);
+await proc(SAME, `appendEvents([{ type: "req.created", project: "blog", id: "bbb-two", title: "B", kind: "requirement" }], new Date(${show(MS)}));`);
+const bySeq = eventsOf(SAME, "--since-seq", String(resumeAt.seq));
+check("same millisecond: --since-seq gets the other process's event", bySeq.code === 0 && show(bySeq.list.map((e) => `${e.seq} ${e.id} ${e.ts}`)) === show([`2 bbb-two ${MS}`]), show(bySeq));
+check("same millisecond: --since <ts> misses it (why the docs say resume with seq)", eventsOf(SAME, "--since", resumeAt.ts).list.length === 0);
+check("same millisecond: both events, seq 1 and 2", show(eventsOf(SAME).list.map((e) => e.seq)) === show([1, 2]));
+
+// many processes at once: seq unique, consecutive, the line number
+const RACE = `${T}/race.jsonl`;
+const WRITERS = 6;
+const ROUNDS = 40;
+const runs = await Promise.all(
+	Array.from({ length: WRITERS }, (_, w) =>
+		proc(RACE, `for (let i = 0; i < ${ROUNDS}; i++) appendEvents(Array.from({ length: 1 + (i % 3) }, (_, k) => ({ type: "req.status", project: "race", id: "race-${w}", from: null, to: "planning", note: \`\${i}.\${k}\` })));`),
+	),
+);
+const perWriter = Array.from({ length: ROUNDS }, (_, i) => 1 + (i % 3)).reduce((a, b) => a + b, 0);
+const race = fileLines(RACE);
+check("concurrent writers: all of them finished", runs.every((r) => r.code === 0), show(runs));
+check("concurrent writers: every event written once", race.length === WRITERS * perWriter, `${race.length} vs ${WRITERS * perWriter}`);
+check("concurrent writers: seq unique and consecutive, equal to the line number", race.every((e, i) => e.seq === i + 1), show(race.map((e) => e.seq).filter((s, i) => s !== i + 1).slice(0, 10)));
+check(
+	"concurrent writers: each process's events stay in its own order",
+	Array.from({ length: WRITERS }, (_, w) => race.filter((e) => e.id === `race-${w}`).map((e) => e.note)).every(
+		(notes) => show(notes) === show(Array.from({ length: ROUNDS }, (_, i) => Array.from({ length: 1 + (i % 3) }, (_, k) => `${i}.${k}`)).flat()),
+	),
+);
+check("concurrent writers: no lock file left behind", !readdirSafe(T).includes("race.jsonl.lock"));
+check("concurrent writers: every line passes the schema", eventsOf(RACE).list.every((e) => valid(e, "event").length === 0));
+
+// a long note still fits in one line under 4 KB
+const LONG = `${T}/long.jsonl`;
+await proc(LONG, `appendEvents([{ type: "req.status", project: "shop", id: "aaa-one", from: "planning", to: "blocked", note: "很長".repeat(5000) }]);`);
+const longLine = readFileSync(LONG, "utf8");
+check("long note: the line is shortened under 4 KB and still parses", Buffer.byteLength(longLine) < 4096 && JSON.parse(longLine).note.endsWith("…"), `${Buffer.byteLength(longLine)}`);
+
+// --follow, then reconnecting with the last seq: nothing lost, nothing twice
+const FOLLOW = `${T}/follow.jsonl`;
+function follow(...args) {
+	const child = spawn(join(REPO, "bin/pi-atrium"), ["events", ...args, "--follow"], { env: { ...process.env, PI_ATRIUM_EVENTS: FOLLOW } });
+	const f = { out: "", exited: new Promise((resolve) => child.on("exit", (code) => resolve(code))), child };
+	child.stdout.on("data", (d) => (f.out += d));
+	f.list = () => f.out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+	f.waitFor = async (n) => {
+		for (let i = 0; i < 80 && f.list().length < n; i++) await new Promise((r) => setTimeout(r, 100));
+		return f.list();
+	};
+	return f;
+}
+const ev = (n) => `appendEvents([{ type: "pr.opened", project: "shop", id: "aaa-one", env: "e${n}", url: "https://x/${n}" }]);`;
+await proc(FOLLOW, ev(1));
+const f1 = follow("--since-seq", "0");
+const first = await f1.waitFor(1);
+await proc(FOLLOW, ev(2));
+const both = await f1.waitFor(2);
+check("--follow: what is there, then what comes", show(both.map((e) => e.env)) === show(["e1", "e2"]) && first.length >= 1, f1.out);
+f1.child.kill("SIGTERM");
+check("--follow: SIGTERM ends it with exit 0", (await f1.exited) === 0);
+const last = both.at(-1).seq;
+await proc(FOLLOW, ev(3)); // written while nobody follows
+await proc(FOLLOW, ev(4));
+const f2 = follow("--since-seq", String(last));
+const resumed = await f2.waitFor(2);
+await new Promise((r) => setTimeout(r, 500));
+check("--follow resumed from the last seq: the missed events, once", show(f2.list().map((e) => `${e.seq} ${e.env}`)) === show(["3 e3", "4 e4"]), f2.out);
+const half = `${JSON.stringify({ seq: 5, ts: new Date().toISOString(), type: "pr.verified", project: "shop", id: "aaa-one", env: "e4" })}\n`;
+appendFileSync(FOLLOW, half.slice(0, 30)); // a line still being written
+await new Promise((r) => setTimeout(r, 600));
+check("--follow: a half-written line waits", f2.list().length === 2, f2.out);
+appendFileSync(FOLLOW, half.slice(30));
+await proc(FOLLOW, ev(6));
+const all6 = await f2.waitFor(4);
+check("--follow: the finished line once, then the next seq", show(all6.map((e) => e.seq)) === show([3, 4, 5, 6]), f2.out);
+check("--follow output passes the schema", all6.every((e) => valid(e, "event").length === 0) && resumed.length === 2);
+f2.child.kill("SIGTERM");
+await f2.exited;
+
+process.exit(failures ? 1 : 0);

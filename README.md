@@ -7,7 +7,7 @@
 - **先寫合約再寫程式**：每個需求都有目標、護欄、完成定義和檢查指令。worker 只拿到合約，做法自己決定。
 - **PR 帶著證據**：專案閘門加上需求自己的檢查都過了才能開 PR，結果記在看板和 PR 內文裡。
 - **PR 依環境分階段**：預設先開 staging PR，你確認 staging 驗證通過後，才開 prod PR。PR 有大小上限。每個專案可以用 `flow` 自訂關卡順序。
-- **驗證是瓶頸，所以有背壓**：等你驗證的 PR 太多時，就不再開新的。
+- **驗證是瓶頸，所以隨時告訴你有幾個在等**：每開一個 PR、每次 `/status`、總管每次啟動，都會告訴你目前有幾個 PR 等你驗證。要的話可以設上限，超過就不再開新的。
 - **實驗要能殺掉**：不確定的點子用實驗的方式做，附指標、殺掉日期和影響範圍，到期由你決定留或殺。
 - 負責人每次切換階段、卡住或需要你決定時，都會經由總管回報。所有需求都在跨專案看板上。
 - **全域設定與 skills 由管理員處理**，它做的每一件事都要你核准。
@@ -30,7 +30,7 @@
 | --- | --- |
 | 給目標、護欄、完成定義和檢查方式，不要預先寫好步驟 | 負責人用 `req_define` 寫合約，worker 只拿到合約，做法自己決定 |
 | 垃圾也會規模化；真正的速度是你能負責上線的數量 | 每個需求都要有可檢查的完成定義；檢查要你核准才會執行；PR 附上證據 |
-| 驗證是瓶頸 | 等你驗證的 PR 超過上限（預設 3 個，`PI_ATRIUM_MAX_AWAITING`），就不再開新 PR；總管每次都先列出等你處理的事 |
+| 驗證是瓶頸 | 開 PR、`/status`、總管啟動時都會提醒目前有幾個 PR 等你驗證；預設不擋，要的話可以設上限（`atrium.json` 的 `backpressure.maxAwaiting`），超過就不再開新 PR；總管每次都先列出等你處理的事 |
 | 把估計除以 30，問「明天要上線需要什麼」 | 合約要寫「真正的約束 / 假設的約束 / 缺少的驗證」；真正的約束（安全審查、客戶簽核）在計畫確認時就請你開始處理 |
 | 先定指標、殺掉日期和影響範圍，並慶祝殺掉 | 實驗型需求必須有 metric、killBy、scope；過期會一直列在最上面；`req_kill` 由你決定 |
 | 追蹤三個訊號 | `/metrics`：回退率、從證據到決策的時間、準時殺掉的比例。回退率上升就先補驗證，再加野心 |
@@ -57,20 +57,74 @@
 | 項目 | 位置 |
 | --- | --- |
 | pi-atrium 本體 | `~/.pi/atrium/`（註冊為 pi package） |
-| 模型來源、模型、專案根目錄 | `~/.pi/atrium.env` |
+| 模型來源、模型 | `~/.pi/atrium.env` |
+| 其他設定（背壓、資料夾、herdr layout） | `~/.pi/atrium.json`（`PI_ATRIUM_CONFIG` 可改），見〈設定檔〉 |
 | 啟動指令 | `~/.local/bin/pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer`、`pi-assistant`、`pi-admin` |
+| 引擎介面（給 atrium 等前端讀狀態） | `~/.local/bin/pi-atrium`，見 [docs/engine-protocol.md](docs/engine-protocol.md) |
 | herdr templates | `~/.config/herdr-core/templates/pi-owner.md`、`pi-worker*.md`、`pi-reviewer.md`、`pi-assistant.md`、`pi-admin.md` |
 | 需求看板 | `~/.pi/board/<專案>/<需求 id>.json` |
 | 做不到的事 | `~/.pi/impossible.json` |
-| 無專案任務的資料夾 | `~/pi-tasks/<任務 id>/`（`PI_ATRIUM_TASKS_ROOT` 可改） |
+| 無專案任務的資料夾 | `~/pi-tasks/<任務 id>/`（設定檔的 `tasksRoot` 可改） |
 | 管理員改過的檔案備份 | `~/.pi/atrium-state/backups/<時間>/` |
 | 專案記憶 | `~/.pi/memory/<git remote>/` |
 | 全域規則 | `~/.pi/agent/AGENTS.md`（已存在就不覆蓋） |
 | 成本與操作紀錄 | `~/.pi/ledger/YYYY-MM.jsonl` |
+| 看板事件（給 `pi-atrium events`） | `~/.pi/atrium-state/events.jsonl`（每行有流水號 `seq`） |
 
-專案根目錄（`PI_ATRIUM_PROJECTS_ROOT`，預設 `~/projects`，可用 `:` 分隔多個）底下，每個 git repo 就是一個專案。
+專案根目錄（設定檔的 `projectsRoot`，預設 `~/projects`，可以是多個）底下，每個 git repo 就是一個專案。
 
-需求的 worktree 建在 herdr 的 worktree 資料夾：Herdr App 設定裡的 `worktrees.directory`，預設 `~/.herdr/worktrees`，路徑是 `<目錄>/<repo>/req-<需求 id>`，跟你在 Herdr App 用「New worktree」建的放在一起，側邊欄會收在所屬 repo 底下。要另外指定位置可以在 `atrium.env` 設 `PI_ATRIUM_WORKTREES`。移除時建議用 Herdr App 的 Remove worktree。
+### 設定檔
+
+`~/.pi/atrium.json`（環境變數 `PI_ATRIUM_CONFIG` 可以指到別的檔案）。沒有這個檔案就全部用預設；每個欄位都可以省略。
+
+```json
+{
+  "backpressure": { "maxAwaiting": null, "remindAt": 1 },
+  "projectsRoot": ["~/projects", "~/work"],
+  "worktrees": null,
+  "tasksRoot": "~/pi-tasks",
+  "adminZones": [],
+  "herdr": { "layout": null }
+}
+```
+
+| 欄位 | 預設 | 意思 | 環境變數 |
+| --- | --- | --- | --- |
+| `backpressure.maxAwaiting` | `null`（無上限） | 等你驗證的 PR 到這個數量，就不再開新的 | `PI_ATRIUM_MAX_AWAITING`（`none` 是無上限） |
+| `backpressure.remindAt` | `1` | 等你驗證的 PR 到這個數量，開 PR 時和總管啟動時就提醒你（`/status` 一律顯示） | `PI_ATRIUM_REMIND_AT` |
+| `projectsRoot` | `~/projects` | 放專案的資料夾，一個或多個 | `PI_ATRIUM_PROJECTS_ROOT`（`:` 分隔） |
+| `worktrees` | `null`（herdr 的 worktree 資料夾） | 需求 worktree 放哪裡 | `PI_ATRIUM_WORKTREES` |
+| `tasksRoot` | `~/pi-tasks` | 無專案任務的資料夾 | `PI_ATRIUM_TASKS_ROOT` |
+| `adminZones` | `[]` | 管理員另外可以改的資料夾（每次仍要你核准） | `PI_ATRIUM_ADMIN_ZONES`（`:` 分隔） |
+| `herdr.layout` | `null`（不切換） | 總管啟動時把 Herdr App 切到這個 layout，見〈Herdr App 的 layout〉 | `PI_ATRIUM_HERDR_LAYOUT` |
+
+- 優先順序：有設定的環境變數（包含 `atrium.env` export 的）> `atrium.json` > 預設。環境變數是空字串時當作沒設。
+- 路徑要用 `/` 或 `~/` 開頭。
+- 寫錯或不認得的欄位不會被默默忽略：整份設定檔先不採用（環境變數寫錯則只有那一項不採用），每個 agent 啟動時都會顯示錯誤。
+- 改了設定檔，下一次讀到時就生效；資料夾類的設定（`tasksRoot`）要重開 agent。
+- 模型與 AWS 設定仍然在 `atrium.env`。`atrium.env` 裡 export 的值會優先於設定檔，安裝時寫入的 `PI_ATRIUM_PROJECTS_ROOT` 也一樣：要改用設定檔就把那一行刪掉。
+- `install.sh` 只在檔案不存在時建立 `atrium.json`（內容是上面的預設），已經有的不會覆蓋。
+- 背壓上限：新安裝在 `atrium.env` 寫入空的 `PI_ATRIUM_MAX_AWAITING`（無上限）。舊版安裝會自動寫入 `PI_ATRIUM_MAX_AWAITING='3'`，重跑 `install.sh` 時這一行會被改成註解並顯示提示；如果 3 是你自己要的，把 `#` 拿掉，或在 `atrium.json` 設 `backpressure.maxAwaiting`。其他值是你自己設的，會保留。
+
+### Herdr App 的 layout
+
+**可以隨時切換**，pi-atrium 不用改，也不用重開任何 agent。原因：
+
+- layout 只決定 Herdr App 視窗怎麼排（`~/.config/herdr-app/layouts/*.json`，在 App 裡切換，或 `herdr-app do layout.switch --name <名稱>`）。agent 都跑在 herdr-core 的 terminal 裡，視窗關掉也不會停，換 layout 更不會。
+- pi-atrium 完全不讀 layout，用到 herdr 的只有三件事：
+  - `hc run` / `hc send` 啟動 agent、傳回報（`roles/dispatcher.md`、`roles/owner.md`、`extensions/lib/herdr.ts`、`extensions/tasks.ts`）
+  - Herdr App 設定裡的 `worktrees.directory`，決定 worktree 放哪裡（`extensions/lib/common.ts` 的 `herdrWorktreesRoot`）
+  - 建 worktree 後順手 `herdr-app do space.new` 開一個 space（`extensions/board.ts` 的 `req_worktree`），失敗也不影響流程
+
+要注意的地方：
+
+- 切換 layout 會關掉當下開著的浮動視窗（overlay）。
+- layout 還在載入時，`space.new` 這類調整視窗結構的指令會失敗：worktree 照樣建好，只是沒有自動開 space，自己在 App 裡開就好。
+- 新的 layout 如果沒有顯示 space 的區塊，新開的 worktree space 會看不到，但看板和流程都不受影響。
+
+選配：在 `atrium.json` 設 `"herdr": { "layout": "<名稱>" }`（或 `PI_ATRIUM_HERDR_LAYOUT`），總管每次啟動時就會把 Herdr App 切到那個 layout。切換失敗（App 沒開、沒有這個 layout）只會顯示提醒，不影響工作；之後你在 App 裡怎麼換都可以。
+
+需求的 worktree 建在 herdr 的 worktree 資料夾：Herdr App 設定裡的 `worktrees.directory`，預設 `~/.herdr/worktrees`，路徑是 `<目錄>/<repo>/req-<需求 id>`，跟你在 Herdr App 用「New worktree」建的放在一起，側邊欄會收在所屬 repo 底下。要另外指定位置可以在設定檔設 `worktrees`。移除時建議用 Herdr App 的 Remove worktree。
 
 ## 使用
 
@@ -82,10 +136,11 @@
 6. prod PR merge 後，負責人標記完成。
 
 指令：
-- `/status`：先列出等你處理的事（等驗證的 PR、過期的實驗、等你收下的任務、待確認的計畫、卡住的事），再列出整個看板；加 `all` 會包含已結束的
+- `/status`：第一行是「等你驗證：N」，接著列出等你處理的事（等驗證的 PR、過期的實驗、等你收下的任務、待確認的計畫、卡住的事），再列出整個看板；加 `all` 會包含已結束的
 - `/metrics [天數]`：三個訊號，預設看過去 30 天
 - `/impossible`：agent 還做不到的事，★ 代表模型更新過、可以重試
 - `/gate`：跑測試閘門；`/memory`：專案記憶；`/ledger`：本月成本
+- 終端機的 `pi-atrium`：給 atrium 等前端讀的引擎介面（`pi-atrium status`、`board`、`req get`、`events --follow`，輸出 JSON），見 [docs/engine-protocol.md](docs/engine-protocol.md)
 
 每週看一次 `/metrics`。回退率偏高，就先補檢查、把 PR 切小，再加量；等你決策的時間偏長，就先清掉 `/status` 上的項目，再開新需求。
 
@@ -113,9 +168,9 @@
 | --- | --- |
 | `~/.pi/agent/`：AGENTS.md、settings.json、skills、prompts、extensions、MCP、models | `~/.pi/agent/auth.json`、對話紀錄 |
 | `~/.agents/skills/`：共用的 Agent Skills | pi-atrium 本身的程式（`~/.pi/atrium`） |
-| `~/.pi/atrium.env`：模型與資料夾 | 核准紀錄、需求看板、成本紀錄、IMPOSSIBLE |
+| `~/.pi/atrium.env`、`~/.pi/atrium.json`：模型、資料夾與其他設定 | 核准紀錄、需求看板、成本紀錄、IMPOSSIBLE |
 | herdr 的設定：templates、Herdr App 的設定 | 專案記憶（由負責人提案） |
-| 你自己加在 `PI_ATRIUM_ADMIN_ZONES` 的資料夾 | 所有憑證與機密檔 |
+| 你自己加在 `adminZones`（或 `PI_ATRIUM_ADMIN_ZONES`）的資料夾 | 所有憑證與機密檔 |
 
 影響特別大的檔案（全域 extension、settings.json、SYSTEM.md、MCP），確認視窗最上面會有 ⚠ 提醒：這些會在每一個 agent 裡生效，甚至可能影響安全機制。
 
@@ -304,7 +359,8 @@
 extensions/   permission-gate、roles、board（看板、合約、PR、驗證、殺掉）、tasks（無專案任務）、admin（管理員的確認閘）、gate、metrics、impossible、memory、ledger；lib/ 是共用程式
 roles/        總管、負責人、worker、reviewer、助理、管理員的系統提示
 herdr-templates/  負責人、worker、reviewer、助理、管理員的 herdr template
-bin/          pi-dispatcher、pi-owner、pi-worker、pi-reviewer、pi-assistant、pi-admin
+bin/          pi-dispatcher、pi-owner、pi-worker、pi-reviewer、pi-assistant、pi-admin；pi-atrium（引擎介面）
+docs/         引擎介面的說明與 JSON Schema
 agents/       全域 AGENTS.md 範本
 aws/          只能呼叫 Bedrock 的 IAM policy 範本
 ```
@@ -313,20 +369,22 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 261 項：權限規則 98 項、行為 163 項
+npm test           # 489 項：權限規則 107 項、設定檔 43 項、引擎介面 97 項、行為 242 項
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
 ```
 
-`npm test` 會在 repo 裡一個臨時的資料夾（`.test-work-*`，跑完就刪）當成 HOME，跑一次 `install.sh`，再用 pi 的 SDK 搭配腳本化的假模型、真的 git repo，以及假的 `gh`、`hc`、`herdr-app` 跑完整流程。不會碰到你自己的 `~/.pi`、AWS、GitHub 或 herdr。
+`npm test` 會在 repo 裡一個臨時的資料夾（`.test-work-*`，跑完就刪）當成 HOME，跑一次 `install.sh`，再用 pi 的 SDK 搭配腳本化的假模型、真的 git repo，以及假的 `gh`、`hc`、`herdr-app` 跑完整流程。不會碰到你自己的 `~/.pi`、AWS、GitHub 或 herdr：每個測試都把 HOME 和設定檔指到臨時資料夾，而且測試啟動的每個 node 行程都會載入 `test/home-guard.mjs`，記下任何指到真正 `~/.pi` 的檔案操作；最後的 `real-home` 檢查要求這份紀錄是空的。
 
 | 測試 | 涵蓋 |
 | --- | --- |
-| `rules` | 58 條危險指令會被攔、40 條一般開發指令不會被誤攔 |
+| `rules` | 64 條危險指令會被攔、43 條一般開發指令不會被誤攔 |
+| `config` | 設定檔：預設值、環境變數 > 設定檔 > 預設、寫錯或不認得的欄位會報錯、各處的資料夾從設定檔取值 |
+| `engine` | 引擎介面 `pi-atrium`：engine info、status、board、req get、events 的輸出符合 `docs/engine.schema.json`，錯誤的 exit code 與 JSON，`/status` 與 CLI 用同一份邏輯；每次狀態、關卡、PR 變化剛好一筆事件；`seq` 連續不重複（多個行程同時寫入也一樣），`--since-seq` 續接、同一毫秒的事件不漏、`--follow` 斷線後接回；schema 本身通過 2020-12 meta-schema（TypeBox） |
 | `security` | 角色的工具限制、機密檔、自我保護、記憶、紀錄 |
 | `approvals` | 確認視窗的核准與拒絕、閘門核准、worker 回報改成 follow-up |
 | `multi-project` | 總管、負責人、worktree、PR 環境順序、PR 大小、驗證、完成 |
-| `verification` | 合約、需求檢查與證據、驗證背壓、回退次數、實驗與殺掉、指標、IMPOSSIBLE |
+| `verification` | 合約、需求檢查與證據、驗證背壓（預設無上限、提醒等待數量、設了上限才擋）、回退次數、實驗與殺掉、指標、IMPOSSIBLE、選配的 herdr layout 切換 |
 | `tasks` | 無專案任務：開任務、助理交付、收下、要求修改、殺掉，以及助理的權限範圍 |
 | `admin` | 管理員：啟動前確認、每個寫入的 diff 與核准、備份、不能碰的位置、唯讀指令判斷、沒有 UI 時全部擋下 |
 

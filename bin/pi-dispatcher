@@ -12,6 +12,6 @@ export PI_ATRIUM_ROLE=dispatcher
 if [ -z "${HC_TERMINAL_ID:-}" ]; then
   echo "pi-atrium: 提醒：不在 herdr 裡，總管無法啟動負責人。請在 Herdr App 開分頁執行，或：hc run --name dispatcher --cwd \"\$PI_ATRIUM_PROJECTS_ROOT\" pi-dispatcher" >&2
 fi
-root="${PI_ATRIUM_PROJECTS_ROOT%%:*}"
+root="$(first_project_root)"
 [ -d "$root" ] && cd "$root"
 run_pi "${PI_DISPATCHER_MODEL:-${PI_OWNER_MODEL:-${PI_LEAD_MODEL:-}}}" "$@"

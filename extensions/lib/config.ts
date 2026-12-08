@@ -1,0 +1,260 @@
+/**
+ * pi-atrium settings: ~/.pi/atrium.json (PI_ATRIUM_CONFIG picks another file).
+ *
+ *   {
+ *     "backpressure": { "maxAwaiting": null, "remindAt": 1 },   null: no limit on PRs waiting for you
+ *     "projectsRoot": "~/projects",                              a folder, or a list of folders
+ *     "worktrees": null,                                         null: herdr's worktree folder
+ *     "tasksRoot": "~/pi-tasks",
+ *     "adminZones": [],                                          extra folders the admin may change
+ *     "herdr": { "layout": null }
+ *   }
+ *
+ * Order: an environment variable that is set (atrium.env exports them too) > this file > built-in default.
+ * Every field is optional. An unknown field or a wrong type is an error, never silently ignored:
+ * the whole file is then left out (a wrong environment variable: that variable only), and the
+ * error is shown at session start.
+ * Models and AWS stay in atrium.env, which the launchers (bash) read.
+ * Where the data lives (PI_ATRIUM_BOARD, _LEDGER, _STATE...) and the role stay environment-only:
+ * they are set by the launchers and the tests, not by the person.
+ */
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+
+export interface AtriumConfig {
+	backpressure: {
+		/** PRs that may wait for the person's verification before new ones stop. null: no limit. */
+		maxAwaiting: number | null;
+		/** Remind the person of the waiting count once it reaches this. */
+		remindAt: number;
+	};
+	projectsRoot: string[];
+	/** null: herdr's worktree folder (herdr-app settings). */
+	worktrees: string | null;
+	tasksRoot: string;
+	adminZones: string[];
+	herdr: {
+		/** Herdr App layout to show when the dispatcher starts. null: leave the window as it is. */
+		layout: string | null;
+	};
+}
+
+export interface LoadedConfig {
+	config: AtriumConfig;
+	/** The file that was read (it may not exist). */
+	file: string;
+	/** Set when the file (left out whole) or an environment variable (left out alone) is wrong. */
+	error?: string;
+}
+
+/** Environment variables that override a field, by field path. */
+export const ENV_VARS = {
+	"backpressure.maxAwaiting": "PI_ATRIUM_MAX_AWAITING",
+	"backpressure.remindAt": "PI_ATRIUM_REMIND_AT",
+	projectsRoot: "PI_ATRIUM_PROJECTS_ROOT",
+	worktrees: "PI_ATRIUM_WORKTREES",
+	tasksRoot: "PI_ATRIUM_TASKS_ROOT",
+	adminZones: "PI_ATRIUM_ADMIN_ZONES",
+	"herdr.layout": "PI_ATRIUM_HERDR_LAYOUT",
+} as const;
+
+type Env = Record<string, string | undefined>;
+
+export function configFile(env: Env = process.env): string {
+	return expand(env.PI_ATRIUM_CONFIG || join(homedir(), ".pi", "atrium.json"));
+}
+
+export function defaults(): AtriumConfig {
+	return {
+		backpressure: { maxAwaiting: null, remindAt: 1 },
+		projectsRoot: [join(homedir(), "projects")],
+		worktrees: null,
+		tasksRoot: join(homedir(), "pi-tasks"),
+		adminZones: [],
+		herdr: { layout: null },
+	};
+}
+
+/** Read the settings. Never throws: errors come back in `error`. */
+export function loadConfig(env: Env = process.env): LoadedConfig {
+	const file = configFile(env);
+	const config = defaults();
+	const errors: string[] = [];
+
+	let raw: string | undefined;
+	try {
+		raw = readFileSync(file, "utf8");
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code !== "ENOENT") errors.push(`讀不到設定檔 ${file}：${(e as Error).message}`);
+	}
+	if (raw !== undefined) {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(raw);
+		} catch (e) {
+			errors.push(`設定檔 ${file} 不是合法的 JSON：${(e as Error).message}`);
+		}
+		if (parsed !== undefined) {
+			const fromFile = parseFile(parsed);
+			if ("error" in fromFile) errors.push(`設定檔 ${file}：${fromFile.error}`);
+			else apply(config, fromFile);
+		}
+	}
+
+	const fromEnv = parseEnv(env);
+	errors.push(...fromEnv.errors);
+	apply(config, fromEnv.fields);
+
+	return { config, file, ...(errors.length ? { error: errors.join("\n") } : {}) };
+}
+
+/** Current settings (read on every call, so a changed file applies without a restart). */
+export function config(): AtriumConfig {
+	return loadConfig().config;
+}
+
+// --- parsing ---------------------------------------------------------------------
+
+type Fields = {
+	maxAwaiting?: number | null;
+	remindAt?: number;
+	projectsRoot?: string[];
+	worktrees?: string | null;
+	tasksRoot?: string;
+	adminZones?: string[];
+	layout?: string | null;
+};
+
+const FIELDS: Record<string, readonly string[]> = {
+	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr"],
+	backpressure: ["maxAwaiting", "remindAt"],
+	herdr: ["layout"],
+};
+
+function isObject(v: unknown): v is Record<string, unknown> {
+	return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+function unknownFields(o: Record<string, unknown>, at: string): string | undefined {
+	const allowed = FIELDS[at]!;
+	const extra = Object.keys(o).filter((k) => !allowed.includes(k));
+	if (!extra.length) return undefined;
+	return `${at ? `${at} ` : ""}不認得這些欄位：${extra.join("、")}。可用：${allowed.join("、")}`;
+}
+
+function parseFile(raw: unknown): Fields | { error: string } {
+	if (!isObject(raw)) return { error: "最外層要是一個 JSON 物件" };
+	const bad = unknownFields(raw, "");
+	if (bad) return { error: bad };
+	const out: Fields = {};
+
+	if (raw.backpressure !== undefined) {
+		const b = raw.backpressure;
+		if (!isObject(b)) return { error: "backpressure 要是物件，例如 { \"maxAwaiting\": null, \"remindAt\": 1 }" };
+		const bad2 = unknownFields(b, "backpressure");
+		if (bad2) return { error: bad2 };
+		if (b.maxAwaiting !== undefined) {
+			if (b.maxAwaiting !== null && !positiveInt(b.maxAwaiting)) return { error: "backpressure.maxAwaiting 要是正整數，或 null（無上限）" };
+			out.maxAwaiting = b.maxAwaiting as number | null;
+		}
+		if (b.remindAt !== undefined) {
+			if (!positiveInt(b.remindAt)) return { error: "backpressure.remindAt 要是正整數" };
+			out.remindAt = b.remindAt as number;
+		}
+	}
+	if (raw.projectsRoot !== undefined) {
+		const p = raw.projectsRoot;
+		const list = typeof p === "string" ? [p] : Array.isArray(p) ? p : undefined;
+		if (!list?.length || !list.every(isPath)) return { error: "projectsRoot 要是資料夾路徑（/ 或 ~/ 開頭），或路徑的陣列" };
+		out.projectsRoot = list as string[];
+	}
+	if (raw.worktrees !== undefined) {
+		if (raw.worktrees !== null && !isPath(raw.worktrees)) return { error: "worktrees 要是資料夾路徑（/ 或 ~/ 開頭），或 null（用 herdr 的 worktree 資料夾）" };
+		out.worktrees = raw.worktrees as string | null;
+	}
+	if (raw.tasksRoot !== undefined) {
+		if (!isPath(raw.tasksRoot)) return { error: "tasksRoot 要是資料夾路徑（/ 或 ~/ 開頭）" };
+		out.tasksRoot = raw.tasksRoot;
+	}
+	if (raw.adminZones !== undefined) {
+		if (!Array.isArray(raw.adminZones) || !raw.adminZones.every(isPath)) return { error: "adminZones 要是資料夾路徑（/ 或 ~/ 開頭）的陣列" };
+		out.adminZones = raw.adminZones as string[];
+	}
+	if (raw.herdr !== undefined) {
+		const h = raw.herdr;
+		if (!isObject(h)) return { error: "herdr 要是物件，例如 { \"layout\": null }" };
+		const bad2 = unknownFields(h, "herdr");
+		if (bad2) return { error: bad2 };
+		if (h.layout !== undefined) {
+			if (h.layout !== null && !isLayoutName(h.layout)) return { error: "herdr.layout 要是 layout 名稱（英數、. _ -），或 null" };
+			out.layout = h.layout as string | null;
+		}
+	}
+	return out;
+}
+
+/**
+ * An empty variable counts as not set: atrium.env may export '' for "use the default".
+ * A wrong variable is left out on its own; the others still apply.
+ */
+function parseEnv(env: Env): { fields: Fields; errors: string[] } {
+	const get = (name: string) => {
+		const v = env[name]?.trim();
+		return v ? v : undefined;
+	};
+	const out: Fields = {};
+	const errors: string[] = [];
+	const max = get(ENV_VARS["backpressure.maxAwaiting"]);
+	if (max !== undefined) {
+		if (max === "none") out.maxAwaiting = null;
+		else if (/^[1-9]\d*$/.test(max)) out.maxAwaiting = Number(max);
+		else errors.push(`${ENV_VARS["backpressure.maxAwaiting"]}=${max} 不對：要是正整數，或 none（無上限）`);
+	}
+	const remind = get(ENV_VARS["backpressure.remindAt"]);
+	if (remind !== undefined) {
+		if (/^[1-9]\d*$/.test(remind)) out.remindAt = Number(remind);
+		else errors.push(`${ENV_VARS["backpressure.remindAt"]}=${remind} 不對：要是正整數`);
+	}
+	const roots = get(ENV_VARS.projectsRoot);
+	if (roots !== undefined) out.projectsRoot = roots.split(":").filter(Boolean);
+	const wt = get(ENV_VARS.worktrees);
+	if (wt !== undefined) out.worktrees = wt;
+	const tasks = get(ENV_VARS.tasksRoot);
+	if (tasks !== undefined) out.tasksRoot = tasks;
+	const zones = get(ENV_VARS.adminZones);
+	if (zones !== undefined) out.adminZones = zones.split(":").filter(Boolean);
+	const layout = get(ENV_VARS["herdr.layout"]);
+	if (layout !== undefined) {
+		if (isLayoutName(layout)) out.layout = layout;
+		else errors.push(`${ENV_VARS["herdr.layout"]}=${layout} 不對：要是 layout 名稱（英數、. _ -）`);
+	}
+	return { fields: out, errors };
+}
+
+function apply(c: AtriumConfig, p: Fields): void {
+	if (p.maxAwaiting !== undefined) c.backpressure.maxAwaiting = p.maxAwaiting;
+	if (p.remindAt !== undefined) c.backpressure.remindAt = p.remindAt;
+	if (p.projectsRoot !== undefined) c.projectsRoot = p.projectsRoot.map((x) => resolve(expand(x)));
+	if (p.worktrees !== undefined) c.worktrees = p.worktrees === null ? null : resolve(expand(p.worktrees));
+	if (p.tasksRoot !== undefined) c.tasksRoot = resolve(expand(p.tasksRoot));
+	if (p.adminZones !== undefined) c.adminZones = p.adminZones.map((x) => resolve(homedir(), expand(x)));
+	if (p.layout !== undefined) c.herdr.layout = p.layout;
+}
+
+function positiveInt(v: unknown): v is number {
+	return typeof v === "number" && Number.isInteger(v) && v > 0;
+}
+
+function isPath(v: unknown): v is string {
+	return typeof v === "string" && (v.startsWith("/") || v === "~" || v.startsWith("~/"));
+}
+
+function isLayoutName(v: unknown): v is string {
+	return typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v);
+}
+
+// Same as common.ts expandHome; kept here so common.ts can import this file without a cycle.
+function expand(p: string): string {
+	return p === "~" || p.startsWith("~/") ? join(homedir(), p.slice(1)) : p;
+}

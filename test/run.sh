@@ -14,6 +14,14 @@ export PIKIT_TEST_HOME="$WORK/home" PIKIT_TEST_TMP="$WORK/tmp"
 mkdir -p "$PIKIT_TEST_HOME/shim" "$PIKIT_TEST_TMP"
 ln -s "$ROOT/node_modules/.bin/pi" "$PIKIT_TEST_HOME/shim/pi"
 
+# Your own ~/.pi stays untouched: every node process started from here on (installs, tests, the pi
+# sessions and bin/pi-atrium they start) loads test/home-guard.mjs, which logs any fs call naming a
+# path under the real ~/.pi. The log must stay empty (checked at the end).
+NODE_BIN="$(node -p process.execPath)" # resolved now: a version manager's shim may not work under the test HOME
+export PIKIT_REAL_HOME="$HOME" PIKIT_HOME_GUARD_LOG="$WORK/home-guard.log"
+export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$ROOT/test/home-guard.mjs"
+: >"$PIKIT_HOME_GUARD_LOG"
+
 if ! HOME="$PIKIT_TEST_HOME" PATH="$PIKIT_TEST_HOME/shim:$PATH" PI_ATRIUM_PROVIDER=amazon-bedrock AWS_PROFILE=test AWS_REGION=us-east-1 \
   PI_OWNER_MODEL=test-owner PI_WORKER_MODEL=test-worker PI_ATRIUM_PROJECTS_ROOT="$PIKIT_TEST_TMP/projects" \
   bash ./install.sh --yes --skip-herdr >"$WORK/install.log" 2>&1; then
@@ -46,6 +54,57 @@ else
   fail=1
 fi
 
+# backpressure: a fresh install sets no limit; --reconfigure keeps a limit the person already set
+printf '%-16s ' "install-limit"
+echo "export PI_ATRIUM_MAX_AWAITING='2'" >>"$M/.pi/atrium.env"
+if grep -q "^export PI_ATRIUM_MAX_AWAITING=''$" "$PIKIT_TEST_HOME/.pi/atrium.env" \
+  && env -u PI_ATRIUM_MAX_AWAITING HOME="$M" PATH="$M/shim:$PATH" bash ./install.sh --yes --skip-herdr --reconfigure >"$WORK/reconfigure.log" 2>&1 \
+  && grep -q "^export PI_ATRIUM_MAX_AWAITING='2'$" "$M/.pi/atrium.env"; then
+  echo "ok"
+else
+  echo "FAILED"
+  cat "$WORK/reconfigure.log" >&2
+  grep -H MAX_AWAITING "$PIKIT_TEST_HOME/.pi/atrium.env" "$M/.pi/atrium.env" >&2
+  fail=1
+fi
+
+# the old automatic limit: '3' is turned off with a notice, any other value stays,
+# atrium.json is created once and never overwritten
+printf '%-16s ' "install-migrate"
+O="$WORK/old-home"
+K="$WORK/keep-home"
+for h in "$O" "$K"; do
+  mkdir -p "$h/.pi" "$h/shim"
+  ln -s "$ROOT/node_modules/.bin/pi" "$h/shim/pi"
+done
+printf "export PI_ATRIUM_PROVIDER=''\nexport PI_ATRIUM_PROJECTS_ROOT='%s'\nexport PI_ATRIUM_MAX_AWAITING='3'\n" "$PIKIT_TEST_TMP/old-projects" >"$O/.pi/atrium.env"
+printf "export PI_ATRIUM_PROVIDER=''\nexport PI_ATRIUM_PROJECTS_ROOT='%s'\nexport PI_ATRIUM_MAX_AWAITING='4'\n" "$PIKIT_TEST_TMP/old-projects" >"$K/.pi/atrium.env"
+echo '{ "backpressure": { "maxAwaiting": 5 } }' >"$O/.pi/atrium.json"
+cp "$O/.pi/atrium.json" "$WORK/atrium.json.before"
+# install_in HOME [--reconfigure]
+install_in() { env -u PI_ATRIUM_MAX_AWAITING -u PI_ATRIUM_CONFIG HOME="$1" PATH="$1/shim:$PATH" bash ./install.sh --yes --skip-herdr ${2:+"$2"}; }
+if grep -q '"maxAwaiting": null' "$PIKIT_TEST_HOME/.pi/atrium.json" \
+  && install_in "$O" >"$WORK/old.log" 2>&1 \
+  && grep -q "^# export PI_ATRIUM_MAX_AWAITING='3'" "$O/.pi/atrium.env" \
+  && ! grep -q "^export PI_ATRIUM_MAX_AWAITING" "$O/.pi/atrium.env" \
+  && grep -q "已停用.*PI_ATRIUM_MAX_AWAITING='3'" "$WORK/old.log" \
+  && cmp -s "$O/.pi/atrium.json" "$WORK/atrium.json.before" \
+  && install_in "$O" --reconfigure >"$WORK/old-reconfigure.log" 2>&1 \
+  && grep -q "^export PI_ATRIUM_MAX_AWAITING=''$" "$O/.pi/atrium.env" \
+  && cmp -s "$O/.pi/atrium.json" "$WORK/atrium.json.before" \
+  && install_in "$K" >"$WORK/keep.log" 2>&1 \
+  && grep -q "^export PI_ATRIUM_MAX_AWAITING='4'$" "$K/.pi/atrium.env" \
+  && ! grep -q "已停用.*PI_ATRIUM_MAX_AWAITING" "$WORK/keep.log" \
+  && grep -q '"maxAwaiting": null' "$K/.pi/atrium.json"; then
+  echo "ok"
+else
+  echo "FAILED"
+  cat "$WORK/old.log" "$WORK/keep.log" >&2 2>/dev/null || true
+  grep -H MAX_AWAITING "$O/.pi/atrium.env" "$K/.pi/atrium.env" >&2 || true
+  cat "$O/.pi/atrium.json" >&2
+  fail=1
+fi
+
 # macOS /bin/bash 3.2 reads non-ASCII bytes as part of a variable name: a variable written right
 # before a CJK character (e.g. "$var" then "、") turns into an unknown name and breaks under
 # set -u. Every variable right before non-ASCII text must be written ${var}.
@@ -58,9 +117,32 @@ else
   echo "ok"
 fi
 
-for t in rules security approvals multi-project verification tasks admin flow providers system-prompt; do
+# the guard itself: it sees named imports, fs/promises and child processes (checked against a stand-in
+# home, so this check does not touch the real ~/.pi either)
+printf '%-16s ' "home-guard"
+G="$WORK/guard-probe"
+mkdir -p "$G/.pi"
+if PIKIT_REAL_HOME="$G" PIKIT_HOME_GUARD_LOG="$G/log" "$NODE_BIN" --input-type=module -e "
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+existsSync('$G/.pi/atrium.json');
+await readFile('$G/.pi/board/x.json').catch(() => {});
+execFileSync(process.execPath, ['-e', 'require(\"fs\").writeFileSync(\"$G/.pi/w\", \"x\")']);
+existsSync('$G/.pine'); existsSync('$G/elsewhere');
+" && [ "$(grep -c '' "$G/log")" = 3 ] && grep -q "existsSync $G/.pi/atrium.json" "$G/log" \
+  && grep -q "readFile $G/.pi/board/x.json" "$G/log" && grep -q "writeFileSync $G/.pi/w" "$G/log"; then
+  echo "ok"
+else
+  echo "FAILED"
+  cat "$G/log" >&2 2>/dev/null || true
+  fail=1
+fi
+
+# each test runs with HOME and the settings file in the test HOME
+for t in rules config engine security approvals multi-project verification tasks admin flow providers system-prompt; do
   printf '%-16s ' "$t"
-  if out="$(node --experimental-strip-types --no-warnings "test/$t.test.mjs" 2>&1)"; then
+  if out="$(HOME="$PIKIT_TEST_HOME" PI_ATRIUM_CONFIG="$PIKIT_TEST_HOME/.pi/atrium.json" "$NODE_BIN" --experimental-strip-types --no-warnings "test/$t.test.mjs" 2>&1)"; then
     n="$(grep -c '^PASS' <<<"$out" || true)"
     total=$((total + n))
     echo "$n passed"
@@ -70,5 +152,15 @@ for t in rules security approvals multi-project verification tasks admin flow pr
     fail=1
   fi
 done
+
+# nothing above read or wrote the real ~/.pi
+printf '%-16s ' "real-home"
+if [ -s "$PIKIT_HOME_GUARD_LOG" ]; then
+  echo "FAILED：測試碰到了 $PIKIT_REAL_HOME/.pi"
+  sort -u -k2 "$PIKIT_HOME_GUARD_LOG" | head -20 >&2
+  fail=1
+else
+  echo "ok"
+fi
 [ "$fail" = 0 ] && echo "全部通過：$total 項"
 exit "$fail"

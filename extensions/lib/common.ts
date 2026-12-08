@@ -5,6 +5,7 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { config } from "./config.ts";
 
 export type Role = "dispatcher" | "owner" | "worker" | "reviewer" | "assistant" | "admin" | "solo";
 
@@ -29,17 +30,14 @@ export const IMPOSSIBLE_FILE = process.env.PI_ATRIUM_IMPOSSIBLE ?? join(homedir(
 /** Cross-project requirement board: <BOARD_DIR>/<project>/<requirement id>.json */
 export const BOARD_DIR = process.env.PI_ATRIUM_BOARD ?? join(homedir(), ".pi", "board");
 
-/** Tasks that belong to no project: one folder each, ~/pi-tasks/<id>/. */
-export const TASKS_ROOT = resolve(expandHome(process.env.PI_ATRIUM_TASKS_ROOT ?? join(homedir(), "pi-tasks")));
+/** Tasks that belong to no project: one folder each, ~/pi-tasks/<id>/ (`tasksRoot` in atrium.json). */
+export const TASKS_ROOT = config().tasksRoot;
 /** Board key for tasks. slug() never produces a leading "_", so no project can collide with it. */
 export const TASKS_PROJECT = "_tasks";
 
-/** Folders that hold projects (each git repo directly inside is a project). Colon-separated. */
+/** Folders that hold projects (each git repo directly inside is a project): `projectsRoot` in atrium.json. */
 export function projectRoots(): string[] {
-	return (process.env.PI_ATRIUM_PROJECTS_ROOT ?? join(homedir(), "projects"))
-		.split(":")
-		.filter(Boolean)
-		.map((p) => resolve(expandHome(p)));
+	return config().projectsRoot;
 }
 
 /**
@@ -48,8 +46,8 @@ export function projectRoots(): string[] {
  * Same lookup as herdr-app (HERDR_APP_HOME, else $XDG_CONFIG_HOME/herdr-app, else ~/.config/herdr-app).
  */
 export function herdrWorktreesRoot(): string {
-	const override = process.env.PI_ATRIUM_WORKTREES;
-	if (override) return resolve(expandHome(override));
+	const override = config().worktrees;
+	if (override) return override;
 	const appHome =
 		process.env.HERDR_APP_HOME ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "herdr-app");
 	let dir = "~/.herdr/worktrees";

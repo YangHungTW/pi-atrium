@@ -158,16 +158,24 @@ chmod +x "$ATRIUM_HOME"/bin/pi-*
 ok "檔案已複製"
 
 mkdir -p "$BIN_DIR"
-for b in pi-dispatcher pi-owner pi-worker pi-reviewer pi-assistant pi-admin; do ln -sfn "$ATRIUM_HOME/bin/$b" "$BIN_DIR/$b"; done
+for b in pi-dispatcher pi-owner pi-worker pi-reviewer pi-assistant pi-admin pi-atrium; do ln -sfn "$ATRIUM_HOME/bin/$b" "$BIN_DIR/$b"; done
 # remove the launcher of the old single-project layout
 if [ -L "$BIN_DIR/pi-lead" ]; then rm -f "$BIN_DIR/pi-lead"; fi
-ok "啟動指令：$BIN_DIR/{pi-dispatcher,pi-owner,pi-worker,pi-reviewer,pi-assistant,pi-admin}"
+ok "啟動指令：$BIN_DIR/{pi-dispatcher,pi-owner,pi-worker,pi-reviewer,pi-assistant,pi-admin}，引擎介面：$BIN_DIR/pi-atrium"
 case ":$ORIG_PATH:" in
   *":$BIN_DIR:"*) ;;
   *) warn "$BIN_DIR 不在你的 PATH。請加到 ~/.zprofile（macOS）或 ~/.profile：export PATH=\"$BIN_DIR:\$PATH\"" ;;
 esac
 
 # 6. provider + models -----------------------------------------------------------
+# Older installs wrote PI_ATRIUM_MAX_AWAITING='3' on their own. It would keep that limit (atrium.env
+# wins over atrium.json), so only that exact default is turned off; any other value is yours and stays.
+if [ -f "$ATRIUM_ENV" ] && grep -q "^export PI_ATRIUM_MAX_AWAITING='3'$" "$ATRIUM_ENV"; then
+  sed -i.bak "s/^export PI_ATRIUM_MAX_AWAITING='3'$/# export PI_ATRIUM_MAX_AWAITING='3'  # 舊版自動寫入的上限，已停用/" "$ATRIUM_ENV"
+  rm -f "$ATRIUM_ENV.bak"
+  chmod 600 "$ATRIUM_ENV"
+  warn "已停用 ${ATRIUM_ENV} 裡的 PI_ATRIUM_MAX_AWAITING='3'：那是舊版自動寫入的預設，現在預設不設上限，改成提醒你目前有幾個 PR 等你驗證。如果 3 是你自己要的，把那一行開頭的 # 拿掉，或在 atrium.json 設 backpressure.maxAwaiting"
+fi
 if [ -f "$ATRIUM_ENV" ] && [ "$RECONFIGURE" = 0 ]; then
   ok "沿用既有設定 ${ATRIUM_ENV}（要重設請加 --reconfigure）"
   if ! grep -q PI_ATRIUM_PROJECTS_ROOT "$ATRIUM_ENV"; then
@@ -227,6 +235,8 @@ else
   fi
   projects="$(ask "專案根目錄（底下每個 git repo 就是一個專案，可用 : 分隔多個）" "${PI_ATRIUM_PROJECTS_ROOT:-$HOME/projects}")"
 
+  # keep a limit already set (environment, else the current atrium.env); none by default
+  max_awaiting="${PI_ATRIUM_MAX_AWAITING:-$(sed -n "s/^export PI_ATRIUM_MAX_AWAITING='\([^']*\)'$/\1/p" "$ATRIUM_ENV" 2>/dev/null || true)}"
   mkdir -p "$(dirname "$ATRIUM_ENV")"
   umask 077
   {
@@ -248,10 +258,26 @@ else
     echo "# Extra folders the admin may change (each change still needs your approval), colon-separated."
     echo "export PI_ATRIUM_ADMIN_ZONES='${PI_ATRIUM_ADMIN_ZONES:-}'"
     echo "# How many PRs may wait for your verification before owners stop opening new ones."
-    echo "export PI_ATRIUM_MAX_AWAITING='${PI_ATRIUM_MAX_AWAITING:-3}'"
+    echo "# Empty: no limit (you are reminded of the count instead). Also settable in atrium.json."
+    echo "export PI_ATRIUM_MAX_AWAITING='${max_awaiting}'"
   } >"$ATRIUM_ENV"
   umask 022
   ok "已寫入 $ATRIUM_ENV"
+fi
+
+# settings file: created once with the defaults, never overwritten
+ATRIUM_CONFIG="${PI_ATRIUM_CONFIG:-$HOME/.pi/atrium.json}"
+if [ -e "$ATRIUM_CONFIG" ]; then
+  ok "沿用既有設定檔 ${ATRIUM_CONFIG}"
+else
+  mkdir -p "$(dirname "$ATRIUM_CONFIG")"
+  cat >"$ATRIUM_CONFIG" <<'CONFIG_EOF'
+{
+  "backpressure": { "maxAwaiting": null, "remindAt": 1 },
+  "herdr": { "layout": null }
+}
+CONFIG_EOF
+  ok "已建立 ${ATRIUM_CONFIG}（背壓、資料夾、herdr layout；說明見 README〈設定檔〉）"
 fi
 
 # 7. register the pi package ---------------------------------------------------

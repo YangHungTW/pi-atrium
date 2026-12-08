@@ -1,6 +1,6 @@
 // pi-atrium v0.3: contract, evidence, backpressure, kill, rework, experiments, metrics, IMPOSSIBLE.
 import { execSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 
@@ -37,7 +37,8 @@ writeFileSync(
 	`${T}/bin/gh`,
 	`#!/bin/sh\necho "gh $*" >> ${GHLOG}\ncase "$1 $2" in\n "pr create") while [ $# -gt 0 ]; do [ "$1" = "--body-file" ] && cat "$2" >> ${GHLOG}; shift; done; n=$(wc -l < ${GHLOG}); echo "https://github.com/acme/shop/pull/$n";;\n "pr view") echo "\${FAKE_GH_STATE:-OPEN}";;\nesac\nexit 0\n`,
 );
-writeFileSync(`${T}/bin/herdr-app`, "#!/bin/sh\nexit 0\n");
+const APPLOG = `${T}/herdr-app.log`;
+writeFileSync(`${T}/bin/herdr-app`, `#!/bin/sh\necho "herdr-app $*" >> ${APPLOG}\n[ "$2 $4" = "layout.switch missing" ] && exit 1\nexit 0\n`);
 for (const b of ["hc", "gh", "herdr-app"]) chmodSync(`${T}/bin/${b}`, 0o755);
 
 const sh = (c, cwd) => execSync(c, { cwd, stdio: "pipe" }).toString();
@@ -58,6 +59,11 @@ const check = (name, cond, extra = "") => {
 	if (!cond) failures++;
 };
 const log = (f) => (existsSync(f) ? readFileSync(f, "utf8") : "");
+/** hc sends are fire-and-forget: wait (up to 5 s) until the fake hc has logged one, instead of a fixed pause. */
+async function logged(f, text) {
+	for (let i = 0; i < 50 && !log(f).includes(text); i++) await new Promise((r) => setTimeout(r, 100));
+	return log(f);
+}
 const board = (id) => JSON.parse(readFileSync(`${HOME}/.pi/board/shop/${id}.json`, "utf8"));
 const setBoard = (id, f) => {
 	const r = board(id);
@@ -66,35 +72,37 @@ const setBoard = (id, f) => {
 };
 const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
 
-async function run(role, cwd, steps, { answers = [], terminal } = {}) {
+async function run(role, cwd, steps, { answers = [], terminal, prompt = "go", withUi = false } = {}) {
 	process.env.PI_ATRIUM_ROLE = role;
 	if (terminal) process.env.HC_TERMINAL_ID = terminal;
 	else delete process.env.HC_TERMINAL_ID;
 	const dialogs = [];
-	const ui = new Proxy({}, {
-		get: (_t, prop) =>
+	const notes = [];
+	// notify is a real property: pi copies the UI context with a spread, which keeps only own properties
+	const ui = new Proxy({ notify: (message, level) => notes.push({ message, level }) }, {
+		get: (t, prop) =>
 			prop === "confirm"
 				? async (title, message, opts) => {
 						dialogs.push({ title, message, opts });
 						return answers.shift() ?? false;
 					}
-				: () => undefined,
+				: (t[prop] ?? (() => undefined)),
 	});
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 	faux.setResponses([...steps.map((s) => async () => (typeof s === "function" ? s() : s)), fauxAssistantMessage("done")]);
 	const loader = new DefaultResourceLoader({ cwd, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider)] });
 	await loader.reload();
 	const { session } = await createAgentSession({ cwd, agentDir: `${HOME}/.pi/agent`, resourceLoader: loader, sessionManager: SessionManager.inMemory(), model: faux.getModel() });
-	await session.bindExtensions(answers.length ? { uiContext: ui, mode: "interactive" } : {});
+	await session.bindExtensions(answers.length || withUi ? { uiContext: ui, mode: "interactive" } : {});
 	const active = session.agent.state.tools.map((t) => t.name);
 	const results = [];
 	session.subscribe((e) => {
 		if (e.type === "tool_execution_end") results.push({ isError: e.isError, text: JSON.stringify(e.result?.content ?? e.result) });
 	});
-	await session.prompt("go");
+	await session.prompt(prompt);
 	await new Promise((r) => setTimeout(r, 300));
 	session.dispose();
-	return { results, active, dialogs };
+	return { results, active, dialogs, notes };
 }
 
 const A = "20261206-alpha";
@@ -182,7 +190,8 @@ const o3 = await run(
 	{ answers: [true], terminal: "t2" },
 );
 check("open_pr refused when verification queue is full", o3.results[3].text.includes("驗證佇列已滿"), o3.results[3].text);
-check("dispatcher told which PRs wait for the person", log(HCLOG).includes("已經有 1 個 PR 在等你驗證") && log(HCLOG).includes(`shop/${A}`), log(HCLOG));
+const fullSent = await logged(HCLOG, "已經有 1 個 PR 在等你驗證");
+check("dispatcher told which PRs wait for the person", fullSent.includes("已經有 1 個 PR 在等你驗證") && fullSent.includes(`shop/${A}`), fullSent);
 check("nothing pushed for the blocked PR", !sh("git branch -a", `${T}/remotes/shop.git`).includes(B));
 
 // 4. rework counting: staging problem sends Alpha back -------------------------------------------
@@ -212,7 +221,8 @@ const att = d1.results[0].text;
 check("attention: PRs to verify listed first", att.indexOf("等你驗證的 PR") >= 0 && att.indexOf("等你驗證的 PR") < att.indexOf("已過殺掉日期"), att);
 check("attention: overdue experiment with metric", att.includes("實驗：推薦欄") && att.includes("點擊率 > 2%"), att);
 check("kill asks the person with the reason, then records it", d1.dialogs[0]?.title.includes("殺掉") && d1.dialogs[0]?.message.includes("沒達標") && board(X).status === "killed" && board(X).killed.reason.includes("0.4%"), JSON.stringify(d1.dialogs[0]));
-check("owner told to clean up", log(HCLOG).includes("hc send owner-shop 使用者決定殺掉"), log(HCLOG));
+const killSent = await logged(HCLOG, "hc send owner-shop 使用者決定殺掉");
+check("owner told to clean up", killSent.includes("hc send owner-shop 使用者決定殺掉"), killSent);
 const m = d1.results[2].text;
 check("metrics: rework rate", m.includes("回退率") && m.includes("100%（1/1）"), m);
 check("metrics: revert commits on production branch", m.includes("revert commit：1"), m);
@@ -239,6 +249,80 @@ check("impossible: owner cannot mark retries (only log)", e1[0].tries.length ===
 // 7. protection ----------------------------------------------------------------------------------
 const w = await run("worker", wt(A), [call("write", { path: `${HOME}/.pi/impossible.json`, content: "[]" }), call("bash", { command: `echo '[]' > ~/.pi/impossible.json` }), call("req_define", { id: A, goal: "x", guardrails: [], done: ["x"], checks: ["rm -rf /"], constraints: [] })]);
 check("worker cannot touch IMPOSSIBLE or redefine the contract", w.results[0].isError && w.results[1].isError && w.results[2].isError && JSON.parse(readFileSync(`${HOME}/.pi/impossible.json`, "utf8")).length === 1, w.results.map((r) => r.text).join(" | "));
+
+// 8. no limit by default: PRs keep opening, the person is told how many wait ----------------------
+delete process.env.PI_ATRIUM_MAX_AWAITING;
+const waitingNow = () =>
+	readdirSync(`${HOME}/.pi/board/shop`)
+		.map((f) => JSON.parse(readFileSync(`${HOME}/.pi/board/shop/${f}`, "utf8")))
+		.filter((r) => !["done", "killed", "cancelled"].includes(r.status))
+		.reduce((n, r) => n + Object.keys(r.prs ?? {}).filter((e) => !r.verified?.[e]).length, 0);
+const before = waitingNow();
+const many = ["one", "two", "three", "four", "five"].map((w) => `20261207-many-${w}`);
+const o8 = await run(
+	"owner",
+	SHOP,
+	many.flatMap((id, i) => [
+		call("req_update", { id, status: "planning", title: `Many ${i + 1}`, note: "n" }),
+		call("req_define", { id, goal: "g", guardrails: [], done: ["d"], checks: [], constraints: [] }),
+		call("req_worktree", { id }),
+		() => {
+			commit(id, `many${i + 1}.rb`);
+			return call("open_pr", { id, env: "staging", title: `Many ${i + 1}`, body: "b" });
+		},
+	]),
+	{ answers: many.map(() => true), terminal: "t2" },
+);
+const prResults = o8.results.filter((_, i) => i % 4 === 3);
+check("no limit by default: 5 PRs in a row all open", many.every((id) => board(id).prs.staging?.url) && prResults.every((r) => r.text.includes("已開 staging PR")), prResults.map((r) => r.text).join(" | "));
+check(
+	"open_pr tells the count after each PR",
+	prResults.every((r, i) => r.text.includes(`目前有 ${before + i + 1} 個 PR 等你驗證`)),
+	prResults.map((r) => r.text).join(" | "),
+);
+check("the reminder lists the waiting PRs", prResults[4].text.includes(`[shop] ${many[4]} staging`) && prResults[4].text.includes(`[shop] ${many[0]} staging`), prResults[4].text);
+const manySent = await logged(HCLOG, `目前有 ${before + 5} 個 PR 等你驗證`);
+check("dispatcher told the count too", manySent.includes(`hc send t1 [shop] ${many[4]}`) && manySent.includes(`目前有 ${before + 5} 個 PR 等你驗證`), manySent);
+
+process.env.PI_ATRIUM_REMIND_AT = "100";
+const quiet = "20261207-quiet";
+const o9 = await run(
+	"owner",
+	SHOP,
+	[
+		call("req_update", { id: quiet, status: "planning", title: "Quiet", note: "n" }),
+		call("req_define", { id: quiet, goal: "g", guardrails: [], done: ["d"], checks: [], constraints: [] }),
+		call("req_worktree", { id: quiet }),
+		() => {
+			commit(quiet, "quiet.rb");
+			return call("open_pr", { id: quiet, env: "staging", title: "Quiet", body: "b" });
+		},
+	],
+	{ answers: [true], terminal: "t2" },
+);
+check("below remindAt: PR opens without a reminder", o9.results[3].text.includes("已開 staging PR") && !o9.results[3].text.includes("等你驗證"), o9.results[3].text);
+const d9 = await run("dispatcher", ROOT, [], { terminal: "t1", withUi: true });
+check("below remindAt: no reminder when the dispatcher starts", !d9.notes.some((n) => n.message.includes("等你驗證")), JSON.stringify(d9.notes));
+delete process.env.PI_ATRIUM_REMIND_AT;
+
+const total = before + 6;
+const d8 = await run("dispatcher", ROOT, [], { terminal: "t1", withUi: true });
+check("dispatcher start: told the count once", d8.notes.filter((n) => n.message.includes(`目前有 ${total} 個 PR 等你驗證`)).length === 1, JSON.stringify(d8.notes));
+const st = await run("dispatcher", ROOT, [], { terminal: "t1", withUi: true, prompt: "/status" });
+const statusNote = st.notes.find((n) => n.message.includes("── 看板 ──"))?.message ?? "";
+check("/status: first line is the waiting count", statusNote.split("\n")[0] === `等你驗證：${total}`, statusNote.split("\n").slice(0, 3).join(" / "));
+const { renderAttention } = await import("../extensions/board.ts");
+check("/status: count shown when nothing waits", renderAttention([]).split("\n")[0] === "等你驗證：0" && renderAttention([]).includes("目前沒有在等你的事"), renderAttention([]));
+
+// 9. optional Herdr App layout: switched when the dispatcher starts, never required ---------------
+check("no layout set: the window is left alone", !log(APPLOG).includes("layout.switch"), log(APPLOG));
+process.env.PI_ATRIUM_HERDR_LAYOUT = "office";
+const l1 = await run("dispatcher", ROOT, [], { terminal: "t1", withUi: true });
+check("herdr.layout: the dispatcher switches Herdr App to it", log(APPLOG).includes("herdr-app do layout.switch --name office") && !l1.notes.some((n) => n.level === "warning"), log(APPLOG) + JSON.stringify(l1.notes));
+process.env.PI_ATRIUM_HERDR_LAYOUT = "missing";
+const l2 = await run("dispatcher", ROOT, [call("board", { view: "attention" })], { terminal: "t1", withUi: true });
+check("herdr.layout: a failed switch only warns, work goes on", l2.notes.some((n) => n.level === "warning" && n.message.includes("missing") && n.message.includes("不影響工作")) && l2.results[0]?.text.includes("等你驗證"), JSON.stringify(l2));
+delete process.env.PI_ATRIUM_HERDR_LAYOUT;
 
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
 process.exit(failures ? 1 : 0);

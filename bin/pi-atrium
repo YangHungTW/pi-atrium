@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Engine interface for front ends such as atrium: JSON out, read-only. See docs/engine-protocol.md.
+set -euo pipefail
+# resolve the symlink in ~/.local/bin without readlink -f (missing on older macOS)
+self="$0"
+while [ -L "$self" ]; do
+  target="$(readlink "$self")"
+  case "$target" in /*) self="$target" ;; *) self="$(dirname "$self")/$target" ;; esac
+done
+here="$(cd "$(dirname "$self")" && pwd)"
+# atrium.env holds settings the engine reports (backpressure limit, folders); missing is fine here:
+# this command never starts an agent, and its errors must stay JSON.
+PI_ATRIUM_ENV="${PI_ATRIUM_ENV:-$HOME/.pi/atrium.env}"
+if [ -f "$PI_ATRIUM_ENV" ]; then
+  # shellcheck disable=SC1090
+  . "$PI_ATRIUM_ENV"
+fi
+exec node --experimental-strip-types --no-warnings "$here/../extensions/lib/engine-cli.ts" "$@"

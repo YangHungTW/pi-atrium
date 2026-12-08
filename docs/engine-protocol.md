@@ -1,0 +1,248 @@
+# pi-atrium 引擎介面（engine protocol）
+
+> **版本 1，草案，待 atrium 團隊（Yuna）確認。**
+> 欄位、子指令名稱和事件型別在確認前都可能改；確認後的變更規則見〈版本與相容性〉。
+
+atrium 把 pi-atrium 當成工作流程引擎時，只透過這份文件描述的介面互動：一支指令 `pi-atrium`，每個子指令輸出 JSON。不綁語言、不綁行程，換引擎時只要另一個引擎提供同名子指令、同樣的輸出格式即可。atrium 那一側只需要一個設定：引擎指令（例如 `engine.command = "pi-atrium"`）。
+
+機器可讀的定義在 [`engine.schema.json`](engine.schema.json)（JSON Schema 2020-12）。文件與 schema 不一致時，以 schema 為準並回報。
+
+## 範圍
+
+| 子指令 | 狀態 | 用途 |
+| --- | --- | --- |
+| `engine info` | 第一階段實作 | 引擎名稱、版本、協定版本、能力 |
+| `status` | 第一階段實作 | 等使用者處理的事（含等驗證的數量），加上看板 |
+| `board` | 第一階段實作 | 看板上的需求 |
+| `req get` | 第一階段實作 | 一個需求的完整內容與歷程 |
+| `events` | 第一階段實作 | 看板變化的事件串流（JSONL） |
+| `dispatch` | **草案，尚未實作** | 把使用者的需求交給專案負責人 |
+| `decide` | **草案，尚未實作** | 使用者的驗證、核准、殺掉、收下 |
+
+第一階段全部是**唯讀**：不改看板、不啟動 agent、不呼叫 PR 平台。`dispatch` 與 `decide` 待與 atrium 團隊確認安全機制（R1，見最後一節）後才實作。
+
+## 共通約定
+
+### 呼叫
+
+```sh
+pi-atrium <子指令> [參數...]
+```
+
+- 安裝後指令在 `~/.local/bin/pi-atrium`（pi-atrium 本體的 `bin/pi-atrium`）。它會讀 `~/.pi/atrium.env`（有的話），再用 node 執行 `extensions/lib/engine-cli.ts`；需要 Node 22.19 以上。
+- 輸出一律是 JSON，寫在 stdout；`events` 以外的子指令輸出**恰好一個** JSON 物件加一個換行。
+- 每個輸出物件（`events` 則是每一行）都帶 `"protocol": 1`。
+- 時間一律是 ISO 8601 UTC 字串（例如 `2026-12-07T15:04:05.000Z`），日期（`killBy`）是 `YYYY-MM-DD`。
+- 文字欄位（`title`、`note`、`statusLabel`…）是給人看的，語言跟引擎設定一致（目前是繁體中文）；程式判斷只用識別字欄位（`status`、`kind`、`type`）。
+- 需求的識別是 `project` + `id`，在參數裡寫成 `<project>/<id>`。不屬於任何專案的任務，`project` 是 `_tasks`。
+
+### 資料位置
+
+引擎讀的是自己的資料，路徑規則跟 pi-atrium 其他部分一樣（`extensions/lib/common.ts`）：看板 `PI_ATRIUM_BOARD`（預設 `~/.pi/board`）、紀錄 `PI_ATRIUM_LEDGER`（預設 `~/.pi/ledger`）、事件 `PI_ATRIUM_EVENTS`（預設 `~/.pi/atrium-state/events.jsonl`）、設定檔 `PI_ATRIUM_CONFIG`。atrium 要讓引擎讀另一份資料（例如測試），設定這些環境變數即可，不需要額外參數。
+
+### 錯誤
+
+失敗時 exit code 不為 0，stdout 不輸出任何東西，stderr 是一個 JSON 物件：
+
+```json
+{ "protocol": 1, "error": { "kind": "not_found", "message": "找不到需求 shop/add-cart" } }
+```
+
+| `kind` | exit code | 意思 |
+| --- | --- | --- |
+| `usage` | 2 | 子指令或參數不對 |
+| `not_found` | 3 | 指定的專案或需求不存在 |
+| `protocol` | 4 | 呼叫端要求的協定版本，這個引擎不支援 |
+| `unsupported` | 5 | 子指令存在於協定中，但這個引擎沒實作（例如第一階段的 `dispatch`、`decide`） |
+| `io` | 1 | 讀不到資料（權限、損毀的檔案…） |
+| `internal` | 1 | 其他錯誤 |
+
+`message` 給人看；程式只看 `kind`。之後可能加新的 `kind`，呼叫端遇到不認得的 `kind` 要當成 `internal` 處理。
+
+### 指定協定版本
+
+每個子指令都接受 `--protocol <n>`。引擎不支援 `n` 時回 `protocol` 錯誤。不帶時，引擎用它支援的最新版本回答，呼叫端應先看 `engine info` 的 `protocols`。
+
+## 子指令
+
+### `engine info`
+
+輸入：無。
+
+```json
+{
+  "protocol": 1,
+  "engine": "pi-atrium",
+  "version": "0.7.0",
+  "protocols": [1],
+  "capabilities": ["status", "board", "req", "events"]
+}
+```
+
+- `version`：引擎自己的版本（pi-atrium 的 `package.json`）。
+- `protocols`：支援的協定版本。
+- `capabilities`：實作了哪些子指令。目前是 `status`、`board`、`req`、`events`；`dispatch`、`decide` 是草案。呼叫端看到才去用，沒列出的子指令回 `unsupported`。
+
+### `status`
+
+輸入：`[--all]`（`requirements` 也包含已結束的需求；`awaiting` 和 `attention` 永遠只看進行中的）。
+
+```json
+{
+  "protocol": 1,
+  "generatedAt": "2026-12-07T15:04:05.000Z",
+  "eventsSeq": 42,
+  "awaiting": {
+    "count": 2,
+    "limit": null,
+    "items": [
+      { "project": "shop", "id": "add-cart", "title": "購物車", "env": "staging", "url": "https://github.com/acme/shop/pull/12" }
+    ]
+  },
+  "attention": [
+    { "kind": "verify", "items": [ { "project": "shop", "id": "add-cart", "title": "購物車", "detail": "staging https://github.com/acme/shop/pull/12" } ] }
+  ],
+  "requirements": [ "…Requirement，見下方…" ]
+}
+```
+
+- `eventsSeq`：讀看板之前最後一筆事件的 `seq`（還沒有事件時是 `0`）。接著用 `events --since-seq <eventsSeq> --follow` 追後續變化，就不會漏；可能會看到一兩筆 `status` 已經反映的變化，照常套用即可。
+- `awaiting`：等使用者驗證的 PR。`count` 是 PR 的數量（一個需求可能有多個環境的 PR 在等）；每個 PR 一個 `item`。`limit` 是設定的背壓上限，`null` 表示無上限（預設）。atrium 用 `count` 顯示提醒。
+- `attention`：等使用者處理的事，依急迫程度排序（跟 `/status` 一樣），只列出有項目的類別。
+
+| `kind` | 意思 |
+| --- | --- |
+| `verify` | PR 等你驗證 |
+| `overdue_experiment` | 實驗已過殺掉日期 |
+| `accept` | 任務已交付，等你確認收下 |
+| `approve` | 流程關卡等你核准 |
+| `plan_review` | 計畫待你確認 |
+| `blocked` | 卡住，需要你決定 |
+
+之後可能加新的 `kind`；呼叫端遇到不認得的，可以用 `detail` 直接顯示。
+
+### `board`
+
+輸入：`[--project <project>] [--all]`。預設只列進行中的需求；`--all` 包含 `done`、`killed`、`cancelled`。`--project` 指定的專案在看板上沒有資料時回空陣列，不是錯誤。
+
+```json
+{ "protocol": 1, "generatedAt": "2026-12-07T15:04:05.000Z", "requirements": [ "…Requirement…" ] }
+```
+
+依 `updated` 由新到舊排序。
+
+### `req get`
+
+輸入：`<project>/<id>`。找不到時回 `not_found`。
+
+```json
+{
+  "protocol": 1,
+  "requirement": { "project": "shop", "id": "add-cart", "…": "Requirement 物件的其他欄位，見下方" },
+  "history": [
+    { "ts": "2026-12-07T10:00:00.000Z", "status": "planning", "note": "開始規劃", "by": "owner" }
+  ]
+}
+```
+
+`history` 由舊到新。
+
+### Requirement 物件
+
+`status`、`board`、`req get` 共用。這是看板檔（`~/.pi/board/<project>/<id>.json`）**正規化後**的子集合：看板檔的內部欄位可能改，這個物件的欄位只照版本規則改。
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `project` | string | 專案（看板資料夾名稱）；任務是 `_tasks` |
+| `id` | string | 需求 id，`^[a-z0-9][a-z0-9-]{2,63}$` |
+| `kind` | `"requirement"` \| `"task"` | 任務沒有 PR，使用者收下就完成 |
+| `title` | string | |
+| `status` | 見下表 | |
+| `statusLabel` | string | 給人看的階段說明 |
+| `open` | boolean | `status` 不是 `done`、`killed`、`cancelled` |
+| `branch` | string | |
+| `worktree` | string \| null | 還沒建立時是 `null` |
+| `projectPath` | string | 專案主 checkout 的絕對路徑 |
+| `owner` | string \| null | 負責的 herdr 終端名稱（例如 `owner-shop`） |
+| `created`、`updated` | string | ISO 時間 |
+| `stage` | object \| null | 目前的流程關卡：`{ id, name, type, who }`，`who` 是 `person` 或 `owner` |
+| `stagesDone` | object | 已完成的關卡，key 是關卡 id：`{ at, by, note? }` |
+| `spec` | object \| null | 合約：`kind`（`feature`/`experiment`）、`goal`、`guardrails`、`done`、`checks`、`constraints`，實驗另有 `metric`、`killBy`、`scope` |
+| `prs` | object | key 是環境名稱：`{ url, base, opened, lines, files, commit? }` |
+| `verified` | object | key 是環境名稱，值是使用者確認驗證的時間 |
+| `awaiting` | string[] | 等使用者驗證的環境名稱 |
+| `evidence` | object \| null | 最近一次閘門證據：`{ at, commit, gate, reqChecks? }` |
+| `killed` | object \| null | `{ at, reason }` |
+| `rework` | integer | PR 開出後又回頭修改的次數 |
+
+`status` 的值：`queued`、`planning`、`plan_review`、`implementing`、`verifying`、`in_pr`、`delivered`、`blocked`、`done`、`killed`、`cancelled`。意思見 README〈需求的階段〉。
+
+### `events`
+
+輸入：`[--since-seq <n> | --since <ts>] [--follow]`（`--since-seq` 和 `--since` 只能擇一）。
+
+- 輸出 JSONL：每行一個事件物件，依 `seq` 由小到大。
+- `seq`：事件的流水號，從 1 開始，每筆加 1，**不會重複也不會跳號**，引擎重開後也不變（就是事件檔的行號）。多個 pi 行程同時寫入時也成立。
+- `--since-seq <n>`：只輸出 `seq` 大於 `n` 的事件。**續接一律用這個**：呼叫端記住最後處理的 `seq`，斷線或重開後帶上，就不會漏也不會重複。
+- `--since <ts>`：只輸出 `ts` 晚於 `<ts>` 的事件。只適合「看看某個時間之後發生了什麼」，**不保證不漏**：不同行程可能在同一毫秒寫入，`ts` 也不保證跟 `seq` 同順序。
+- 都不帶時輸出目前保留的全部事件。
+- `--follow`：輸出完既有事件後不結束，有新事件就輸出一行，直到被終止（SIGTERM / SIGINT 時 exit 0）。斷線後用 `--since-seq <最後的 seq> --follow` 重新接上。
+- 事件只記錄引擎實作之後發生的變化，不會從看板歷程回推。atrium 啟動時先呼叫 `status` 取得完整狀態，再用 `events --since-seq <status.eventsSeq> --follow` 追後續變化。
+
+每個事件都有：
+
+| 欄位 | 說明 |
+| --- | --- |
+| `protocol` | `1` |
+| `seq` | 流水號，續接用（見上方） |
+| `ts` | 發生時間 |
+| `type` | 見下表 |
+| `project`、`id` | 哪個需求（`awaiting.changed` 沒有） |
+
+| `type` | 額外欄位 | 什麼時候 |
+| --- | --- | --- |
+| `req.created` | `title`、`kind` | 新的需求或任務 |
+| `req.status` | `from`、`to`、`note` | 需求換階段 |
+| `req.stage` | `stage`（`{ id, name, type, who }`，流程結束時為 `null`） | 換到下一個流程關卡 |
+| `pr.opened` | `env`、`url` | PR 開好 |
+| `pr.verified` | `env` | 使用者確認某個環境驗證通過 |
+| `awaiting.changed` | `count`、`limit` | 等驗證的 PR 數量改變（同 `status.awaiting`） |
+
+之後可能加新的 `type`；呼叫端遇到不認得的要略過，不能當成錯誤。
+
+- 同一次看板寫入產生的事件 `ts` 相同、`seq` 連續，而且一次寫入：讀的人會看到整批，或整批都還沒看到。
+- 只看看板檔真的寫入的變化：只改了證據、時間之類協定不追蹤的欄位時，不會有事件。
+
+實作方式（不屬於契約，供參考）：`writeReq` 寫看板時比對寫入前後，把事件追加到 `~/.pi/atrium-state/events.jsonl`（`extensions/lib/events.ts`）。寫入的行程先取得 `events.jsonl.lock`（`O_EXCL` 建立；超過 10 秒沒放的鎖視為行程已死，會被接手），讀最後一行的 `seq`，再用 `O_APPEND` 一次寫入，每行小於 4 KB（太長的 `note`、`title` 會截短）。`--follow` 每 250 ms 讀一次新增的完整行；寫到一半的行等寫完才輸出。ledger（`~/.pi/ledger`）照原本的用途記成本與稽核紀錄，不再放事件。
+
+## 草案：尚未實作
+
+> 以下兩個子指令**草案，尚未實作，待與 atrium 團隊確認安全機制（R1）**。第一階段的引擎呼叫它們會回 `unsupported`（exit 5），`engine info` 的 `capabilities` 也不會列出。
+
+### `dispatch`（草案）
+
+輸入：`--project <project> --text <需求>`，或 `--task --text <需求>`（不屬於任何專案的任務）。
+
+輸出：`{ "protocol": 1, "project": "shop", "id": "add-cart", "owner": "owner-shop" }`
+
+行為：負責人不存在就在 herdr 裡啟動，存在就把需求傳給它。待確認：需求 id 由誰決定、負責人啟動失敗時的錯誤形式。
+
+### `decide`（草案）
+
+輸入：`verify|approve|kill|accept <project>/<id> [--env <env>] [--reason <理由>]`
+
+輸出：`{ "protocol": 1, "ok": true, "requirement": { "project": "shop", "id": "add-cart", "…": "Requirement 物件" } }`
+
+這是使用者本人的決定（目前只能由使用者在總管的確認視窗按下）。
+
+**R1（安全機制，待確認）**：`decide` 把「只有使用者能驗證、核准、殺掉」從 pi 的確認視窗搬到一個指令上；如果 agent 能在 shell 執行它，就能繞過使用者核准。實作前要先定好：
+
+1. 確認閘（`extensions/lib/rules.ts` 的 `BASH_RULES`）一律擋下 agent 執行 `pi-atrium decide`。
+2. atrium 呼叫時要證明是使用者本人：用只有 hub 持有的憑證（例如環境變數帶 token），或改成 hub 的 socket，而不是任何人都能執行的指令。
+3. 每次決定都寫進 ledger，記錄來源。
+
+## 版本與相容性
+
+- 協定版本 1 之內只做**向後相容**的變更：新增欄位、新增 `attention.kind`、事件 `type`、錯誤 `kind`、新增子指令。呼叫端必須略過不認得的欄位和值。
+- 移除或改名欄位、改變欄位意思或型別，要升協定版本（`protocol: 2`），並在一段時間內同時支援舊版（`--protocol 1`）。
+- schema 的 `$id` 是 `https://github.com/YangHungTW/pi-atrium/docs/engine.schema.json`（符合 JSON Schema 2020-12，不帶 fragment）；協定版本看 `$defs.protocol`（`const: 1`）和每個輸出的 `protocol` 欄位。呼叫端可以用這份 schema 驗證輸出。

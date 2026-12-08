@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getRole, isTaskPath, type Role, TASK_DIR } from "./lib/common.ts";
+import { loadConfig } from "./lib/config.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -90,6 +91,9 @@ export default function roles(pi: ExtensionAPI) {
 		} catch {
 			// cosmetic only
 		}
+		// A wrong setting is left out (defaults apply instead): say so, never ignore it silently.
+		const { error } = loadConfig();
+		if (error && ctx.hasUI) ctx.ui.notify(`pi-atrium 設定有誤。有誤的設定檔整份先不採用、有誤的環境變數該項不採用，改用預設：\n${error}`, "error");
 	});
 
 	// A section, never a returned systemPrompt. pi treats a returned prompt as forced and then drops

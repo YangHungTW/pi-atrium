@@ -9,7 +9,8 @@
  *   req_update     (owner)       create a requirement / change its status; reports to the dispatcher
  *   req_define     (owner)       the contract: goal, guardrails, definition of done, checks, real constraints
  *   req_worktree   (owner)       the requirement's worktree, in herdr's worktree folder
- *   open_pr        (owner)       backpressure + size check + gate & checks + your approval, then push and open the PR
+ *   open_pr        (owner)       backpressure (only if you set a limit) + size check + gate & checks + your approval,
+ *                                then push and open the PR; tells you how many PRs now wait for you
  *   req_verify     (dispatcher)  you confirm an environment was verified; unlocks the next environment's PR
  *   req_kill       (dispatcher)  you decide to kill a requirement or experiment
  * Command
@@ -17,7 +18,7 @@
  *
  * Verification, deciding and killing are the bottlenecks once building is cheap, so the board is
  * built around them: every requirement has a written definition of done and checks, PRs carry
- * evidence, and new PRs stop when too many are already waiting for you.
+ * evidence, and you are always told how many PRs wait for you (new ones stop only past a limit you set).
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -37,10 +38,10 @@ import {
 } from "./lib/common.ts";
 import {
 	awaitingPerson,
+	awaitingReminder,
 	ID_RE,
 	isOpen,
 	listReqs,
-	overdueExperiment,
 	readReq,
 	renderBoard,
 	type Requirement,
@@ -50,6 +51,8 @@ import {
 	type Status,
 	writeReq,
 } from "./lib/board-store.ts";
+import { config } from "./lib/config.ts";
+import { engineStatus, renderAttention as renderEngineAttention } from "./lib/engine.ts";
 import { runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, dispatcherAddress, hcSend } from "./lib/herdr.ts";
 import { approveFlow, blockedBy, completeStage, isStageDone, pointTo, renderFlow, type Stage, stageName, WHO } from "./lib/flow.ts";
@@ -107,13 +110,26 @@ export default function board(pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
-		if (role !== "dispatcher" || !process.env.HC_TERMINAL_ID) return;
-		mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-		writeFileSync(
-			DISPATCHER_FILE,
-			JSON.stringify({ address: process.env.HC_TERMINAL_ID, cwd: ctx.cwd, since: new Date().toISOString() }),
-			{ mode: 0o600 },
-		);
+		if (role !== "dispatcher") return;
+		if (process.env.HC_TERMINAL_ID) {
+			mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+			writeFileSync(
+				DISPATCHER_FILE,
+				JSON.stringify({ address: process.env.HC_TERMINAL_ID, cwd: ctx.cwd, since: new Date().toISOString() }),
+				{ mode: 0o600 },
+			);
+		}
+		// Verification is the bottleneck: say how many PRs wait for the person, once per session.
+		const reminder = awaitingReminder(listReqs(), config().backpressure.remindAt);
+		if (reminder && ctx.hasUI) ctx.ui.notify(reminder, "info");
+		// Optional: show the Herdr App layout the person chose. Only the window changes, never the work:
+		// agents run in herdr-core terminals, so a failure here is reported and nothing else.
+		const layout = config().herdr.layout;
+		if (layout && process.env.HC_TERMINAL_ID) {
+			const res = await exec("herdr-app", ["do", "layout.switch", "--name", layout], { timeout: 15_000 }).catch(() => undefined);
+			appendLedger({ type: "layout", layout, ok: res?.code === 0 });
+			if (res?.code !== 0 && ctx.hasUI) ctx.ui.notify(`沒辦法切換 Herdr App 的 layout「${layout}」（Herdr App 沒開，或沒有這個 layout）。不影響工作。`, "warning");
+		}
 	});
 
 	// projects_list ----------------------------------------------------------------
@@ -408,10 +424,11 @@ export default function board(pi: ExtensionAPI) {
 			const wait = blockedBy(r, f.stages, stage);
 			if (wait) return text(`還不能開 ${env.name} PR：${wait}`);
 
-			// Backpressure: verification is the bottleneck. Do not pile up PRs nobody has checked yet.
-			const limitWaiting = Number(process.env.PI_ATRIUM_MAX_AWAITING ?? 3);
+			// Backpressure: verification is the bottleneck. No limit by default (the person is reminded of the
+			// count instead); a limit the person set (atrium.json or PI_ATRIUM_MAX_AWAITING) still stops new PRs.
+			const limitWaiting = config().backpressure.maxAwaiting;
 			const waiting = listReqs().filter((x) => !(x.project === r.project && x.id === r.id) && awaitingPerson(x).length > 0);
-			if (waiting.length >= limitWaiting) {
+			if (limitWaiting !== null && waiting.length >= limitWaiting) {
 				const list = waiting.map((x) => `${x.project}/${x.id}（${awaitingPerson(x).join("、")}）`).join("、");
 				hcSend(
 					pi,
@@ -480,12 +497,13 @@ export default function board(pi: ExtensionAPI) {
 			r.history.push({ ts: now, status: "in_pr", note: `${env.name} PR：${url}`, by: role });
 			const next = completeStage(r, f.stages, stage, role, url);
 			writeReq(r);
+			const reminder = awaitingReminder(listReqs(), config().backpressure.remindAt);
 			const sent = hcSend(
 				pi,
 				dispatcherAddress(),
-				`[${r.project}] ${r.id}「${r.title}」：${env.name} PR 已開 ${url}（+${size.added}/-${size.deleted}，${size.files} 檔）。${nextStep(f.stages, next)}`,
+				`[${r.project}] ${r.id}「${r.title}」：${env.name} PR 已開 ${url}（+${size.added}/-${size.deleted}，${size.files} 檔）。${nextStep(f.stages, next)}${reminder ? `${reminder}。` : ""}`,
 			);
-			return text(`已開 ${env.name} PR：${url}。${sent}${next ? `\n下一個關卡：${stageName(next)}` : ""}`);
+			return text(`已開 ${env.name} PR：${url}。${sent}${next ? `\n下一個關卡：${stageName(next)}` : ""}${reminder ? `\n${reminder}` : ""}`);
 		},
 	});
 
@@ -729,8 +747,9 @@ export default function board(pi: ExtensionAPI) {
 		description: "What waits for you, then the board (add 'all' to include closed ones)",
 		handler: async (args, ctx: ExtensionContext) => {
 			const all = listReqs();
-			const rest = args.trim() === "all" ? all : all.filter(isOpen);
-			ctx.ui.notify(`${renderAttention(all)}\n\n── 看板 ──\n${renderBoard(rest)}`, "info");
+			const includeClosed = args.trim() === "all";
+			const status = engineStatus(all, { all: includeClosed });
+			ctx.ui.notify(`${renderEngineAttention(status)}\n\n── 看板 ──\n${renderBoard(includeClosed ? all : all.filter(isOpen))}`, "info");
 		},
 	});
 }
@@ -788,19 +807,9 @@ export function measure(numstat: string, exclude: string[]) {
 	return { added, deleted, lines: added + deleted, files, excluded };
 }
 
-/** What waits for the person, most urgent first. Verification is the bottleneck: show it first. */
+/** What waits for the person, as text: the engine's attention (lib/engine.ts), same as `pi-atrium status`. */
 export function renderAttention(reqs: Requirement[]): string {
-	const open = reqs.filter(isOpen);
-	const sections: [string, string[]][] = [
-		["等你驗證的 PR", open.filter((r) => awaitingPerson(r).length).map((r) => `[${r.project}] ${r.id}　${r.title}：${awaitingPerson(r).map((e) => `${e} ${r.prs[e]!.url}`).join("、")}`)],
-		["已過殺掉日期的實驗", open.filter((r) => overdueExperiment(r) !== undefined).map((r) => `[${r.project}] ${r.id}　${r.title}：過期 ${overdueExperiment(r)} 天，指標：${r.spec!.metric}`)],
-		["等你確認收下的任務", open.filter((r) => r.status === "delivered").map((r) => `${r.id}　${r.title}：${r.worktree}/RESULT.md`)],
-		["等你核准的關卡", open.filter((r) => r.stage?.type === "approve").map((r) => `[${r.project}] ${r.id}　${r.title}：${r.stage!.name}`)],
-		["計畫待你確認", open.filter((r) => r.status === "plan_review" && r.stage?.type !== "approve").map((r) => `[${r.project}] ${r.id}　${r.title}${r.spec ? `：${r.spec.goal}` : ""}`)],
-		["卡住，需要你決定", open.filter((r) => r.status === "blocked").map((r) => `[${r.project}] ${r.id}　${r.title}：${r.history.at(-1)?.note ?? ""}`)],
-	];
-	const lines = sections.filter(([, items]) => items.length).map(([title, items]) => `■ ${title}（${items.length}）\n${items.map((i) => `  • ${i}`).join("\n")}`);
-	return lines.length ? lines.join("\n") : "目前沒有在等你的事。";
+	return renderEngineAttention(engineStatus(reqs));
 }
 
 function renderReqMd(r: Requirement): string {

@@ -7,9 +7,10 @@
  *                         (never auth.json or sessions/)
  *   ~/.agents/skills/     shared Agent Skills
  *   ~/.pi/atrium.env         pi-atrium models and folders
+ *   ~/.pi/atrium.json        pi-atrium settings (PI_ATRIUM_CONFIG)
  *   herdr-core config     ~/.config/herdr-core/ (templates…)
  *   herdr-app home        ~/.config/herdr-app/ (settings.json, AGENTS.md, mods…)
- *   PI_ATRIUM_ADMIN_ZONES    extra folders you add yourself, colon-separated
+ *   adminZones            extra folders you add yourself (atrium.json, or PI_ATRIUM_ADMIN_ZONES)
  *   its own task folder   RESULT.md and notes, no approval needed
  *
  * Never, approval or not: pi-atrium's own code (change it as a project, with tests and a PR),
@@ -23,6 +24,7 @@ import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, expandHome, getRole, IMPOSSIBLE_FILE, isWithin, LEDGER_DIR, MEMORY_ROOT, PLUGINS_DIR, STATE_DIR, TASKS_ROOT } from "./lib/common.ts";
+import { config, configFile } from "./lib/config.ts";
 import { BASH_RULES, isSecretPath } from "./lib/rules.ts";
 
 export const BACKUP_DIR = join(STATE_DIR, "backups");
@@ -36,18 +38,15 @@ function herdrAppHome(): string {
 }
 
 export function adminZones(): string[] {
-	const extra = (process.env.PI_ATRIUM_ADMIN_ZONES ?? "")
-		.split(":")
-		.filter(Boolean)
-		.map((p) => absPath(homedir(), p));
 	return [
 		agentDir(),
 		join(homedir(), ".agents", "skills"),
 		expandHome(process.env.PI_ATRIUM_ENV ?? join(homedir(), ".pi", "atrium.env")),
 		join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "herdr-core"),
 		herdrAppHome(),
+		configFile(),
 		PLUGINS_DIR,
-		...extra,
+		...config().adminZones,
 	];
 }
 
@@ -162,7 +161,7 @@ export default function admin(pi: ExtensionAPI) {
 			if (!adminZones().some((z) => isWithin(target, z))) {
 				return {
 					block: true,
-					reason: `${target} 不在管理員可以改的範圍（~/.pi/agent、~/.agents/skills、atrium.env、herdr 設定，或使用者在 PI_ATRIUM_ADMIN_ZONES 加的資料夾）。`,
+					reason: `${target} 不在管理員可以改的範圍（~/.pi/agent、~/.agents/skills、atrium.env、atrium.json、herdr 設定，或使用者在 atrium.json 的 adminZones／PI_ATRIUM_ADMIN_ZONES 加的資料夾）。`,
 				};
 			}
 			const old = existsSync(target) ? readFileSync(target, "utf8") : "";

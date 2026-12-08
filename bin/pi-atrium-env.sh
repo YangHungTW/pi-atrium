@@ -25,5 +25,15 @@ run_pi() {
     exec pi "$@"
   fi
 }
-: "${PI_ATRIUM_PROJECTS_ROOT:=$HOME/projects}"
-export PI_ATRIUM_PROJECTS_ROOT
+# No default for PI_ATRIUM_PROJECTS_ROOT here: an exported default would hide projectsRoot in atrium.json.
+
+# first_project_root: the first projects folder, from the environment, else atrium.json, else ~/projects.
+first_project_root() {
+  if [ -n "${PI_ATRIUM_PROJECTS_ROOT:-}" ]; then
+    echo "${PI_ATRIUM_PROJECTS_ROOT%%:*}"
+    return
+  fi
+  node --experimental-strip-types --no-warnings --input-type=module \
+    -e 'const { config } = await import(process.argv[1]); console.log(config().projectsRoot[0]);' \
+    "$PI_ATRIUM_HOME/extensions/lib/config.ts" 2>/dev/null || echo "$HOME/projects"
+}

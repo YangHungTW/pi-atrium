@@ -1,10 +1,15 @@
 /**
  * Requirement board storage: ~/.pi/board/<project>/<requirement id>.json
  * Shared by board.ts (tools), gate.ts (evidence) and metrics.ts.
+ *
+ * Every write also records what changed (status, stage, PRs, the waiting count) as events in
+ * <STATE>/events.jsonl (lib/events.ts), which `pi-atrium events` streams (docs/engine-protocol.md).
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BOARD_DIR, type Role } from "./common.ts";
+import { config } from "./config.ts";
+import { appendEvents, type NewEvent } from "./events.ts";
 
 export const STATUSES = [
 	"queued",
@@ -114,8 +119,31 @@ export function readReq(project: string, id: string): Requirement | undefined {
 }
 
 export function writeReq(r: Requirement): void {
+	const before = readReq(r.project, r.id);
 	mkdirSync(join(BOARD_DIR, r.project), { recursive: true, mode: 0o700 });
 	writeFileSync(reqFile(r.project, r.id), JSON.stringify(r, null, 2), { mode: 0o600 });
+	const changed = (before ? awaitingPerson(before).length : 0) !== awaitingPerson(r).length;
+	appendEvents(reqEvents(before, r, changed ? awaitingPrs(listReqs()).length : undefined));
+}
+
+/**
+ * The events one write makes, in this order: req.created, req.status, req.stage, pr.opened (each),
+ * pr.verified (each), awaiting.changed (when `awaiting`, the new board-wide count, is given).
+ */
+export function reqEvents(before: Requirement | undefined, after: Requirement, awaiting?: number): NewEvent[] {
+	const out: NewEvent[] = [];
+	const ev = (type: string, fields: Record<string, unknown> = {}) => out.push({ type, project: after.project, id: after.id, ...fields });
+	if (!before) ev("req.created", { title: after.title, kind: after.type === "task" ? "task" : "requirement" });
+	if (before && before.status !== after.status) ev("req.status", { from: before.status, to: after.status, note: after.history.at(-1)?.note ?? "" });
+	if ((before?.stage?.id ?? null) !== (after.stage?.id ?? null)) {
+		ev("req.stage", { stage: after.stage ? { id: after.stage.id, name: after.stage.name, type: after.stage.type, who: after.stage.who } : null });
+	}
+	for (const env of Object.keys(after.prs)) if (!before?.prs[env]) ev("pr.opened", { env, url: after.prs[env]!.url });
+	for (const env of Object.keys(after.verified)) if (!before?.verified[env]) ev("pr.verified", { env });
+	if (awaiting !== undefined) {
+		out.push({ type: "awaiting.changed", count: awaiting, limit: config().backpressure.maxAwaiting });
+	}
+	return out;
 }
 
 export function listReqs(project?: string): Requirement[] {
@@ -139,6 +167,26 @@ export const isOpen = (r: Requirement) => !CLOSED.includes(r.status);
 export function awaitingPerson(r: Requirement): string[] {
 	if (!isOpen(r)) return [];
 	return Object.keys(r.prs).filter((env) => !r.verified[env]);
+}
+
+export interface AwaitingPr {
+	project: string;
+	id: string;
+	title: string;
+	env: string;
+	url: string;
+}
+
+/** Every PR waiting on the person, one entry per PR (a requirement may have more than one). */
+export function awaitingPrs(reqs: Requirement[]): AwaitingPr[] {
+	return reqs.flatMap((r) => awaitingPerson(r).map((env) => ({ project: r.project, id: r.id, title: r.title, env, url: r.prs[env]!.url })));
+}
+
+/** "目前有 N 個 PR 等你驗證：…" once N reaches remindAt; "" below it. */
+export function awaitingReminder(reqs: Requirement[], remindAt: number): string {
+	const prs = awaitingPrs(reqs);
+	if (prs.length < remindAt) return "";
+	return `目前有 ${prs.length} 個 PR 等你驗證：${prs.map((p) => `[${p.project}] ${p.id} ${p.env}`).join("、")}`;
 }
 
 export function daysUntil(date: string, now = new Date()): number {

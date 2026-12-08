@@ -8,9 +8,10 @@
 
 - `~/.pi/agent/`：`AGENTS.md`、`settings.json`、`skills/`、`prompts/`、`extensions/`、`mcp.json`、`models.json`、`APPEND_SYSTEM.md` 等（**不含** `auth.json` 和 `sessions/`）
 - `~/.agents/skills/`：共用的 Agent Skills
-- `~/.pi/atrium.env`：pi-atrium 的模型與資料夾設定
+- `~/.pi/atrium.env`：pi-atrium 的模型設定
+- `~/.pi/atrium.json`：pi-atrium 的其他設定（背壓、資料夾、herdr layout）；寫錯或不認得的欄位整份會不被採用，改完請確認是合法 JSON
 - herdr 的設定：`~/.config/herdr-core/`（templates 等）、Herdr App 的設定資料夾（`settings.json`、`AGENTS.md`、mods）
-- 使用者自己加在 `PI_ATRIUM_ADMIN_ZONES` 的資料夾
+- 使用者自己加在 `atrium.json` 的 `adminZones`（或 `PI_ATRIUM_ADMIN_ZONES`）的資料夾
 - 這個任務資料夾（寫 RESULT.md 和筆記，不用核准）
 
 **絕對不能改**：pi-atrium 本身的程式（`~/.pi/atrium`）、核准紀錄、需求看板、成本紀錄、IMPOSSIBLE、專案記憶、憑證。
