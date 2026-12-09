@@ -137,6 +137,7 @@
 - 計畫回報之後、你核准之前，指令又被改了（負責人再呼叫 `req_define` 改 `checks`，或專案設定的閘門變了）：這些指令你沒看過，所以不會因為你說「同意」就算核准。`stage_approve` 會跳確認視窗，列出現在的指令並註明哪些改過；你按同意才算數，不同意就不記下核准，之後第一次執行時還會再問，同意前不會執行。
 - 沒有經過計畫回報就核准的計畫（例如負責人沒有用 `plan_review` 回報），指令不會跟著核准，第一次執行時照舊問。
 - 沒有跳視窗、依政策通過的，紀錄（`ledger/`）會寫 `"decision": "auto-approved"`、`"by": "policy"` 和政策名稱（`gate-cmds-with-plan`、`auto-staging-pr`、`single-confirm`），不會記成你本人按的；看板的歷程也會寫「總管轉達」。
+- 看板的 5 處確認（開 PR、環境驗證、殺掉需求、hook 的危險指令、核准關卡）都經過共用核心 provenflow，記在資料夾的 `flow/`（`confirm.asked` 和 `confirm.answered`）：你按的記成 person；依政策通過的記成 pi-atrium，並寫政策名稱，而且這處確認要事先列出允許的政策才會通過。`flow/` 寫不進去、拿不到鎖，或核心拒絕這個政策時，不會當成同意，改成跳視窗問你。沒有互動介面時，這筆確認會留著等你回答，不設期限。
 - 你說一次就算數的關卡，總管的呼叫就是唯一的一道關，所以總管仍然只能根據你親口說的話呼叫 `stage_approve`、`req_verify`。
 - 殺掉需求（`req_kill`）、寫出來的 `flow`、`hook` 的危險指令、外掛和確認閘，都不受這三個設定影響，照舊要你按。
 - 三個都設回舊值時，行為跟以前完全一樣：`test/baseline.test.mjs` 用舊值跑一次，比對的是加這些設定之前錄下的 `test/fixtures/baseline/`。
@@ -424,6 +425,7 @@ npm run lint:sh    # 需要 shellcheck
 | `tasks` | 無專案任務：開任務、助理交付、收下、要求修改、殺掉，以及助理的權限範圍 |
 | `admin` | 管理員：啟動前確認、每個寫入的 diff 與核准、備份、不能碰的位置、唯讀指令判斷、沒有 UI 時全部擋下 |
 | `confirm-policy` | 確認次數：計畫核准時列出並核准閘門和檢查指令，之後不再問、指令改了才問（只改參數也問）；計畫回報之後才改的檢查指令或專案閘門（例如多一行 `echo SNEAKY > sneaky.txt`），`stage_approve` 和 `open_pr` 都會跳視窗，同意前不會執行；計畫核准後 staging（和 qa）PR 自動開、回覆和通知寫「已自動開」和連結，prod PR 照舊要按；只有進 prod 的核准和驗證會再跳視窗；依政策通過的都在紀錄寫 `auto-approved`、`by: policy` 和政策名稱；三個設定改回舊值時每一處都照舊問，只改一個時只有那一處照舊 |
+| `confirm-sites` | 看板的 5 處確認（`open_pr`、`verify_env`、`kill`、`run_hook`、`approve_stage`）經過 provenflow：每一處的同意、拒絕，以及可以依政策通過的那幾處，都在 `flow/` 留下 `confirm.asked`（種類正確）和回答（person，或 pi-atrium 加政策名稱）；`flow/` 寫不進去、提交一直衝突、拿不到鎖、政策的回答寫不進去，或核心拒絕（`policy_not_allowed`）時，都不會依政策通過，改成問你，你拒絕就不執行；沒有互動介面時，確認會留著等 |
 | `install-elsewhere` | `scripts/verify-fresh-install.sh`：在暫存的 HOME 裡從 git clone 照 [docs/install-elsewhere.md](docs/install-elsewhere.md) 安裝，`engine info` 有沒有 pi 都是 exit 0、protocol 1，缺 atrium.env 時 exit 6，uninstall，沒有寫到暫存資料夾以外，你的 `~/.pi` 前後相同 |
 | `baseline` | 現有行為的對照（給 provenflow 搬移時比對）：完整流程到 prod PR、殺掉、hook 被拒、背壓、無專案任務、多專案，六個情境各自比對事件序列、`engine status`、`engine board`、`engine req get`、看板 JSON 與工具回應，跟 `test/fixtures/baseline/` 逐位元組相同。每個情境跑兩次：`confirm` 設成舊值時比對原本的檔案；用新的預設時，有變的情境比對 `test/fixtures/baseline/default/`，沒變的比對同一份。時間用 `PI_ATRIUM_TEST_CLOCK` 固定；行為刻意改變時用 `BASELINE_UPDATE=1 npm test` 重新產生，再看 diff |
 

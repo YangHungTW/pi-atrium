@@ -1,5 +1,5 @@
 // The host's side of provenflow: the file store (extensions/lib/flow-store.ts) and confirmVia
-// (extensions/lib/ask-bridge.ts). No confirm in pi-atrium uses them yet: this checks the pieces alone.
+// (extensions/lib/ask-bridge.ts), checked as pieces here; board.ts's confirms through them: test/confirm-sites.test.mjs.
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { run } from "node:test";

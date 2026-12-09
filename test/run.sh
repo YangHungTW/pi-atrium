@@ -144,7 +144,7 @@ else
 fi
 
 # each test runs with HOME and the settings file in the test HOME
-for t in rules config engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store install-elsewhere confirm-policy baseline; do
+for t in rules config engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store install-elsewhere confirm-policy confirm-sites baseline; do
   printf '%-16s ' "$t"
   if out="$(HOME="$PIKIT_TEST_HOME" PI_ATRIUM_CONFIG="$PIKIT_TEST_HOME/.pi/atrium.json" "$NODE_BIN" --experimental-strip-types --no-warnings "test/$t.test.mjs" 2>&1)"; then
     n="$(grep -c '^PASS' <<<"$out" || true)"

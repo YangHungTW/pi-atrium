@@ -54,7 +54,9 @@ import {
 	writeReq,
 } from "./lib/board-store.ts";
 import { config } from "./lib/config.ts";
-import { autoApproved, isPlanStage, isProdPr, POLICY, planWanted, secondConfirm } from "./lib/confirm-policy.ts";
+import type { ConfirmKind } from "../packages/provenflow/src/types.ts";
+import { confirmVia } from "./lib/ask-bridge.ts";
+import { autoApproved, isPlanStage, isProdPr, POLICY, type PolicyName, planWanted, SITE_POLICIES, secondConfirm } from "./lib/confirm-policy.ts";
 import { engineStatus, renderAttention as renderEngineAttention } from "./lib/engine.ts";
 import { planHashes, runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, dispatcherAddress, hcSend } from "./lib/herdr.ts";
@@ -519,20 +521,23 @@ export default function board(pi: ExtensionAPI) {
 
 			const title = `[${env.name}] ${params.title}`;
 			// confirm.autoStagingPr: the plan is approved and this is not the last (prod) PR: no dialog
-			const auto = config().confirm.autoStagingPr && !!r.plan && !isProdPr(f.stages, stage);
+			const asked = await confirmReq(
+				ctx,
+				"open_pr",
+				r,
+				`開 ${env.name} PR：${r.project} ${r.branch} → ${env.base}（${provider.name}）`,
+				`${title}\n+${size.added} / -${size.deleted}，${size.files} 個檔案（上限 ${limit.maxLines} 行 / ${limit.maxFiles} 檔）\n閘門：通過${
+					gate.reqChecks ? `　需求檢查：${gate.reqChecks.passed}/${gate.reqChecks.total}` : "　（沒有自動化的需求檢查）"
+				}\n\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}\n\n${params.body.split("\n").slice(0, 15).join("\n")}`,
+				config().confirm.autoStagingPr && !!r.plan && !isProdPr(f.stages, stage) ? POLICY.autoStagingPr : undefined,
+			);
+			const auto = asked.policy !== undefined;
 			if (auto) autoApproved({ type: "pr-approval", project: r.project, id: r.id, env: env.name, plan: r.plan!.at }, POLICY.autoStagingPr);
-			else if (!ctx.hasUI) return text("沒有互動介面，無法請使用者核准 push 與開 PR。");
-			const ok =
-				auto ||
-				(await ctx.ui.confirm(
-					`開 ${env.name} PR：${r.project} ${r.branch} → ${env.base}（${provider.name}）`,
-					`${title}\n+${size.added} / -${size.deleted}，${size.files} 個檔案（上限 ${limit.maxLines} 行 / ${limit.maxFiles} 檔）\n閘門：通過${
-						gate.reqChecks ? `　需求檢查：${gate.reqChecks.passed}/${gate.reqChecks.total}` : "　（沒有自動化的需求檢查）"
-					}\n\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}\n\n${params.body.split("\n").slice(0, 15).join("\n")}`,
-					{ blockedKind: "permission" },
-				));
-			if (!auto) appendLedger({ type: "pr-approval", project: r.project, id: r.id, env: env.name, decision: ok ? "approved" : "denied" });
-			if (!ok) return text("使用者沒有核准開 PR。");
+			else {
+				if (!asked.shown) return text("沒有互動介面，無法請使用者核准 push 與開 PR。");
+				appendLedger({ type: "pr-approval", project: r.project, id: r.id, env: env.name, decision: asked.ok ? "approved" : "denied" });
+				if (!asked.ok) return text("使用者沒有核准開 PR。");
+			}
 
 			const push = await exec("git", ["-C", wt, "push", "-u", "origin", `HEAD:${r.branch}`], { timeout: 120_000 });
 			if (push.code !== 0) return text(`push 失敗：${push.stdout}`);
@@ -586,16 +591,19 @@ export default function board(pi: ExtensionAPI) {
 			const wait = blockedBy(r, f.stages, stage);
 			if (wait) return text(`還不能記錄 ${params.env} 驗證：${wait}`);
 			// confirm.doubleConfirm: the person's word is enough, except on the step into prod
-			const twice = secondConfirm(f.stages, stage);
+			const asked = await confirmReq(
+				ctx,
+				"verify_env",
+				r,
+				`確認 ${params.env} 驗證通過？`,
+				`${r.project} / ${r.id}\n${r.title}\n${r.prs[params.env]!.url}`,
+				secondConfirm(f.stages, stage) ? undefined : POLICY.singleConfirm,
+			);
+			const twice = asked.policy === undefined;
 			if (twice) {
-				if (!ctx.hasUI) return text("沒有互動介面，無法請使用者確認。");
-				const ok = await ctx.ui.confirm(
-					`確認 ${params.env} 驗證通過？`,
-					`${r.project} / ${r.id}\n${r.title}\n${r.prs[params.env]!.url}`,
-					{ blockedKind: "permission" },
-				);
-				appendLedger({ type: "verify", project: r.project, id: r.id, env: params.env, decision: ok ? "approved" : "denied" });
-				if (!ok) return text("使用者沒有確認。");
+				if (!asked.shown) return text("沒有互動介面，無法請使用者確認。");
+				appendLedger({ type: "verify", project: r.project, id: r.id, env: params.env, decision: asked.ok ? "approved" : "denied" });
+				if (!asked.ok) return text("使用者沒有確認。");
 			} else autoApproved({ type: "verify", project: r.project, id: r.id, env: params.env }, POLICY.singleConfirm);
 			const now = clock().toISOString();
 			r.verified[params.env] = now;
@@ -633,14 +641,16 @@ export default function board(pi: ExtensionAPI) {
 			const r = readReq(params.project, params.id);
 			if (!r) return text(`找不到需求 ${params.project}/${params.id}`);
 			if (!isOpen(r)) return text(`這個需求已經${STATUS_LABEL[r.status]}。`);
-			if (!ctx.hasUI) return text("沒有互動介面，無法請使用者確認。");
-			const ok = await ctx.ui.confirm(
+			const { ok, shown } = await confirmReq(
+				ctx,
+				"kill",
+				r,
 				`殺掉 ${r.project} / ${r.id}？`,
 				`${r.title}\n理由：${params.reason}${r.spec?.metric ? `\n指標：${r.spec.metric}` : ""}${
 					Object.keys(r.prs).length ? `\n會請負責人關閉：${Object.values(r.prs).map((p) => p.url).join("、")}` : ""
 				}`,
-				{ blockedKind: "permission" },
 			);
+			if (!shown) return text("沒有互動介面，無法請使用者確認。");
 			appendLedger({ type: "kill", project: r.project, id: r.id, decision: ok ? "approved" : "denied", reason: params.reason });
 			if (!ok) return text("使用者沒有確認殺掉。");
 			const now = clock().toISOString();
@@ -712,10 +722,8 @@ export default function board(pi: ExtensionAPI) {
 				const run = stage.run!;
 				const risky = BASH_RULES.filter((rule) => rule.pattern.test(run)).map((rule) => rule.label);
 				if (risky.length) {
-					if (!ctx.hasUI) return text(`關卡指令有風險（${risky.join("、")}），需要使用者核准，但沒有互動介面。`);
-					const ok = await ctx.ui.confirm(`流程要執行有風險的指令`, `${r.project} / ${r.id}\n$ ${run}\n\n${risky.map((x) => `⚠ ${x}`).join("\n")}`, {
-						blockedKind: "permission",
-					});
+					const { ok, shown } = await confirmReq(ctx, "run_hook", r, `流程要執行有風險的指令`, `${r.project} / ${r.id}\n$ ${run}\n\n${risky.map((x) => `⚠ ${x}`).join("\n")}`);
+					if (!shown) return text(`關卡指令有風險（${risky.join("、")}），需要使用者核准，但沒有互動介面。`);
 					appendLedger({ type: "hook-approval", project: r.project, id: r.id, stage: stage.id, decision: ok ? "approved" : "denied" });
 					if (!ok) return text("使用者沒有核准這個指令。請問使用者要怎麼處理，不要換個方式再試。");
 				}
@@ -781,18 +789,22 @@ export default function board(pi: ExtensionAPI) {
 			const changed = plan ? changedSinceReview(r, f.project) : [];
 			const what = changed.map((k) => (k === "gate" ? "閘門指令" : "檢查指令")).join("和");
 			// confirm.doubleConfirm: the person's word is enough, except on the step into prod
-			const twice = secondConfirm(f.stages, stage) || changed.length > 0;
+			const asked = await confirmReq(
+				ctx,
+				"approve_stage",
+				r,
+				changed.length ? `核准「${name}」？${what}跟計畫回報時不同` : `核准「${name}」？`,
+				`${r.project} / ${r.id}\n${r.title}${r.spec ? `\n\n目標：${r.spec.goal}\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}` : "\n（還沒有完成定義）"}${
+					changed.length ? `\n\n⚠ 計畫回報之後，${what}改過了。下面是現在的指令，同意才會核准。` : ""
+				}${plan ? planCommandsText(f.project, r) : ""}`,
+				secondConfirm(f.stages, stage) || changed.length > 0 ? undefined : POLICY.singleConfirm,
+			);
+			// twice: the person pressed the dialog (also when the policy could not be recorded and they were asked)
+			const twice = asked.policy === undefined;
 			if (twice) {
-				if (!ctx.hasUI) return text(`沒有互動介面，無法請使用者確認。${what ? `${what}跟計畫回報時不同，要使用者重新看過。` : ""}`);
-				const ok = await ctx.ui.confirm(
-					changed.length ? `核准「${name}」？${what}跟計畫回報時不同` : `核准「${name}」？`,
-					`${r.project} / ${r.id}\n${r.title}${r.spec ? `\n\n目標：${r.spec.goal}\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}` : "\n（還沒有完成定義）"}${
-						changed.length ? `\n\n⚠ 計畫回報之後，${what}改過了。下面是現在的指令，同意才會核准。` : ""
-					}${plan ? planCommandsText(f.project, r) : ""}`,
-					{ blockedKind: "permission" },
-				);
-				appendLedger({ type: "stage-approval", project: r.project, id: r.id, stage: stageId, decision: ok ? "approved" : "denied", ...(changed.length ? { changedSinceReview: changed } : {}) });
-				if (!ok) return text("使用者沒有核准。");
+				if (!asked.shown) return text(`沒有互動介面，無法請使用者確認。${what ? `${what}跟計畫回報時不同，要使用者重新看過。` : ""}`);
+				appendLedger({ type: "stage-approval", project: r.project, id: r.id, stage: stageId, decision: asked.ok ? "approved" : "denied", ...(changed.length ? { changedSinceReview: changed } : {}) });
+				if (!asked.ok) return text("使用者沒有核准。");
 			} else autoApproved({ type: "stage-approval", project: r.project, id: r.id, stage: stageId }, POLICY.singleConfirm);
 			const now = clock().toISOString();
 			if (plan) approvePlan(r, f.project, twice ? "confirm" : POLICY.singleConfirm, now, twice);
@@ -852,6 +864,21 @@ function nextStep(stages: Stage[], next: Stage | undefined): string {
 	}
 	if (next.type === "wait") return "merge 之後就完成。";
 	return `下一個關卡：${stageName(next)}。`;
+}
+
+/**
+ * The person's confirm about a requirement, through provenflow (lib/ask-bridge.ts): recorded in the flow
+ * store and shown as a permission dialog. auto: the policy whose condition holds here, answered under it
+ * by the core instead of the dialog; result.policy says it was. The kind's policies are SITE_POLICIES.
+ */
+function confirmReq(ctx: ExtensionContext, kind: ConfirmKind, r: Requirement, title: string, detail: string, auto?: PolicyName) {
+	return confirmVia(ctx, title, detail, {
+		kind,
+		subject: { project: r.project, req: r.id },
+		dialog: { blockedKind: "permission" },
+		...(SITE_POLICIES[kind] ? { autoPolicies: SITE_POLICIES[kind] } : {}),
+		...(auto ? { auto } : {}),
+	});
 }
 
 function text(t: string) {

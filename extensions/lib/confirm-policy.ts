@@ -18,12 +18,12 @@
  * Every time one of them lets something through, the ledger gets the policy's name, decision
  * "auto-approved" and by "policy": never "approved", the person's own answer in a dialog.
  *
- * S3 moves these confirms into provenflow: the names are the ones those asks will declare in
- * autoPolicies (packages/provenflow/src/types.ts), answered with ask.autoAnswer and its policy:
- *   approve_gate_cmds ["gate-cmds-with-plan"], open_pr ["auto-staging-pr"],
- *   approve_stage and verify_env ["single-confirm"].
+ * In provenflow (S3) these names are what the asks declare in autoPolicies (SITE_POLICIES), and a pass
+ * is the core's ask.autoAnswer under one of them (lib/ask-bridge.ts confirmVia): the flow store records
+ * confirm.answered by the host with the policy, next to the ledger entry above.
  */
 import type { Stage } from "../../packages/provenflow/src/flow/stages.ts";
+import type { ConfirmKind } from "../../packages/provenflow/src/types.ts";
 import { appendLedger, type LedgerRecord } from "./common.ts";
 import { config } from "./config.ts";
 
@@ -33,6 +33,14 @@ export const POLICY = {
 	singleConfirm: "single-confirm",
 } as const;
 export type PolicyName = (typeof POLICY)[keyof typeof POLICY];
+
+/** The policies each kind of confirm may be answered under (ask.open autoPolicies); a kind not listed: the person only. */
+export const SITE_POLICIES: Partial<Record<ConfirmKind, readonly PolicyName[]>> = {
+	approve_gate_cmds: [POLICY.gateCmdsWithPlan],
+	open_pr: [POLICY.autoStagingPr],
+	approve_stage: [POLICY.singleConfirm],
+	verify_env: [POLICY.singleConfirm],
+};
 
 /** The commands listed to the person in the plan report (plan_review): their hashes, as planHashes gives them. */
 export interface PlanReview {

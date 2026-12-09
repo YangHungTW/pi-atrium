@@ -11,6 +11,12 @@
  * Without a UI nothing is shown and nothing is decided: the ask stays open with no deadline (the
  * person's choice) and counts as waiting; pendingAsks lists it, so a later session can show it again.
  *
+ * A policy (lib/confirm-policy.ts) answers in the person's place only through the core: the ask declares
+ * the policies it may be answered under (autoPolicies), and when the caller says one holds (auto), the
+ * host answers approve under it with ask.autoAnswer, recorded as the host's, with the policy's name.
+ * Nothing is shown then. A policy passes only once that answer is committed: when the ask or the answer
+ * cannot be recorded, or the core refuses it (e.g. policy_not_allowed), the person is asked as usual.
+ *
  * The flow store is a record, not a gate: when it cannot be read or written, the confirm is shown all
  * the same, decides the same, and the failure goes to the ledger (type "flow-ask-error").
  */
@@ -40,6 +46,10 @@ export interface ConfirmViaOptions {
 	subject?: Subject;
 	/** Passed on to ctx.ui.confirm as they are, e.g. { blockedKind: "permission" }. */
 	dialog?: Parameters<ExtensionContext["ui"]["confirm"]>[2];
+	/** The policies the host may answer this ask under (ask.open autoPolicies); absent: the person only. */
+	autoPolicies?: readonly string[];
+	/** A policy whose condition holds now: answered under it instead of showing the dialog (see the top). */
+	auto?: string;
 	/** Default: the file store under the data directory (flow-store.ts). */
 	store?: FlowStore;
 }
@@ -52,12 +62,14 @@ export interface ConfirmViaResult {
 	ok: boolean;
 	shown: boolean;
 	askId?: string;
+	/** The policy it was answered under (ask.autoAnswer committed); absent: the person answered, or no one yet. */
+	policy?: string;
 }
 
 type ConfirmCtx = { hasUI: boolean; ui: Pick<ExtensionContext["ui"], "confirm"> };
 
-let defaultStore: FlowStore | undefined;
-const storeOf = (o?: { store?: FlowStore }) => o?.store ?? (defaultStore ??= new FileStore());
+/** A new FileStore each time: it reads where the data directory is now (the constructor touches no file). */
+const storeOf = (o?: { store?: FlowStore }) => o?.store ?? new FileStore();
 
 export async function confirmVia(ctx: ConfirmCtx, title: string, detail: string, opts: ConfirmViaOptions = {}): Promise<ConfirmViaResult> {
 	const store = storeOf(opts);
@@ -70,8 +82,13 @@ export async function confirmVia(ctx: ConfirmCtx, title: string, detail: string,
 			{ id: DENY, label: "拒絕" },
 		],
 		...(opts.subject ? { subject: opts.subject } : {}),
+		...(opts.autoPolicies?.length ? { autoPolicies: [...opts.autoPolicies] } : {}),
 	});
 	const askId = typeof opened?.id === "string" ? opened.id : undefined;
+	if (opts.auto && askId) {
+		const auto = await record(store, "ask.autoAnswer", HOST, { id: askId, choice: APPROVE, policy: opts.auto });
+		if (auto?.policy === opts.auto) return { ok: true, shown: false, askId, policy: opts.auto };
+	}
 	if (!ctx.hasUI) return { ok: false, shown: false, ...(askId ? { askId } : {}) };
 
 	const ok = await ctx.ui.confirm(title, detail, opts.dialog);
