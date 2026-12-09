@@ -276,7 +276,7 @@ pi-atrium <子指令> [參數...]
 
 輸出：`{ "protocol": 1, "ok": true, "requirement": { "project": "shop", "id": "add-cart", "…": "Requirement 物件" } }`
 
-這是使用者本人的決定（目前只能由使用者在總管的確認視窗按下）。
+這是使用者本人的決定。目前由使用者跟總管說，總管呼叫 `req_verify`、`stage_approve`、`req_kill`；進 prod 前的驗證和核准、以及殺掉，還要在總管的確認視窗按下（其他關卡是否也要按，看 `atrium.json` 的 `confirm.doubleConfirm`，見 README〈確認次數〉）。
 
 **R1（安全機制，待確認）**：`decide` 把「只有使用者能驗證、核准、殺掉」從 pi 的確認視窗搬到一個指令上；如果 agent 能在 shell 執行它，就能繞過使用者核准。實作前要先定好：
 

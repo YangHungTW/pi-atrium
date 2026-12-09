@@ -11,7 +11,7 @@
 - **實驗要能殺掉**：不確定的點子用實驗的方式做，附指標、殺掉日期和影響範圍，到期由你決定留或殺。
 - 負責人每次切換階段、卡住或需要你決定時，都會經由總管回報。所有需求都在跨專案看板上。
 - **全域設定與 skills 由管理員處理**，它做的每一件事都要你核准。
-- 危險操作、push 與開 PR、環境驗證、記憶寫入，一律由你核准。
+- 危險操作、開 prod PR、進 prod 前的驗證、記憶寫入，一律由你核准。計畫核准後，閘門和檢查指令就算一起核准，staging PR 自動開，其他關卡你跟總管說一次就算數（都可以關掉，見〈確認次數〉）。
 
 ```
 你 ⇄ 總管（pi-dispatcher）
@@ -29,7 +29,7 @@
 | 原則 | 在 pi-atrium 裡怎麼做 |
 | --- | --- |
 | 給目標、護欄、完成定義和檢查方式，不要預先寫好步驟 | 負責人用 `req_define` 寫合約，worker 只拿到合約，做法自己決定 |
-| 垃圾也會規模化；真正的速度是你能負責上線的數量 | 每個需求都要有可檢查的完成定義；檢查要你核准才會執行；PR 附上證據 |
+| 垃圾也會規模化；真正的速度是你能負責上線的數量 | 每個需求都要有可檢查的完成定義；檢查指令跟計畫一起經你核准才會執行；PR 附上證據 |
 | 驗證是瓶頸 | 開 PR、`/status`、總管啟動時都會提醒目前有幾個 PR 等你驗證；預設不擋，要的話可以設上限（`atrium.json` 的 `backpressure.maxAwaiting`），超過就不再開新 PR；總管每次都先列出等你處理的事 |
 | 把估計除以 30，問「明天要上線需要什麼」 | 合約要寫「真正的約束 / 假設的約束 / 缺少的驗證」；真正的約束（安全審查、客戶簽核）在計畫確認時就請你開始處理 |
 | 先定指標、殺掉日期和影響範圍，並慶祝殺掉 | 實驗型需求必須有 metric、killBy、scope；過期會一直列在最上面；`req_kill` 由你決定 |
@@ -60,7 +60,7 @@
 | --- | --- |
 | pi-atrium 本體 | `~/.pi/atrium/`（註冊為 pi package） |
 | 模型來源、模型 | `~/.pi/atrium.env` |
-| 其他設定（背壓、資料夾、herdr layout） | `~/.pi/atrium.json`（`PI_ATRIUM_CONFIG` 可改），見〈設定檔〉 |
+| 其他設定（背壓、資料夾、herdr layout、確認次數） | `~/.pi/atrium.json`（`PI_ATRIUM_CONFIG` 可改），見〈設定檔〉 |
 | 啟動指令 | `~/.local/bin/pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer`、`pi-assistant`、`pi-admin` |
 | 引擎介面（給 atrium 等前端讀狀態） | `~/.local/bin/pi-atrium`，見 [docs/engine-protocol.md](docs/engine-protocol.md) |
 | herdr templates | `~/.config/herdr-core/templates/pi-owner.md`、`pi-worker*.md`、`pi-reviewer.md`、`pi-assistant.md`、`pi-admin.md` |
@@ -91,7 +91,8 @@
   "worktrees": null,
   "tasksRoot": "~/pi-tasks",
   "adminZones": [],
-  "herdr": { "layout": null }
+  "herdr": { "layout": null },
+  "confirm": { "gateCmdsWithPlan": true, "autoStagingPr": true, "doubleConfirm": "prod" }
 }
 ```
 
@@ -104,6 +105,9 @@
 | `tasksRoot` | `~/pi-tasks` | 無專案任務的資料夾 | `PI_ATRIUM_TASKS_ROOT` |
 | `adminZones` | `[]` | 管理員另外可以改的資料夾（每次仍要你核准） | `PI_ATRIUM_ADMIN_ZONES`（`:` 分隔） |
 | `herdr.layout` | `null`（不切換） | 總管啟動時把 Herdr App 切到這個 layout，見〈Herdr App 的 layout〉 | `PI_ATRIUM_HERDR_LAYOUT` |
+| `confirm.gateCmdsWithPlan` | `true` | 核准計畫時，專案閘門和需求檢查指令一起核准；之後內容沒變就不再問。`false`：每組指令第一次執行時才問（舊行為） | `PI_ATRIUM_GATE_CMDS_WITH_PLAN`（`true` / `false`） |
+| `confirm.autoStagingPr` | `true` | 計畫已核准時，流程最後一個 PR（prod）以外的 PR 直接開，不再問。`false`：每個 PR 都問（舊行為） | `PI_ATRIUM_AUTO_STAGING_PR`（`true` / `false`） |
+| `confirm.doubleConfirm` | `"prod"` | 「跟總管說了，還要再按確認視窗」只留在進 prod 的那一步。`"all"`：每個核准和驗證都再按一次（舊行為） | `PI_ATRIUM_DOUBLE_CONFIRM`（`prod` / `all`） |
 
 - 優先順序：有設定的環境變數（包含 `atrium.env` export 的）> `atrium.json` > 預設。環境變數是空字串時當作沒設。
 - 路徑要用 `/` 或 `~/` 開頭。
@@ -111,7 +115,31 @@
 - 改了設定檔，下一次讀到時就生效；資料夾類的設定（`tasksRoot`）要重開 agent。
 - 模型與 AWS 設定仍然在 `atrium.env`。`atrium.env` 裡 export 的值會優先於設定檔，安裝時寫入的 `PI_ATRIUM_PROJECTS_ROOT` 也一樣：要改用設定檔就把那一行刪掉。
 - `install.sh` 只在檔案不存在時建立 `atrium.json`（內容是上面的預設），已經有的不會覆蓋。
+- 確認次數的三個設定見下一節〈確認次數〉。
 - 背壓上限：新安裝在 `atrium.env` 寫入空的 `PI_ATRIUM_MAX_AWAITING`（無上限）。舊版安裝會自動寫入 `PI_ATRIUM_MAX_AWAITING='3'`，重跑 `install.sh` 時這一行會被改成註解並顯示提示；如果 3 是你自己要的，把 `#` 拿掉，或在 `atrium.json` 設 `backpressure.maxAwaiting`。其他值是你自己設的，會保留。
+
+### 確認次數
+
+預設流程（staging PR → 驗證 staging → prod PR）的一個需求，你只要做這幾件事：
+
+1. 計畫：跟總管說同意。負責人回報計畫時，會一起列出要跑的專案閘門和需求檢查指令；你同意計畫，就是同意這些指令。總管用 `stage_approve` 記下來（流程裡沒有計畫關卡也一樣）。
+2. staging PR：不用做什麼。計畫已核准，閘門和檢查也過了，負責人會直接開，總管會告訴你「已自動開 staging PR」和連結。
+3. 驗證 staging：跟總管說，再按一次確認視窗。這是進 prod 前的那一步，所以保留兩道。
+4. prod PR：按一次確認視窗。
+
+| 設定（`atrium.json` 的 `confirm`） | 新的預設 | 設成這個值就跟以前一樣 |
+| --- | --- | --- |
+| `gateCmdsWithPlan` | 指令跟計畫一起核准，但只算計畫回報（`plan_review`）時列給你看的那一份：回報時就記下指令內容的雜湊，核准計畫只核准這份。之後跑的指令內容沒變就不再問；內容變了（改了 `checks` 或專案閘門，連只改參數也算）就照舊跳視窗重新問 | `false` |
+| `autoStagingPr` | 計畫已核准時，流程最後一個 PR 以外的 PR 不再問，直接開；最後一個 PR（預設是 prod）一律要你按 | `false` |
+| `doubleConfirm` | `"prod"`：核准關卡和環境驗證只在「下一個 PR 是最後一個 PR」時再跳確認視窗，其他關卡你說一次就算數 | `"all"` |
+
+- 「prod」指的是流程裡的最後一個 PR（沒寫 `flow` 時就是 `environments` 的最後一個）。
+- 計畫回報之後、你核准之前，指令又被改了（負責人再呼叫 `req_define` 改 `checks`，或專案設定的閘門變了）：這些指令你沒看過，所以不會因為你說「同意」就算核准。`stage_approve` 會跳確認視窗，列出現在的指令並註明哪些改過；你按同意才算數，不同意就不記下核准，之後第一次執行時還會再問，同意前不會執行。
+- 沒有經過計畫回報就核准的計畫（例如負責人沒有用 `plan_review` 回報），指令不會跟著核准，第一次執行時照舊問。
+- 沒有跳視窗、依政策通過的，紀錄（`ledger/`）會寫 `"decision": "auto-approved"`、`"by": "policy"` 和政策名稱（`gate-cmds-with-plan`、`auto-staging-pr`、`single-confirm`），不會記成你本人按的；看板的歷程也會寫「總管轉達」。
+- 你說一次就算數的關卡，總管的呼叫就是唯一的一道關，所以總管仍然只能根據你親口說的話呼叫 `stage_approve`、`req_verify`。
+- 殺掉需求（`req_kill`）、寫出來的 `flow`、`hook` 的危險指令、外掛和確認閘，都不受這三個設定影響，照舊要你按。
+- 三個都設回舊值時，行為跟以前完全一樣：`test/baseline.test.mjs` 用舊值跑一次，比對的是加這些設定之前錄下的 `test/fixtures/baseline/`。
 
 ### Herdr App 的 layout
 
@@ -137,9 +165,9 @@
 
 1. 在 Herdr App 開一個分頁執行 `pi-dispatcher`（或 `hc run --name dispatcher pi-dispatcher`，再 `hc attach dispatcher`）。
 2. 直接跟總管說需求。判斷不出專案時它會問你。
-3. 負責人會回報計畫（目標、完成定義，以及需要你先開始處理的真正約束），**等你確認才開工**。你回總管就好，總管會轉達。
-4. 實作、專案閘門、需求檢查、review 都過了，負責人會開 staging PR，你核准 push 後就會開。PR 內文會附上完成定義和驗證證據。
-5. staging merge、部署、驗證都由你處理。驗證沒問題時跟總管說，它會跳確認視窗，你核准後負責人才會開 prod PR。
+3. 負責人會回報計畫（目標、完成定義、需要你先開始處理的真正約束，以及要跑的閘門和檢查指令），**等你確認才開工**。你回總管就好，總管會記下核准並轉達。
+4. 實作、專案閘門、需求檢查、review 都過了，負責人會直接開 staging PR，總管會告訴你「已自動開 staging PR」和連結。PR 內文會附上完成定義和驗證證據。
+5. staging merge、部署、驗證都由你處理。驗證沒問題時跟總管說，它會跳確認視窗，你核准後負責人才會開 prod PR，開 prod PR 前也會請你核准。這些確認可以調整，見〈確認次數〉。
 6. prod PR merge 後，負責人標記完成。
 
 指令：
@@ -243,12 +271,12 @@
 
 | 關卡 | 誰完成 | 怎麼完成 |
 | --- | --- | --- |
-| `approve` | 你 | 跟總管說同意，`stage_approve` 跳確認視窗 |
+| `approve` | 你 | 跟總管說同意，`stage_approve` 記下；只有下一個 PR 是最後一個 PR 時才再跳確認視窗（〈確認次數〉） |
 | `implement` | 負責人 | worker commit 後，`stage_done`；這個關卡之前的關卡沒完成，不能建 worktree 開工 |
 | `gate` | 負責人 | `stage_done` 跑專案閘門和需求檢查，全過才算 |
 | `hook` | 負責人 | `stage_done` 由 pi-atrium 在 worktree 執行 `run`；環境變數有 `PI_ATRIUM_PROJECT`、`PI_ATRIUM_REQ`、`PI_ATRIUM_TITLE`、`PI_ATRIUM_BRANCH`、`PI_ATRIUM_STAGE`、`PI_ATRIUM_PRS`（JSON） |
-| `pr` | 負責人 | `open_pr`（env=name），每次都要你核准 push；`maxLines` / `maxFiles` 可以覆蓋專案上限 |
-| `verify` | 你 | 跟總管說驗證通過，`req_verify` 跳確認視窗 |
+| `pr` | 負責人 | `open_pr`（env=name）。最後一個 PR 每次都要你核准 push；之前的 PR 在計畫已核准時直接開（〈確認次數〉）；`maxLines` / `maxFiles` 可以覆蓋專案上限 |
+| `verify` | 你 | 跟總管說驗證通過，`req_verify` 記下；只有下一個 PR 是最後一個 PR 時才再跳確認視窗 |
 | `wait` | 負責人 | `stage_done` 檢查 PR 是否 merge（目前只支援 `"for": "merged"`） |
 
 - 關卡一定依序完成；`id` 可以省略，會自動產生。
@@ -327,29 +355,29 @@
 
 ### 檢查指令也要先核准
 
-合約裡的 `checks` 是 agent 寫的 shell 指令，所以跟專案閘門一樣：每組指令第一次執行前會列給你看、等你核准，內容改了要重新核准。
+合約裡的 `checks` 是 agent 寫的 shell 指令，所以跟專案閘門一樣要你核准：預設在計畫回報時列給你看、記下那一份的雜湊，你核准計畫時一起核准那一份；回報之後才改的，核准計畫時會跳確認視窗重新列出來。沒經過計畫核准的，第一次執行前跳確認。內容改了（只改參數也一樣）一律要重新核准。
 
 ### PR 與環境驗證
 
-- push 和開 PR 只能透過 `open_pr`，每次都要你核准；手動 `git push`、`gh pr create` 也會被攔。
-- 「某個環境驗證通過」和「殺掉」只能由你在總管那裡確認（`req_verify`、`req_kill` 會跳確認視窗），agent 的回報不算數。前一個環境沒驗證，下一個環境的 PR 開不了。
+- push 和開 PR 只能透過 `open_pr`；手動 `git push`、`gh pr create` 也會被攔。最後一個（prod）PR 每次都要你核准；之前的 PR 在你核准計畫之後直接開，紀錄寫政策 `auto-staging-pr`（`confirm.autoStagingPr: false` 改回每次都問）。
+- 「某個環境驗證通過」和「殺掉」只能由你在總管那裡決定，agent 的回報不算數。`req_kill` 和進 prod 前的 `req_verify` 會跳確認視窗；其他環境的驗證是你說了就算（`confirm.doubleConfirm: "all"` 改回每次都跳）。前一個環境沒驗證，下一個環境的 PR 開不了。
 - PR 超過大小上限就不開，必須拆需求。
 
 ### PR 外掛與 token
 
 - token 放在 `~/.pi/atrium-credentials.env`（權限 600），只有外掛自己會讀；agent 要讀這個檔會跳確認。token 不會出現在專案設定、repo 或指令參數裡。
 - 你自己的外掛會用你的憑證連到 PR 平台，所以每個外掛檔第一次執行前會列出內容等你核准，內容一改就要重新核准。agent 不能寫進 `~/.pi/atrium-plugins`；管理員可以，但每個寫入都要你核准。
-- 不管用哪個平台，push 和開 PR 每次都要你核准；手動 `glab mr create`、`gh pr create` 一樣會被攔。
+- 不管用哪個平台，push 和開 PR 都只能透過 `open_pr`，核准規則同上；手動 `glab mr create`、`gh pr create` 一樣會被攔。
 
 ### 流程要先核准
 
 `flow` 寫在專案設定裡，等於 repo 可以改你的流程：拿掉你的核准關卡、塞進 `hook` 指令。所以寫出來的 `flow` 第一次使用前會跳確認、列出每個關卡和每一行會執行的指令；內容一改就要重新核准，沒有互動介面時一律不執行。核准紀錄在 `~/.pi/atrium-state/flow-approvals.json`。`hook` 指令如果命中確認閘的危險規則（例如 `git push`、刪除、送資料出去），每次執行前還會再問一次。
 
-不管流程怎麼寫，這些都不會變：push 和開 PR 每次都要你核准、只有你能核准和驗證和殺掉、確認閘照常攔截。
+不管流程怎麼寫，這些都不會變：最後一個 PR 每次都要你核准、只有你能核准和驗證和殺掉、確認閘照常攔截。
 
 ### 測試閘門要先核准
 
-`run_gate` 執行的是設定檔裡的 shell 指令。客戶 repo 如果自己放了 `.pi/gate.json`，或 agent 被 prompt injection 改了 `.pi-task/gate.json`，就可能借閘門執行任意指令。所以每份閘門設定第一次執行前會跳確認、列出所有指令；內容一改就要重新核准。核准紀錄在 `~/.pi/atrium-state/gate-approvals.json`。
+`run_gate` 執行的是設定檔裡的 shell 指令。客戶 repo 如果自己放了 `.pi/gate.json`，或 agent 被 prompt injection 改了 `.pi-task/gate.json`，就可能借閘門執行任意指令。所以每份閘門設定第一次執行前會跳確認、列出所有指令；內容一改就要重新核准。核准紀錄在 `~/.pi/atrium-state/gate-approvals.json`。預設在核准計畫時就一起核准（雜湊記在需求的 `plan`），見〈確認次數〉。
 
 ### 已知限制
 
@@ -377,7 +405,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 720 項：provenflow 95 項，加上 test/run.sh 的 625 項（權限規則 107 項、設定檔 59 項、引擎介面 121 項、行為 338 項）
+npm test           # 792 項：provenflow 95 項，加上 test/run.sh 的 697 項（權限規則 107 項、設定檔 67 項、引擎介面 121 項、行為 402 項）
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
 ```
@@ -387,7 +415,7 @@ npm run lint:sh    # 需要 shellcheck
 | 測試 | 涵蓋 |
 | --- | --- |
 | `rules` | 64 條危險指令會被攔、43 條一般開發指令不會被誤攔 |
-| `config` | 設定檔：預設值、環境變數 > 設定檔 > 預設、寫錯或不認得的欄位會報錯、各處的資料夾從設定檔取值；`PI_ATRIUM_DATA` 推出的資料位置、個別環境變數優先、沒設定時照舊；測試時鐘 `PI_ATRIUM_TEST_CLOCK` 沒設定時用真正的時間 |
+| `config` | 設定檔：預設值、環境變數 > 設定檔 > 預設、寫錯或不認得的欄位會報錯、`confirm` 的三個設定和它們的舊值、各處的資料夾從設定檔取值；`PI_ATRIUM_DATA` 推出的資料位置、個別環境變數優先、沒設定時照舊；測試時鐘 `PI_ATRIUM_TEST_CLOCK` 沒設定時用真正的時間 |
 | `engine` | 引擎介面 `pi-atrium`：engine info、status、board、req get、events 的輸出符合 `docs/engine.schema.json`，錯誤的 exit code 與 JSON，`/status` 與 CLI 用同一份邏輯；每次狀態、關卡、PR 變化剛好一筆事件；`seq` 連續不重複（多個行程同時寫入也一樣），`--since-seq` 續接、同一毫秒的事件不漏、`--follow` 斷線後接回；schema 本身通過 2020-12 meta-schema（TypeBox）；engine info 的 commit、stageKinds、pi.version，需求的 stages、index、total（目前關卡已不在流程裡時 index 是 null）；install.sh 只從 checkout 寫 COMMIT；`PI_ATRIUM_DATA` 的檔案只在該資料夾、`PI_ATRIUM_ENV` 缺檔回 `config_missing`、啟動腳本的 `--session-dir` 與 `PI_ATRIUM_PI_BIN` |
 | `security` | 角色的工具限制、機密檔、自我保護、記憶、紀錄 |
 | `approvals` | 確認視窗的核准與拒絕、閘門核准、worker 回報改成 follow-up |
@@ -395,8 +423,9 @@ npm run lint:sh    # 需要 shellcheck
 | `verification` | 合約、需求檢查與證據、驗證背壓（預設無上限、提醒等待數量、設了上限才擋）、回退次數、實驗與殺掉、指標、IMPOSSIBLE、選配的 herdr layout 切換 |
 | `tasks` | 無專案任務：開任務、助理交付、收下、要求修改、殺掉，以及助理的權限範圍 |
 | `admin` | 管理員：啟動前確認、每個寫入的 diff 與核准、備份、不能碰的位置、唯讀指令判斷、沒有 UI 時全部擋下 |
+| `confirm-policy` | 確認次數：計畫核准時列出並核准閘門和檢查指令，之後不再問、指令改了才問（只改參數也問）；計畫回報之後才改的檢查指令或專案閘門（例如多一行 `echo SNEAKY > sneaky.txt`），`stage_approve` 和 `open_pr` 都會跳視窗，同意前不會執行；計畫核准後 staging（和 qa）PR 自動開、回覆和通知寫「已自動開」和連結，prod PR 照舊要按；只有進 prod 的核准和驗證會再跳視窗；依政策通過的都在紀錄寫 `auto-approved`、`by: policy` 和政策名稱；三個設定改回舊值時每一處都照舊問，只改一個時只有那一處照舊 |
 | `install-elsewhere` | `scripts/verify-fresh-install.sh`：在暫存的 HOME 裡從 git clone 照 [docs/install-elsewhere.md](docs/install-elsewhere.md) 安裝，`engine info` 有沒有 pi 都是 exit 0、protocol 1，缺 atrium.env 時 exit 6，uninstall，沒有寫到暫存資料夾以外，你的 `~/.pi` 前後相同 |
-| `baseline` | 現有行為的對照（給 provenflow 搬移時比對）：完整流程到 prod PR、殺掉、hook 被拒、背壓、無專案任務、多專案，六個情境各自比對事件序列、`engine status`、`engine board`、`engine req get`、看板 JSON 與工具回應，跟 `test/fixtures/baseline/` 逐位元組相同。時間用 `PI_ATRIUM_TEST_CLOCK` 固定；行為刻意改變時用 `BASELINE_UPDATE=1 npm test` 重新產生，再看 diff |
+| `baseline` | 現有行為的對照（給 provenflow 搬移時比對）：完整流程到 prod PR、殺掉、hook 被拒、背壓、無專案任務、多專案，六個情境各自比對事件序列、`engine status`、`engine board`、`engine req get`、看板 JSON 與工具回應，跟 `test/fixtures/baseline/` 逐位元組相同。每個情境跑兩次：`confirm` 設成舊值時比對原本的檔案；用新的預設時，有變的情境比對 `test/fixtures/baseline/default/`，沒變的比對同一份。時間用 `PI_ATRIUM_TEST_CLOCK` 固定；行為刻意改變時用 `BASELINE_UPDATE=1 npm test` 重新產生，再看 diff |
 
 `npm test` 會先用 `node --test` 跑 `packages/provenflow/test/`（流程核心的單元測試、儲存層一致性、golden 情境、邊界和 vendor 模擬），再跑上面這些。`npm run typecheck` 也涵蓋 `packages/provenflow`。
 

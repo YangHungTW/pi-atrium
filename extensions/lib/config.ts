@@ -7,7 +7,12 @@
  *     "worktrees": null,                                         null: herdr's worktree folder
  *     "tasksRoot": "~/pi-tasks",
  *     "adminZones": [],                                          extra folders the admin may change
- *     "herdr": { "layout": null }
+ *     "herdr": { "layout": null },
+ *     "confirm": {                                               how often the person is asked (lib/confirm-policy.ts)
+ *       "gateCmdsWithPlan": true,    gate and check commands are approved with the plan; false: asked on first run
+ *       "autoStagingPr": true,       a PR that is not the last (prod) one opens without asking once the plan is approved
+ *       "doubleConfirm": "prod"      say it, then press it, only on the step into prod; "all": on every approve / verify
+ *     }
  *   }
  *
  * Order: an environment variable that is set (atrium.env exports them too) > this file > built-in default.
@@ -40,7 +45,19 @@ export interface AtriumConfig {
 		/** Herdr App layout to show when the dispatcher starts. null: leave the window as it is. */
 		layout: string | null;
 	};
+	/** Fewer confirms; each setting at its old value (false, false, "all") behaves as before. */
+	confirm: {
+		/** Approving a plan also approves its gate and check commands (their hash); a change asks again. */
+		gateCmdsWithPlan: boolean;
+		/** Once the plan is approved, a PR before the last (prod) one opens without asking. */
+		autoStagingPr: boolean;
+		/** Where approve and verify still pop a dialog after the person said it: only into prod, or everywhere. */
+		doubleConfirm: DoubleConfirm;
+	};
 }
+
+export const DOUBLE_CONFIRM = ["prod", "all"] as const;
+export type DoubleConfirm = (typeof DOUBLE_CONFIRM)[number];
 
 export interface LoadedConfig {
 	config: AtriumConfig;
@@ -59,6 +76,9 @@ export const ENV_VARS = {
 	tasksRoot: "PI_ATRIUM_TASKS_ROOT",
 	adminZones: "PI_ATRIUM_ADMIN_ZONES",
 	"herdr.layout": "PI_ATRIUM_HERDR_LAYOUT",
+	"confirm.gateCmdsWithPlan": "PI_ATRIUM_GATE_CMDS_WITH_PLAN",
+	"confirm.autoStagingPr": "PI_ATRIUM_AUTO_STAGING_PR",
+	"confirm.doubleConfirm": "PI_ATRIUM_DOUBLE_CONFIRM",
 } as const;
 
 type Env = Record<string, string | undefined>;
@@ -94,6 +114,7 @@ export function defaults(env: Env = process.env): AtriumConfig {
 		tasksRoot: dataPath(undefined, "tasks", join(homedir(), "pi-tasks"), env),
 		adminZones: [],
 		herdr: { layout: null },
+		confirm: { gateCmdsWithPlan: true, autoStagingPr: true, doubleConfirm: "prod" },
 	};
 }
 
@@ -145,12 +166,16 @@ type Fields = {
 	tasksRoot?: string;
 	adminZones?: string[];
 	layout?: string | null;
+	gateCmdsWithPlan?: boolean;
+	autoStagingPr?: boolean;
+	doubleConfirm?: DoubleConfirm;
 };
 
 const FIELDS: Record<string, readonly string[]> = {
-	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr"],
+	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "confirm"],
 	backpressure: ["maxAwaiting", "remindAt"],
 	herdr: ["layout"],
+	confirm: ["gateCmdsWithPlan", "autoStagingPr", "doubleConfirm"],
 };
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -212,6 +237,21 @@ function parseFile(raw: unknown): Fields | { error: string } {
 			out.layout = h.layout as string | null;
 		}
 	}
+	if (raw.confirm !== undefined) {
+		const c = raw.confirm;
+		if (!isObject(c)) return { error: 'confirm 要是物件，例如 { "gateCmdsWithPlan": true, "autoStagingPr": true, "doubleConfirm": "prod" }' };
+		const bad2 = unknownFields(c, "confirm");
+		if (bad2) return { error: bad2 };
+		for (const k of ["gateCmdsWithPlan", "autoStagingPr"] as const) {
+			if (c[k] === undefined) continue;
+			if (typeof c[k] !== "boolean") return { error: `confirm.${k} 要是 true 或 false` };
+			out[k] = c[k];
+		}
+		if (c.doubleConfirm !== undefined) {
+			if (!isDoubleConfirm(c.doubleConfirm)) return { error: `confirm.doubleConfirm 要是 ${DOUBLE_CONFIRM.map((v) => `"${v}"`).join(" 或 ")}` };
+			out.doubleConfirm = c.doubleConfirm;
+		}
+	}
 	return out;
 }
 
@@ -250,6 +290,18 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 		if (isLayoutName(layout)) out.layout = layout;
 		else errors.push(`${ENV_VARS["herdr.layout"]}=${layout} 不對：要是 layout 名稱（英數、. _ -）`);
 	}
+	for (const k of ["gateCmdsWithPlan", "autoStagingPr"] as const) {
+		const name = ENV_VARS[`confirm.${k}`];
+		const v = get(name);
+		if (v === undefined) continue;
+		if (v === "true" || v === "false") out[k] = v === "true";
+		else errors.push(`${name}=${v} 不對：要是 true 或 false`);
+	}
+	const double = get(ENV_VARS["confirm.doubleConfirm"]);
+	if (double !== undefined) {
+		if (isDoubleConfirm(double)) out.doubleConfirm = double;
+		else errors.push(`${ENV_VARS["confirm.doubleConfirm"]}=${double} 不對：要是 ${DOUBLE_CONFIRM.join(" 或 ")}`);
+	}
 	return { fields: out, errors };
 }
 
@@ -261,6 +313,13 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.tasksRoot !== undefined) c.tasksRoot = resolve(expand(p.tasksRoot));
 	if (p.adminZones !== undefined) c.adminZones = p.adminZones.map((x) => resolve(homedir(), expand(x)));
 	if (p.layout !== undefined) c.herdr.layout = p.layout;
+	if (p.gateCmdsWithPlan !== undefined) c.confirm.gateCmdsWithPlan = p.gateCmdsWithPlan;
+	if (p.autoStagingPr !== undefined) c.confirm.autoStagingPr = p.autoStagingPr;
+	if (p.doubleConfirm !== undefined) c.confirm.doubleConfirm = p.doubleConfirm;
+}
+
+function isDoubleConfirm(v: unknown): v is DoubleConfirm {
+	return (DOUBLE_CONFIRM as readonly unknown[]).includes(v);
 }
 
 function positiveInt(v: unknown): v is number {

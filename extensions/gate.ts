@@ -31,7 +31,7 @@ export default function gate(pi: ExtensionAPI) {
 				req = readReq(slug(basename(main)), params.req);
 				if (!req) return { content: [{ type: "text", text: `找不到需求 ${params.req}` }], details: { pass: false } };
 			}
-			const result = await runGate(pi, dir, ctx, signal, req?.spec ? { key: `req:${req.project}/${req.id}`, commands: req.spec.checks } : undefined);
+			const result = await runGate(pi, dir, ctx, signal, req?.spec ? { key: `req:${req.project}/${req.id}`, commands: req.spec.checks, plan: req.plan } : undefined);
 			if (req) recordEvidence(req, dir, result);
 			return { content: [{ type: "text", text: result.report }], details: { pass: result.pass, steps: result.steps } };
 		},

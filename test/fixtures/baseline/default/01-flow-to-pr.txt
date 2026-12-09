@@ -1,0 +1,248 @@
+## events
+{"seq":1,"ts":"2026-12-08T09:00:00.000Z","type":"req.created","project":"shop","id":"20261208-cart","title":"購物車","kind":"requirement"}
+{"seq":2,"ts":"2026-12-08T09:00:00.000Z","type":"req.stage","project":"shop","id":"20261208-cart","stage":{"id":"approve-1","name":"計畫","type":"approve","who":"person"}}
+{"seq":3,"ts":"2026-12-08T09:00:00.000Z","type":"req.stage","project":"shop","id":"20261208-cart","stage":{"id":"implement","name":"實作","type":"implement","who":"owner"}}
+{"seq":4,"ts":"2026-12-08T09:00:00.000Z","type":"req.stage","project":"shop","id":"20261208-cart","stage":{"id":"gate","name":"檢查","type":"gate","who":"owner"}}
+{"seq":5,"ts":"2026-12-08T09:00:00.000Z","type":"req.stage","project":"shop","id":"20261208-cart","stage":{"id":"staging-pr","name":"開 staging PR","type":"pr","who":"owner"}}
+{"seq":6,"ts":"2026-12-08T09:00:00.000Z","type":"req.status","project":"shop","id":"20261208-cart","from":"planning","to":"in_pr","note":"staging PR：https://github.com/acme/shop/pull/1"}
+{"seq":7,"ts":"2026-12-08T09:00:00.000Z","type":"req.stage","project":"shop","id":"20261208-cart","stage":{"id":"staging-verify","name":"你驗證 staging","type":"verify","who":"person"}}
+{"seq":8,"ts":"2026-12-08T09:00:00.000Z","type":"pr.opened","project":"shop","id":"20261208-cart","env":"staging","url":"https://github.com/acme/shop/pull/1"}
+{"seq":9,"ts":"2026-12-08T09:00:00.000Z","type":"awaiting.changed","count":1,"limit":null}
+{"seq":10,"ts":"2026-12-08T09:00:00.000Z","type":"req.stage","project":"shop","id":"20261208-cart","stage":{"id":"prod-pr","name":"開 prod PR","type":"pr","who":"owner"}}
+{"seq":11,"ts":"2026-12-08T09:00:00.000Z","type":"pr.verified","project":"shop","id":"20261208-cart","env":"staging"}
+{"seq":12,"ts":"2026-12-08T09:00:00.000Z","type":"awaiting.changed","count":0,"limit":null}
+{"seq":13,"ts":"2026-12-08T09:00:00.000Z","type":"req.stage","project":"shop","id":"20261208-cart","stage":{"id":"prod-merged","name":"prod PR merge","type":"wait","who":"owner"}}
+{"seq":14,"ts":"2026-12-08T09:00:00.000Z","type":"pr.opened","project":"shop","id":"20261208-cart","env":"prod","url":"https://github.com/acme/shop/pull/2"}
+{"seq":15,"ts":"2026-12-08T09:00:00.000Z","type":"awaiting.changed","count":1,"limit":null}
+
+## engine status
+exit 0
+{"protocol":1,"generatedAt":"2026-12-08T09:00:00.000Z","eventsSeq":15,"awaiting":{"count":1,"limit":null,"items":[{"project":"shop","id":"20261208-cart","kind":"verify","reqKind":"requirement","title":"購物車","env":"prod","url":"https://github.com/acme/shop/pull/2"}]},"attention":[{"kind":"verify","items":[{"project":"shop","id":"20261208-cart","title":"購物車","detail":"prod https://github.com/acme/shop/pull/2"}]}],"requirements":[{"project":"shop","id":"20261208-cart","kind":"requirement","title":"購物車","status":"in_pr","statusLabel":"PR 階段","open":true,"branch":"req/20261208-cart","worktree":"<T>/herdr-worktrees/shop/req-20261208-cart","projectPath":"<T>/projects/shop","owner":"t2","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"prod-merged","name":"prod PR merge","type":"wait","who":"owner"},"stages":[{"id":"approve-1","kind":"approve","name":"計畫","index":0},{"id":"implement","kind":"implement","name":"實作","index":1},{"id":"gate","kind":"gate","name":"檢查","index":2},{"id":"staging-pr","kind":"pr","name":"開 staging PR","index":3},{"id":"staging-verify","kind":"verify","name":"你驗證 staging","index":4},{"id":"prod-pr","kind":"pr","name":"開 prod PR","index":5},{"id":"prod-merged","kind":"wait","name":"prod PR merge","index":6}],"index":6,"total":7,"stagesDone":{"approve-1":{"at":"2026-12-08T09:00:00.000Z","by":"dispatcher","note":"總管轉達使用者核准（政策 single-confirm）"},"implement":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"購物車完成"},"gate":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"檢查通過 @ 9f1f60ad"},"staging-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/1"},"staging-verify":{"at":"2026-12-08T09:00:00.000Z","by":"dispatcher"},"prod-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/2"}},"spec":{"kind":"feature","goal":"使用者能把商品放進購物車","guardrails":["不改結帳"],"done":["能加入與移除商品"],"checks":["test -f cart.rb"],"constraints":["真正：無"]},"prs":{"staging":{"url":"https://github.com/acme/shop/pull/1","base":"staging","opened":"2026-12-08T09:00:00.000Z","lines":20,"files":1,"commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"},"prod":{"url":"https://github.com/acme/shop/pull/2","base":"main","opened":"2026-12-08T09:00:00.000Z","lines":20,"files":1,"commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"}},"verified":{"staging":"2026-12-08T09:00:00.000Z"},"awaiting":["prod"],"evidence":{"at":"2026-12-08T09:00:00.000Z","commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d","gate":true,"reqChecks":{"passed":1,"total":1}},"killed":null,"rework":0}]}
+
+## engine board --all
+exit 0
+{"protocol":1,"generatedAt":"2026-12-08T09:00:00.000Z","requirements":[{"project":"shop","id":"20261208-cart","kind":"requirement","title":"購物車","status":"in_pr","statusLabel":"PR 階段","open":true,"branch":"req/20261208-cart","worktree":"<T>/herdr-worktrees/shop/req-20261208-cart","projectPath":"<T>/projects/shop","owner":"t2","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"prod-merged","name":"prod PR merge","type":"wait","who":"owner"},"stages":[{"id":"approve-1","kind":"approve","name":"計畫","index":0},{"id":"implement","kind":"implement","name":"實作","index":1},{"id":"gate","kind":"gate","name":"檢查","index":2},{"id":"staging-pr","kind":"pr","name":"開 staging PR","index":3},{"id":"staging-verify","kind":"verify","name":"你驗證 staging","index":4},{"id":"prod-pr","kind":"pr","name":"開 prod PR","index":5},{"id":"prod-merged","kind":"wait","name":"prod PR merge","index":6}],"index":6,"total":7,"stagesDone":{"approve-1":{"at":"2026-12-08T09:00:00.000Z","by":"dispatcher","note":"總管轉達使用者核准（政策 single-confirm）"},"implement":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"購物車完成"},"gate":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"檢查通過 @ 9f1f60ad"},"staging-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/1"},"staging-verify":{"at":"2026-12-08T09:00:00.000Z","by":"dispatcher"},"prod-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/2"}},"spec":{"kind":"feature","goal":"使用者能把商品放進購物車","guardrails":["不改結帳"],"done":["能加入與移除商品"],"checks":["test -f cart.rb"],"constraints":["真正：無"]},"prs":{"staging":{"url":"https://github.com/acme/shop/pull/1","base":"staging","opened":"2026-12-08T09:00:00.000Z","lines":20,"files":1,"commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"},"prod":{"url":"https://github.com/acme/shop/pull/2","base":"main","opened":"2026-12-08T09:00:00.000Z","lines":20,"files":1,"commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"}},"verified":{"staging":"2026-12-08T09:00:00.000Z"},"awaiting":["prod"],"evidence":{"at":"2026-12-08T09:00:00.000Z","commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d","gate":true,"reqChecks":{"passed":1,"total":1}},"killed":null,"rework":0}]}
+
+## engine req get shop/20261208-cart
+exit 0
+{"protocol":1,"requirement":{"project":"shop","id":"20261208-cart","kind":"requirement","title":"購物車","status":"in_pr","statusLabel":"PR 階段","open":true,"branch":"req/20261208-cart","worktree":"<T>/herdr-worktrees/shop/req-20261208-cart","projectPath":"<T>/projects/shop","owner":"t2","created":"2026-12-08T09:00:00.000Z","updated":"2026-12-08T09:00:00.000Z","stage":{"id":"prod-merged","name":"prod PR merge","type":"wait","who":"owner"},"stages":[{"id":"approve-1","kind":"approve","name":"計畫","index":0},{"id":"implement","kind":"implement","name":"實作","index":1},{"id":"gate","kind":"gate","name":"檢查","index":2},{"id":"staging-pr","kind":"pr","name":"開 staging PR","index":3},{"id":"staging-verify","kind":"verify","name":"你驗證 staging","index":4},{"id":"prod-pr","kind":"pr","name":"開 prod PR","index":5},{"id":"prod-merged","kind":"wait","name":"prod PR merge","index":6}],"index":6,"total":7,"stagesDone":{"approve-1":{"at":"2026-12-08T09:00:00.000Z","by":"dispatcher","note":"總管轉達使用者核准（政策 single-confirm）"},"implement":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"購物車完成"},"gate":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"檢查通過 @ 9f1f60ad"},"staging-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/1"},"staging-verify":{"at":"2026-12-08T09:00:00.000Z","by":"dispatcher"},"prod-pr":{"at":"2026-12-08T09:00:00.000Z","by":"owner","note":"https://github.com/acme/shop/pull/2"}},"spec":{"kind":"feature","goal":"使用者能把商品放進購物車","guardrails":["不改結帳"],"done":["能加入與移除商品"],"checks":["test -f cart.rb"],"constraints":["真正：無"]},"prs":{"staging":{"url":"https://github.com/acme/shop/pull/1","base":"staging","opened":"2026-12-08T09:00:00.000Z","lines":20,"files":1,"commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"},"prod":{"url":"https://github.com/acme/shop/pull/2","base":"main","opened":"2026-12-08T09:00:00.000Z","lines":20,"files":1,"commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"}},"verified":{"staging":"2026-12-08T09:00:00.000Z"},"awaiting":["prod"],"evidence":{"at":"2026-12-08T09:00:00.000Z","commit":"9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d","gate":true,"reqChecks":{"passed":1,"total":1}},"killed":null,"rework":0},"history":[{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"開始規劃","by":"owner"},{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"寫下完成定義","by":"owner"},{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"總管轉達使用者核准「計畫」（政策 single-confirm，沒有再跳確認視窗）","by":"dispatcher"},{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"worktree：<T>/herdr-worktrees/shop/req-20261208-cart（req/20261208-cart，從 origin/main）","by":"owner"},{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"完成關卡「實作」：購物車完成","by":"owner"},{"ts":"2026-12-08T09:00:00.000Z","status":"planning","note":"完成關卡「檢查」：檢查通過 @ 9f1f60ad","by":"owner"},{"ts":"2026-12-08T09:00:00.000Z","status":"in_pr","note":"staging PR：https://github.com/acme/shop/pull/1","by":"owner"},{"ts":"2026-12-08T09:00:00.000Z","status":"in_pr","note":"使用者確認 staging 驗證通過","by":"dispatcher"},{"ts":"2026-12-08T09:00:00.000Z","status":"in_pr","note":"prod PR：https://github.com/acme/shop/pull/2","by":"owner"}]}
+
+## board shop/20261208-cart.json
+{
+  "id": "20261208-cart",
+  "project": "shop",
+  "projectPath": "<T>/projects/shop",
+  "title": "購物車",
+  "status": "in_pr",
+  "branch": "req/20261208-cart",
+  "owner": "t2",
+  "created": "2026-12-08T09:00:00.000Z",
+  "updated": "2026-12-08T09:00:00.000Z",
+  "prs": {
+    "staging": {
+      "url": "https://github.com/acme/shop/pull/1",
+      "base": "staging",
+      "opened": "2026-12-08T09:00:00.000Z",
+      "lines": 20,
+      "files": 1,
+      "commit": "9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"
+    },
+    "prod": {
+      "url": "https://github.com/acme/shop/pull/2",
+      "base": "main",
+      "opened": "2026-12-08T09:00:00.000Z",
+      "lines": 20,
+      "files": 1,
+      "commit": "9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d"
+    }
+  },
+  "verified": {
+    "staging": "2026-12-08T09:00:00.000Z"
+  },
+  "history": [
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "開始規劃",
+      "by": "owner"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "寫下完成定義",
+      "by": "owner"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "總管轉達使用者核准「計畫」（政策 single-confirm，沒有再跳確認視窗）",
+      "by": "dispatcher"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "worktree：<T>/herdr-worktrees/shop/req-20261208-cart（req/20261208-cart，從 origin/main）",
+      "by": "owner"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "完成關卡「實作」：購物車完成",
+      "by": "owner"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "planning",
+      "note": "完成關卡「檢查」：檢查通過 @ 9f1f60ad",
+      "by": "owner"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "in_pr",
+      "note": "staging PR：https://github.com/acme/shop/pull/1",
+      "by": "owner"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "in_pr",
+      "note": "使用者確認 staging 驗證通過",
+      "by": "dispatcher"
+    },
+    {
+      "ts": "2026-12-08T09:00:00.000Z",
+      "status": "in_pr",
+      "note": "prod PR：https://github.com/acme/shop/pull/2",
+      "by": "owner"
+    }
+  ],
+  "flow": [
+    {
+      "id": "approve-1",
+      "kind": "approve",
+      "name": "計畫"
+    },
+    {
+      "id": "implement",
+      "kind": "implement",
+      "name": "實作"
+    },
+    {
+      "id": "gate",
+      "kind": "gate",
+      "name": "檢查"
+    },
+    {
+      "id": "staging-pr",
+      "kind": "pr",
+      "name": "開 staging PR"
+    },
+    {
+      "id": "staging-verify",
+      "kind": "verify",
+      "name": "你驗證 staging"
+    },
+    {
+      "id": "prod-pr",
+      "kind": "pr",
+      "name": "開 prod PR"
+    },
+    {
+      "id": "prod-merged",
+      "kind": "wait",
+      "name": "prod PR merge"
+    }
+  ],
+  "stage": {
+    "id": "prod-merged",
+    "name": "prod PR merge",
+    "type": "wait",
+    "who": "owner"
+  },
+  "spec": {
+    "kind": "feature",
+    "goal": "使用者能把商品放進購物車",
+    "guardrails": [
+      "不改結帳"
+    ],
+    "done": [
+      "能加入與移除商品"
+    ],
+    "checks": [
+      "test -f cart.rb"
+    ],
+    "constraints": [
+      "真正：無"
+    ]
+  },
+  "plan": {
+    "at": "2026-12-08T09:00:00.000Z",
+    "via": "single-confirm"
+  },
+  "stages": {
+    "approve-1": {
+      "at": "2026-12-08T09:00:00.000Z",
+      "by": "dispatcher",
+      "note": "總管轉達使用者核准（政策 single-confirm）"
+    },
+    "implement": {
+      "at": "2026-12-08T09:00:00.000Z",
+      "by": "owner",
+      "note": "購物車完成"
+    },
+    "gate": {
+      "at": "2026-12-08T09:00:00.000Z",
+      "by": "owner",
+      "note": "檢查通過 @ 9f1f60ad"
+    },
+    "staging-pr": {
+      "at": "2026-12-08T09:00:00.000Z",
+      "by": "owner",
+      "note": "https://github.com/acme/shop/pull/1"
+    },
+    "staging-verify": {
+      "at": "2026-12-08T09:00:00.000Z",
+      "by": "dispatcher"
+    },
+    "prod-pr": {
+      "at": "2026-12-08T09:00:00.000Z",
+      "by": "owner",
+      "note": "https://github.com/acme/shop/pull/2"
+    }
+  },
+  "worktree": "<T>/herdr-worktrees/shop/req-20261208-cart",
+  "evidence": {
+    "at": "2026-12-08T09:00:00.000Z",
+    "commit": "9f1f60ad4c6b8fce9ac10d719e88d38aaf92595d",
+    "dir": "<T>/herdr-worktrees/shop/req-20261208-cart",
+    "gate": true,
+    "reqChecks": {
+      "passed": 1,
+      "total": 1
+    }
+  }
+}
+
+## tools
+[0] 已更新 shop/20261208-cart → 規劃中。（沒有可回報的對象：總管沒有在 herdr 裡執行）
+這個需求的流程：
+▶ 計畫（approve-1，你決定）
+· 實作（implement，負責人）
+· 檢查（gate，負責人）
+· 開 staging PR（staging-pr，負責人）
+· 你驗證 staging（staging-verify，你決定）
+· 開 prod PR（prod-pr，負責人）
+· prod PR merge（prod-merged，負責人）
+[1] 已寫下完成定義：<T>/projects/shop/.pi-task/req/20261208-cart/REQ.md
+1 個檢查指令會在 req_update（status=plan_review）回報時列給使用者看，核准計畫時一起核准（沒有列出來、或之後改過的，會再問）。
+[2] 已記錄 shop/20261208-cart「計畫」核准（政策 single-confirm：依你轉達的話，沒有跳確認視窗）。已回報給 owner-shop
+[3] 已建立 worktree：<T>/herdr-worktrees/shop/req-20261208-cart
+分支：req/20261208-cart（從 origin/main），已在 Herdr App 開好 space
+[4] 已完成關卡「實作」。下一個關卡：檢查
+[5] 已完成關卡「檢查」。下一個關卡：開 staging PR
+[6] 已自動開 staging PR（計畫已核准，政策 auto-staging-pr）：https://github.com/acme/shop/pull/1。已回報給 t1
+下一個關卡：你驗證 staging
+目前有 1 個 PR 等你驗證：[shop] 20261208-cart staging
+[7] 已記錄 shop/20261208-cart 的 staging 驗證通過。已回報給 owner-shop
+[8] 已開 prod PR：https://github.com/acme/shop/pull/2。已回報給 t1
+下一個關卡：prod PR merge
+目前有 1 個 PR 等你驗證：[shop] 20261208-cart prod

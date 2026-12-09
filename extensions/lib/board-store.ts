@@ -16,6 +16,7 @@ import {
 import { type Requirement as CoreRequirement, isOpen, type Status } from "../../packages/provenflow/src/flow/requirement.ts";
 import { BOARD_DIR, clock, type Role } from "./common.ts";
 import { config } from "./config.ts";
+import type { PlanApproval, PlanReview } from "./confirm-policy.ts";
 import { appendEvents, type NewEvent } from "./events.ts";
 import { STATUS_LABEL } from "./flow-text.ts";
 
@@ -37,6 +38,10 @@ export { STATUS_LABEL } from "./flow-text.ts";
 /** A requirement on pi-atrium's board: the core's, with pi-atrium's roles in its history. */
 export interface Requirement extends CoreRequirement {
 	history: { ts: string; status: Status; note: string; by: Role }[];
+	/** Set when the person approved the plan and a confirm setting uses it (lib/confirm-policy.ts). */
+	plan?: PlanApproval;
+	/** The gate and check commands listed in the last plan report (confirm.gateCmdsWithPlan). */
+	planReview?: PlanReview;
 }
 
 function reqFile(project: string, id: string): string {

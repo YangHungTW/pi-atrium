@@ -32,7 +32,7 @@
      - 實驗另外要 metric、killBy、scope
    - `req_define` 會產生 `.pi-task/req/<id>/REQ.md` 給 worker。
    - 預估會超過 PR 大小上限時，現在就拆成幾個能各自上線的需求。
-   - `req_update`（status=plan_review），note 寫：目標、完成定義、需要使用者先開始處理的真正約束。**等使用者確認**（經由總管轉達）。沒確認之前不要開工。
+   - `req_update`（status=plan_review），note 寫：目標、完成定義、需要使用者先開始處理的真正約束。**等使用者確認**（經由總管轉達，總管會用 `stage_approve` 記下）。沒確認之前不要開工。核准計畫時，回報裡列出的專案閘門和這個需求的檢查指令會一起核准，之後內容沒變就不再問。回報之後才改 `checks`，要再用 `req_update`（status=plan_review）回報一次，讓使用者看到新的指令；不然核准時會跳確認視窗重新問。
 3. **實作**
    - `req_worktree`（id）建立 worktree。**不要自己下 `git worktree add`。**
    - `req_update`（status=implementing）
@@ -53,7 +53,7 @@
 - 下面的步驟是沒有自訂流程時的預設（staging PR → 驗證 staging → prod PR → merge）。專案有自訂流程時，照流程走，步驟中對應不到的就跳過。
 
 5. **PR，依流程順序**
-   - `open_pr`（env=staging）。它會檢查 PR 大小、重跑閘門和需求檢查，再請使用者核准，然後 push 並開 PR。PR 內文會自動附上完成定義和驗證證據。開好之後會告訴總管和你，目前有幾個 PR 等使用者驗證。
+   - `open_pr`（env=staging）。它會檢查 PR 大小、重跑閘門和需求檢查，然後 push 並開 PR。計畫已經核准時，staging（流程最後一個 PR 以外的）PR 直接開，不再請使用者核准，結果會寫「已自動開 staging PR」；prod PR 一律先請使用者核准。PR 內文會自動附上完成定義和驗證證據。開好之後會告訴總管和你，目前有幾個 PR 等使用者驗證。
    - 等驗證的 PR 預設不設上限，所以通常不會被擋；`open_pr` 會在結果裡附上目前的等待數量，回報時照實轉給總管，不要自己決定少開 PR。
    - **驗證佇列滿了**（只有使用者在 `atrium.json` 或 `PI_ATRIUM_MAX_AWAITING` 設了上限才會出現）：表示使用者來不及驗證。不要硬塞，先做其他需求的規劃，或處理 review 意見。
    - **PR 太大**：提出拆分方案，`req_update`（status=blocked）等使用者決定。

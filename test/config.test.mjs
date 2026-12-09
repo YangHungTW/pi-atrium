@@ -89,7 +89,7 @@ const empty = loadConfig({ ...fileEnv, PI_ATRIUM_MAX_AWAITING: "", PI_ATRIUM_PRO
 check("env: empty variables count as not set (file wins)", empty.config.backpressure.maxAwaiting === 5 && show(empty.config.projectsRoot) === show(f.config.projectsRoot), show(empty));
 const envOnly = loadConfig({ PI_ATRIUM_CONFIG: `${T}/missing.json`, PI_ATRIUM_MAX_AWAITING: "2" });
 check("env beats defaults when there is no file", envOnly.config.backpressure.maxAwaiting === 2 && envOnly.config.backpressure.remindAt === 1, show(envOnly));
-check("every field has an environment variable", Object.keys(ENV_VARS).length === 7 && Object.values(ENV_VARS).every((v) => v.startsWith("PI_ATRIUM_")));
+check("every field has an environment variable", Object.keys(ENV_VARS).length === 10 && Object.values(ENV_VARS).every((v) => v.startsWith("PI_ATRIUM_")));
 
 // 4. mistakes are reported, never silently ignored ------------------------------------------
 const unknownTop = loadConfig(withFile({ backpressure: { maxAwaiting: 5 }, maxAwaiting: 3 }));
@@ -119,7 +119,53 @@ check(
 	badEnv.error?.includes("PI_ATRIUM_MAX_AWAITING=lots") && badEnv.config.backpressure.maxAwaiting === 5 && badEnv.config.herdr.layout === "main",
 	show(badEnv),
 );
-check("defaults() is a fresh copy each time", defaults() !== defaults() && defaults().backpressure !== defaults().backpressure);
+check("defaults() is a fresh copy each time", defaults() !== defaults() && defaults().backpressure !== defaults().backpressure && defaults().confirm !== defaults().confirm);
+
+// 4b. confirm: fewer confirms by default, each setting can go back to its old value -----------------
+check(
+	"no file: confirm defaults are the new behaviour",
+	show(none.config.confirm) === show({ gateCmdsWithPlan: true, autoStagingPr: true, doubleConfirm: "prod" }),
+	show(none.config.confirm),
+);
+const legacy = loadConfig(withFile({ confirm: { gateCmdsWithPlan: false, autoStagingPr: false, doubleConfirm: "all" } }));
+check(
+	"file: confirm set back to the old values",
+	legacy.error === undefined && show(legacy.config.confirm) === show({ gateCmdsWithPlan: false, autoStagingPr: false, doubleConfirm: "all" }),
+	show(legacy),
+);
+const oneOff = loadConfig(withFile({ confirm: { autoStagingPr: false } }));
+check(
+	"file: confirm fields left out keep their defaults",
+	show(oneOff.config.confirm) === show({ gateCmdsWithPlan: true, autoStagingPr: false, doubleConfirm: "prod" }),
+	show(oneOff.config.confirm),
+);
+const badDouble = loadConfig(withFile({ confirm: { doubleConfirm: "staging" } }));
+check(
+	"confirm.doubleConfirm other than prod / all refused, the whole file left out",
+	badDouble.error?.includes("confirm.doubleConfirm") && badDouble.config.confirm.doubleConfirm === "prod",
+	show(badDouble),
+);
+const badBool = loadConfig(withFile({ confirm: { gateCmdsWithPlan: "no" } }));
+check("confirm.gateCmdsWithPlan must be true or false", badBool.error?.includes("confirm.gateCmdsWithPlan") && badBool.config.confirm.gateCmdsWithPlan === true, show(badBool));
+const unknownConfirm = loadConfig(withFile({ confirm: { autoProdPr: true } }));
+check("unknown field under confirm refused", unknownConfirm.error?.includes("confirm") && unknownConfirm.error.includes("autoProdPr"), unknownConfirm.error);
+const confirmEnv = loadConfig({
+	...withFile({ confirm: { gateCmdsWithPlan: true, doubleConfirm: "prod" } }),
+	PI_ATRIUM_GATE_CMDS_WITH_PLAN: "false",
+	PI_ATRIUM_AUTO_STAGING_PR: "false",
+	PI_ATRIUM_DOUBLE_CONFIRM: "all",
+});
+check(
+	"env beats file: confirm settings",
+	confirmEnv.error === undefined && show(confirmEnv.config.confirm) === show({ gateCmdsWithPlan: false, autoStagingPr: false, doubleConfirm: "all" }),
+	show(confirmEnv),
+);
+const badConfirmEnv = loadConfig({ PI_ATRIUM_CONFIG: `${T}/missing.json`, PI_ATRIUM_AUTO_STAGING_PR: "yes", PI_ATRIUM_DOUBLE_CONFIRM: "never" });
+check(
+	"wrong confirm environment variables: reported, left out",
+	badConfirmEnv.error?.includes("PI_ATRIUM_AUTO_STAGING_PR=yes") && badConfirmEnv.error.includes("PI_ATRIUM_DOUBLE_CONFIRM=never") && badConfirmEnv.config.confirm.autoStagingPr === true,
+	show(badConfirmEnv),
+);
 
 // 5. the rest of pi-atrium reads its folders from the settings --------------------------------
 mkdirSync(join(HOME, ".pi"), { recursive: true });

@@ -9,7 +9,8 @@
  *   req_update     (owner)       create a requirement / change its status; reports to the dispatcher
  *   req_define     (owner)       the contract: goal, guardrails, definition of done, checks, real constraints
  *   req_worktree   (owner)       the requirement's worktree, in herdr's worktree folder
- *   open_pr        (owner)       backpressure (only if you set a limit) + size check + gate & checks + your approval,
+ *   open_pr        (owner)       backpressure (only if you set a limit) + size check + gate & checks + your approval
+ *                                (not asked for a PR before the last, prod, one once the plan is approved: confirm.autoStagingPr),
  *                                then push and open the PR; tells you how many PRs now wait for you
  *   req_verify     (dispatcher)  you confirm an environment was verified; unlocks the next environment's PR
  *   req_kill       (dispatcher)  you decide to kill a requirement or experiment
@@ -53,8 +54,9 @@ import {
 	writeReq,
 } from "./lib/board-store.ts";
 import { config } from "./lib/config.ts";
+import { autoApproved, isPlanStage, isProdPr, POLICY, planWanted, secondConfirm } from "./lib/confirm-policy.ts";
 import { engineStatus, renderAttention as renderEngineAttention } from "./lib/engine.ts";
-import { runGate } from "./lib/gate-core.ts";
+import { planHashes, runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, dispatcherAddress, hcSend } from "./lib/herdr.ts";
 import { approveFlow, blockedBy, completeStage, isStageDone, pointTo, renderFlow, type Stage, stageName, WHO } from "./lib/flow.ts";
 import { type LoadedProject, loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
@@ -103,6 +105,35 @@ export default function board(pi: ExtensionAPI) {
 		if (!next || WHO[next.type] !== "person") return "";
 		const what = next.type === "verify" ? `${next.env} PR 等你驗證：${r.prs[next.env!]?.url ?? ""}` : `等你核准「${stageName(next)}」`;
 		return hcSend(pi, dispatcherAddress(), `[${r.project}] ${r.id}「${r.title}」：${what}。`);
+	}
+
+	/** The commands approved with the plan (confirm.gateCmdsWithPlan), as lines for the person; empty when off. */
+	function planCommandsText(project: LoadedProject, r: Requirement): string {
+		if (!config().confirm.gateCmdsWithPlan) return "";
+		const { commands } = planHashes(project, r.spec?.checks ?? []);
+		return commands.length ? `\n\n核准計畫也會核准這些閘門與檢查指令（之後內容沒變就不再問，變了會再問）：\n${commands.map((c) => `$ ${c}`).join("\n")}` : "";
+	}
+
+	/**
+	 * The gate and check commands that are not the ones the person was shown in the plan report
+	 * (r.planReview): "gate", "checks". Empty when they match, or when there was no report to compare with.
+	 */
+	function changedSinceReview(r: Requirement, project: LoadedProject): ("gate" | "checks")[] {
+		if (!config().confirm.gateCmdsWithPlan || !r.planReview) return [];
+		const now = planHashes(project, r.spec?.checks ?? []);
+		return (["gate", "checks"] as const).filter((k) => now[k] !== undefined && now[k] !== r.planReview![k]);
+	}
+
+	/**
+	 * Keep the plan's approval on the requirement, with the hashes of the commands it approves: only commands
+	 * the person saw. `shown`: the dialog listed the commands as they are now; otherwise only those that still
+	 * match the plan report count (none without a report: they are asked on their first run, as before).
+	 */
+	function approvePlan(r: Requirement, project: LoadedProject, via: "confirm" | typeof POLICY.singleConfirm, at: string, shown: boolean): void {
+		const now = config().confirm.gateCmdsWithPlan ? planHashes(project, r.spec?.checks ?? []) : undefined;
+		const seen = (k: "gate" | "checks") => (now?.[k] !== undefined && (shown || now[k] === r.planReview?.[k]) ? { [k]: now[k] } : {});
+		r.plan = { at, via, ...seen("gate"), ...seen("checks") };
+		appendLedger({ type: "plan-approval", project: r.project, id: r.id, via, gate: r.plan.gate ?? null, checks: r.plan.checks ?? null });
 	}
 
 	async function currentProject(cwd: string): Promise<{ name: string; path: string }> {
@@ -266,9 +297,19 @@ export default function board(pi: ExtensionAPI) {
 			r.status = status;
 			r.updated = now;
 			r.history.push({ ts: now, status, note: params.note, by: role });
+			// the commands the person is shown now are the ones the plan can approve (r.planReview)
+			let cmds = "";
+			if (status === "plan_review" && config().confirm.gateCmdsWithPlan) {
+				const project = await loadProject(exec, r.worktree ?? proj.path);
+				if (!project.error) {
+					cmds = planCommandsText(project, r);
+					const h = planHashes(project, r.spec?.checks ?? []);
+					r.planReview = { at: now, ...(h.gate ? { gate: h.gate } : {}), ...(h.checks ? { checks: h.checks } : {}) };
+				}
+			}
 			writeReq(r);
 			appendLedger({ type: "req", project: r.project, id: r.id, status: r.status });
-			const sent = hcSend(pi, dispatcherAddress(), `[${r.project}] ${r.id}「${r.title}」：${STATUS_LABEL[r.status]}。${params.note}`);
+			const sent = hcSend(pi, dispatcherAddress(), `[${r.project}] ${r.id}「${r.title}」：${STATUS_LABEL[r.status]}。${params.note}${cmds}`);
 			return text(`已更新 ${r.project}/${r.id} → ${STATUS_LABEL[r.status]}。${sent}${flowNote}`);
 		},
 	});
@@ -337,7 +378,15 @@ export default function board(pi: ExtensionAPI) {
 			if (before && ["implementing", "verifying", "in_pr"].includes(r.status)) {
 				sent = hcSend(pi, dispatcherAddress(), `[${r.project}] ${r.id}「${r.title}」：實作開始後${changed}。新的驗收條件：${done.join("；")}`);
 			}
-			return text(`已${changed}：${reqMd}${r.spec.checks.length ? `\n${r.spec.checks.length} 個檢查指令第一次執行時會請使用者核准。` : "\n沒有自動檢查：驗證只能靠 review 與人工確認。"}${sent ? `\n${sent}` : ""}`);
+			const n = r.spec.checks.length;
+			const approval = !config().confirm.gateCmdsWithPlan
+				? `${n} 個檢查指令第一次執行時會請使用者核准。`
+				: r.plan
+					? `${n} 個檢查指令：計畫已經核准，跟當時不同的指令第一次執行時會再請使用者核准。`
+					: r.planReview && r.status === "plan_review"
+						? `${n} 個檢查指令：計畫回報之後才改的指令，使用者還沒看過。請再用 req_update（status=plan_review）回報；不然核准計畫時會跳確認視窗重新問。`
+						: `${n} 個檢查指令會在 req_update（status=plan_review）回報時列給使用者看，核准計畫時一起核准（沒有列出來、或之後改過的，會再問）。`;
+			return text(`已${changed}：${reqMd}${n ? `\n${approval}` : "\n沒有自動檢查：驗證只能靠 review 與人工確認。"}${sent ? `\n${sent}` : ""}`);
 		},
 	});
 
@@ -399,7 +448,7 @@ export default function board(pi: ExtensionAPI) {
 		name: "open_pr",
 		label: "Open PR",
 		description:
-			"Open the pull request of a requirement for one environment (e.g. staging, then prod). Checks: a definition of done exists, environments in order (the previous one must be verified by the person), not too many PRs already waiting for the person, no uncommitted changes, PR size within the project limit, the project gate and the requirement's checks pass (recorded as evidence). Then the person approves, and it pushes the branch and opens the PR on the project's platform (GitHub, GitLab, Bitbucket, or the project's own provider). If the PR is too large, split the requirement instead.",
+			"Open the pull request of a requirement for one environment (e.g. staging, then prod). Checks: a definition of done exists, environments in order (the previous one must be verified by the person), not too many PRs already waiting for the person, no uncommitted changes, PR size within the project limit, the project gate and the requirement's checks pass (recorded as evidence). Then the person approves (once the plan is approved, a PR before the flow's last one opens without asking; the last, prod, one always asks), and it pushes the branch and opens the PR on the project's platform (GitHub, GitLab, Bitbucket, or the project's own provider). If the PR is too large, split the requirement instead.",
 		parameters: Type.Object({
 			id: Type.String({ description: "Requirement id" }),
 			env: Type.String({ description: "Environment name from the project settings, e.g. staging or prod" }),
@@ -464,20 +513,25 @@ export default function board(pi: ExtensionAPI) {
 				);
 			}
 
-			const gate = await runGate(pi, wt, ctx, signal, { key: `req:${r.project}/${r.id}`, commands: r.spec.checks });
+			const gate = await runGate(pi, wt, ctx, signal, { key: `req:${r.project}/${r.id}`, commands: r.spec.checks, plan: r.plan });
 			recordEvidence(r, wt, gate);
 			if (!gate.pass) return text(`檢查沒過，不開 PR：\n${gate.report}`);
 
 			const title = `[${env.name}] ${params.title}`;
-			if (!ctx.hasUI) return text("沒有互動介面，無法請使用者核准 push 與開 PR。");
-			const ok = await ctx.ui.confirm(
-				`開 ${env.name} PR：${r.project} ${r.branch} → ${env.base}（${provider.name}）`,
-				`${title}\n+${size.added} / -${size.deleted}，${size.files} 個檔案（上限 ${limit.maxLines} 行 / ${limit.maxFiles} 檔）\n閘門：通過${
-					gate.reqChecks ? `　需求檢查：${gate.reqChecks.passed}/${gate.reqChecks.total}` : "　（沒有自動化的需求檢查）"
-				}\n\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}\n\n${params.body.split("\n").slice(0, 15).join("\n")}`,
-				{ blockedKind: "permission" },
-			);
-			appendLedger({ type: "pr-approval", project: r.project, id: r.id, env: env.name, decision: ok ? "approved" : "denied" });
+			// confirm.autoStagingPr: the plan is approved and this is not the last (prod) PR: no dialog
+			const auto = config().confirm.autoStagingPr && !!r.plan && !isProdPr(f.stages, stage);
+			if (auto) autoApproved({ type: "pr-approval", project: r.project, id: r.id, env: env.name, plan: r.plan!.at }, POLICY.autoStagingPr);
+			else if (!ctx.hasUI) return text("沒有互動介面，無法請使用者核准 push 與開 PR。");
+			const ok =
+				auto ||
+				(await ctx.ui.confirm(
+					`開 ${env.name} PR：${r.project} ${r.branch} → ${env.base}（${provider.name}）`,
+					`${title}\n+${size.added} / -${size.deleted}，${size.files} 個檔案（上限 ${limit.maxLines} 行 / ${limit.maxFiles} 檔）\n閘門：通過${
+						gate.reqChecks ? `　需求檢查：${gate.reqChecks.passed}/${gate.reqChecks.total}` : "　（沒有自動化的需求檢查）"
+					}\n\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}\n\n${params.body.split("\n").slice(0, 15).join("\n")}`,
+					{ blockedKind: "permission" },
+				));
+			if (!auto) appendLedger({ type: "pr-approval", project: r.project, id: r.id, env: env.name, decision: ok ? "approved" : "denied" });
 			if (!ok) return text("使用者沒有核准開 PR。");
 
 			const push = await exec("git", ["-C", wt, "push", "-u", "origin", `HEAD:${r.branch}`], { timeout: 120_000 });
@@ -502,9 +556,9 @@ export default function board(pi: ExtensionAPI) {
 			const sent = hcSend(
 				pi,
 				dispatcherAddress(),
-				`[${r.project}] ${r.id}「${r.title}」：${env.name} PR 已開 ${url}（+${size.added}/-${size.deleted}，${size.files} 檔）。${nextStep(f.stages, next)}${reminder ? `${reminder}。` : ""}`,
+				`[${r.project}] ${r.id}「${r.title}」：${auto ? `已自動開 ${env.name} PR（計畫已核准，沒有再問你）` : `${env.name} PR 已開`} ${url}（+${size.added}/-${size.deleted}，${size.files} 檔）。${nextStep(f.stages, next)}${reminder ? `${reminder}。` : ""}`,
 			);
-			return text(`已開 ${env.name} PR：${url}。${sent}${next ? `\n下一個關卡：${stageName(next)}` : ""}${reminder ? `\n${reminder}` : ""}`);
+			return text(`${auto ? `已自動開 ${env.name} PR（計畫已核准，政策 ${POLICY.autoStagingPr}）` : `已開 ${env.name} PR`}：${url}。${sent}${next ? `\n下一個關卡：${stageName(next)}` : ""}${reminder ? `\n${reminder}` : ""}`);
 		},
 	});
 
@@ -513,7 +567,7 @@ export default function board(pi: ExtensionAPI) {
 		name: "req_verify",
 		label: "Verify environment",
 		description:
-			"Record that the person verified a requirement in an environment (e.g. staging). Asks the person to confirm; only then is the next environment's PR unlocked. Never call it on an agent's word, only when the person says so.",
+			"Record that the person verified a requirement in an environment (e.g. staging); this unlocks the next environment's PR. When the next PR is the last (prod) one, it also asks the person to confirm in a dialog. Never call it on an agent's word, only when the person says so.",
 		parameters: Type.Object({
 			project: Type.String({ description: "Project name" }),
 			id: Type.String({ description: "Requirement id" }),
@@ -531,18 +585,27 @@ export default function board(pi: ExtensionAPI) {
 			if (isStageDone(r, stage)) return text(`${params.env} 已經記錄過驗證通過。`);
 			const wait = blockedBy(r, f.stages, stage);
 			if (wait) return text(`還不能記錄 ${params.env} 驗證：${wait}`);
-			if (!ctx.hasUI) return text("沒有互動介面，無法請使用者確認。");
-			const ok = await ctx.ui.confirm(
-				`確認 ${params.env} 驗證通過？`,
-				`${r.project} / ${r.id}\n${r.title}\n${r.prs[params.env]!.url}`,
-				{ blockedKind: "permission" },
-			);
-			appendLedger({ type: "verify", project: r.project, id: r.id, env: params.env, decision: ok ? "approved" : "denied" });
-			if (!ok) return text("使用者沒有確認。");
+			// confirm.doubleConfirm: the person's word is enough, except on the step into prod
+			const twice = secondConfirm(f.stages, stage);
+			if (twice) {
+				if (!ctx.hasUI) return text("沒有互動介面，無法請使用者確認。");
+				const ok = await ctx.ui.confirm(
+					`確認 ${params.env} 驗證通過？`,
+					`${r.project} / ${r.id}\n${r.title}\n${r.prs[params.env]!.url}`,
+					{ blockedKind: "permission" },
+				);
+				appendLedger({ type: "verify", project: r.project, id: r.id, env: params.env, decision: ok ? "approved" : "denied" });
+				if (!ok) return text("使用者沒有確認。");
+			} else autoApproved({ type: "verify", project: r.project, id: r.id, env: params.env }, POLICY.singleConfirm);
 			const now = clock().toISOString();
 			r.verified[params.env] = now;
 			r.updated = now;
-			r.history.push({ ts: now, status: r.status, note: `使用者確認 ${params.env} 驗證通過`, by: role });
+			r.history.push({
+				ts: now,
+				status: r.status,
+				note: twice ? `使用者確認 ${params.env} 驗證通過` : `總管轉達使用者確認 ${params.env} 驗證通過（政策 ${POLICY.singleConfirm}，沒有再跳確認視窗）`,
+				by: role,
+			});
 			const next = completeStage(r, f.stages, stage, role);
 			writeReq(r);
 			const sent = hcSend(
@@ -633,7 +696,7 @@ export default function board(pi: ExtensionAPI) {
 				if (!note) return text("請在 note 寫一行做了什麼。");
 			} else if (stage.type === "gate") {
 				if (!dir) return text("還沒有 worktree，沒有東西可以檢查。");
-				const gate = await runGate(pi, dir, ctx, signal, r.spec ? { key: `req:${r.project}/${r.id}`, commands: r.spec.checks } : undefined);
+				const gate = await runGate(pi, dir, ctx, signal, r.spec ? { key: `req:${r.project}/${r.id}`, commands: r.spec.checks, plan: r.plan } : undefined);
 				recordEvidence(r, dir, gate);
 				if (!gate.pass) return text(`檢查沒過，關卡沒有完成：\n${gate.report}`);
 				note = `檢查通過 @ ${gate.commit.slice(0, 8)}${note ? `；${note}` : ""}`;
@@ -691,7 +754,7 @@ export default function board(pi: ExtensionAPI) {
 		name: "stage_approve",
 		label: "Approve stage",
 		description:
-			"Record the person's approval of a requirement's current approve stage (e.g. the plan). Asks the person to confirm. Never call it on an agent's word, only when the person says so. To record that an environment was verified, use req_verify.",
+			"Record the person's approval of a requirement's current approve stage (e.g. the plan), or of its plan in plan_review when the flow has no plan stage (this also approves the gate and check commands listed in the plan report). On the step into prod it also asks the person to confirm in a dialog. Never call it on an agent's word, only when the person says so. To record that an environment was verified, use req_verify.",
 		parameters: Type.Object({
 			project: Type.String({ description: "Project name" }),
 			id: Type.String({ description: "Requirement id" }),
@@ -706,26 +769,51 @@ export default function board(pi: ExtensionAPI) {
 			const stage = f.stages.find((s) => !isStageDone(r, s));
 			if (!stage) return text("所有關卡都已經完成。");
 			if (stage.type === "verify") return text(`目前的關卡是驗證 ${stage.env}，請用 req_verify。`);
-			if (stage.type !== "approve") return text(`目前的關卡「${stageName(stage)}」不需要使用者核准，由負責人處理。`);
-			if (!ctx.hasUI) return text("沒有互動介面，無法請使用者確認。");
-			const ok = await ctx.ui.confirm(
-				`核准「${stageName(stage)}」？`,
-				`${r.project} / ${r.id}\n${r.title}${r.spec ? `\n\n目標：${r.spec.goal}\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}` : "\n（還沒有完成定義）"}`,
-				{ blockedKind: "permission" },
-			);
-			appendLedger({ type: "stage-approval", project: r.project, id: r.id, stage: stage.id, decision: ok ? "approved" : "denied" });
-			if (!ok) return text("使用者沒有核准。");
+			// A flow without a plan stage: the plan in plan_review is approved here too, when a confirm setting uses it.
+			const planOnly =
+				stage.type !== "approve" && planWanted() && r.status === "plan_review" && !r.plan && !!r.spec && !f.stages.some((s) => isPlanStage(f.stages, s));
+			if (stage.type !== "approve" && !planOnly) return text(`目前的關卡「${stageName(stage)}」不需要使用者核准，由負責人處理。`);
+			const plan = planOnly || (planWanted() && isPlanStage(f.stages, stage));
+			const name = planOnly ? "計畫" : stageName(stage);
+			const stageId = planOnly ? "plan" : stage.id;
+			// Commands changed since the plan report were never shown to the person: no approval on their word,
+			// the dialog lists the commands as they are now.
+			const changed = plan ? changedSinceReview(r, f.project) : [];
+			const what = changed.map((k) => (k === "gate" ? "閘門指令" : "檢查指令")).join("和");
+			// confirm.doubleConfirm: the person's word is enough, except on the step into prod
+			const twice = secondConfirm(f.stages, stage) || changed.length > 0;
+			if (twice) {
+				if (!ctx.hasUI) return text(`沒有互動介面，無法請使用者確認。${what ? `${what}跟計畫回報時不同，要使用者重新看過。` : ""}`);
+				const ok = await ctx.ui.confirm(
+					changed.length ? `核准「${name}」？${what}跟計畫回報時不同` : `核准「${name}」？`,
+					`${r.project} / ${r.id}\n${r.title}${r.spec ? `\n\n目標：${r.spec.goal}\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}` : "\n（還沒有完成定義）"}${
+						changed.length ? `\n\n⚠ 計畫回報之後，${what}改過了。下面是現在的指令，同意才會核准。` : ""
+					}${plan ? planCommandsText(f.project, r) : ""}`,
+					{ blockedKind: "permission" },
+				);
+				appendLedger({ type: "stage-approval", project: r.project, id: r.id, stage: stageId, decision: ok ? "approved" : "denied", ...(changed.length ? { changedSinceReview: changed } : {}) });
+				if (!ok) return text("使用者沒有核准。");
+			} else autoApproved({ type: "stage-approval", project: r.project, id: r.id, stage: stageId }, POLICY.singleConfirm);
 			const now = clock().toISOString();
-			const next = completeStage(r, f.stages, stage, role, "使用者核准");
+			if (plan) approvePlan(r, f.project, twice ? "confirm" : POLICY.singleConfirm, now, twice);
+			const next = planOnly ? undefined : completeStage(r, f.stages, stage, role, twice ? "使用者核准" : `總管轉達使用者核准（政策 ${POLICY.singleConfirm}）`);
 			r.updated = now;
-			r.history.push({ ts: now, status: r.status, note: `使用者核准「${stageName(stage)}」`, by: role });
+			r.history.push({
+				ts: now,
+				status: r.status,
+				note: twice ? `使用者核准「${name}」` : `總管轉達使用者核准「${name}」（政策 ${POLICY.singleConfirm}，沒有再跳確認視窗）`,
+				by: role,
+			});
 			writeReq(r);
+			const withCmds = !plan ? "" : r.plan?.gate !== undefined ? "，連同閘門與檢查指令" : r.plan?.checks !== undefined ? "，連同檢查指令" : "";
 			const sent = hcSend(
 				pi,
 				`owner-${r.project}`,
-				`使用者已核准 ${r.id} 的「${stageName(stage)}」。${next ? `下一個關卡：${stageName(next)}。` : "所有關卡都完成了，請用 req_update 標記完成。"}`,
+				planOnly
+					? `使用者已核准 ${r.id} 的計畫${withCmds}。可以開始實作。`
+					: `使用者已核准 ${r.id} 的「${name}」${withCmds}。${next ? `下一個關卡：${stageName(next)}。` : "所有關卡都完成了，請用 req_update 標記完成。"}`,
 			);
-			return text(`已記錄 ${r.project}/${r.id}「${stageName(stage)}」核准。${sent}`);
+			return text(`已記錄 ${r.project}/${r.id}「${name}」核准${withCmds}${twice ? "" : `（政策 ${POLICY.singleConfirm}：依你轉達的話，沒有跳確認視窗）`}。${sent}`);
 		},
 	});
 

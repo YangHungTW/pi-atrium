@@ -8,13 +8,19 @@
  * Both are shell commands written down by someone else (a client repo, an agent), so each command
  * list runs only after you approve that exact list once. Any change asks again. This stops a repo or
  * a prompt-injected agent from running arbitrary commands through the gate.
+ *
+ * With confirm.gateCmdsWithPlan (lib/confirm-policy.ts), approving a requirement's plan approves both
+ * lists at once: the plan keeps their hashes (planHashes), and a run of that requirement whose commands
+ * still hash the same passes under the policy "gate-cmds-with-plan" (ledger) instead of asking.
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { appendLedger, STATE_DIR } from "./common.ts";
-import { type GateConfig, loadProject } from "./project.ts";
+import { config } from "./config.ts";
+import { autoApproved, type PlanApproval, POLICY } from "./confirm-policy.ts";
+import { type GateConfig, type LoadedProject, loadProject } from "./project.ts";
 
 const APPROVALS = join(STATE_DIR, "gate-approvals.json");
 
@@ -37,11 +43,35 @@ function fingerprint(cfg: GateConfig): string {
 	return createHash("sha256").update(JSON.stringify({ c: cfg.commands, t: cfg.timeoutSec ?? null })).digest("hex");
 }
 
-/** `key` names where the commands came from: a gate file path, or "req:<project>/<id>". */
-async function approved(key: string, cfg: GateConfig, ctx: ExtensionContext | undefined, what = "閘門"): Promise<true | string> {
+/** The commands a plan approves with confirm.gateCmdsWithPlan, and their hashes (kept in r.plan). */
+export function planHashes(project: LoadedProject, checks: string[]): { gate?: string; checks?: string; commands: string[] } {
+	const cfg = project.config.gate;
+	const gate = cfg && project.gateFile && cfg.commands.length ? cfg : undefined;
+	return {
+		...(gate ? { gate: fingerprint(gate) } : {}),
+		...(checks.length ? { checks: fingerprint({ commands: checks, timeoutSec: gate?.timeoutSec ?? 900 }) } : {}),
+		commands: [...(gate?.commands ?? []), ...checks],
+	};
+}
+
+/**
+ * `key` names where the commands came from: a gate file path, or "req:<project>/<id>".
+ * `planned`: the hash approved with the requirement's plan, and that requirement.
+ */
+async function approved(
+	key: string,
+	cfg: GateConfig,
+	ctx: ExtensionContext | undefined,
+	what = "閘門",
+	planned?: { hash: string | undefined; req: string },
+): Promise<true | string> {
 	const approvals = loadApprovals();
 	const fp = fingerprint(cfg);
 	if (approvals[key] === fp) return true;
+	if (planned && planned.hash === fp && config().confirm.gateCmdsWithPlan) {
+		autoApproved({ type: "gate-approval", file: key, req: planned.req, commands: cfg.commands }, POLICY.gateCmdsWithPlan);
+		return true;
+	}
 	if (!ctx?.hasUI) return `${what}指令（${key}）還沒經過使用者核准，或內容有變。請在互動模式執行，讓使用者核准。`;
 	const ok = await ctx.ui.confirm(
 		approvals[key] ? `${what}指令有變更，要允許執行嗎？` : `第一次執行這組${what}指令，要允許嗎？`,
@@ -76,6 +106,8 @@ export interface GateResult {
 export interface RequirementChecks {
 	key: string; // "req:<project>/<id>"
 	commands: string[];
+	/** The requirement's plan approval (r.plan), with the hashes approved with it. */
+	plan?: PlanApproval;
 }
 
 async function runList(
@@ -128,7 +160,7 @@ export async function runGate(
 			commit,
 		};
 	}
-	const ok = await approved(project.gateFile, cfg, ctx);
+	const ok = await approved(project.gateFile, cfg, ctx, "閘門", req?.plan && { hash: req.plan.gate, req: req.key });
 	if (ok !== true) return { pass: false, gatePass: false, report: ok, steps: [], commit };
 
 	const timeoutSec = cfg.timeoutSec ?? 900;
@@ -144,7 +176,7 @@ export async function runGate(
 			reqPass = false;
 			reqChecks = { passed: 0, total: req.commands.length };
 		} else {
-			const okReq = await approved(req.key, { commands: req.commands, timeoutSec }, ctx, "需求檢查");
+			const okReq = await approved(req.key, { commands: req.commands, timeoutSec }, ctx, "需求檢查", req.plan && { hash: req.plan.checks, req: req.key });
 			if (okReq !== true) {
 				lines.push(okReq);
 				reqPass = false;

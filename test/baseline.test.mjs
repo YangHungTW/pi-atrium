@@ -8,15 +8,41 @@
 //   - what each tool answered
 // The only rewriting is the throwaway test folders, shown as <T> and <HOME>.
 // BASELINE_UPDATE=1 writes the files again instead of comparing (review the diff before keeping it).
+//
+// Every scenario runs twice (lib/confirm-policy.ts):
+//   legacy   atrium.json sets the 3 confirm settings to their old values: must match
+//            test/fixtures/baseline/<scenario>.txt, recorded before they existed.
+//   default  no atrium.json, the new defaults: compared with test/fixtures/baseline/default/<scenario>.txt
+//            when the new defaults change that scenario, else with the same file as legacy.
 import { execSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 
+// Without BASELINE_MODE: run this file once per mode, one after the other, and pass on what they print.
+const MODES = ["legacy", "default"];
+if (!process.env.BASELINE_MODE) {
+	let failed = false;
+	for (const mode of MODES) {
+		const r = spawnSync(process.execPath, [...process.execArgv, new URL(import.meta.url).pathname], {
+			env: { ...process.env, BASELINE_MODE: mode },
+			encoding: "utf8",
+		});
+		process.stdout.write(r.stdout);
+		process.stderr.write(r.stderr);
+		if (r.status !== 0) failed = true;
+	}
+	process.exit(failed ? 1 : 0);
+}
+const MODE = process.env.BASELINE_MODE;
+if (!MODES.includes(MODE)) throw new Error(`BASELINE_MODE=${MODE}: use ${MODES.join(" or ")}`);
+/** The 3 confirm settings at their old values. */
+const LEGACY_CONFIRM = { confirm: { gateCmdsWithPlan: false, autoStagingPr: false, doubleConfirm: "all" } };
+
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
-const T = `${TMP}/baseline`;
+const T = `${TMP}/baseline-${MODE}`;
 const REPO = new URL("..", import.meta.url).pathname;
 const FIXTURES = join(REPO, "test/fixtures/baseline");
 const UPDATE = process.env.BASELINE_UPDATE === "1";
@@ -32,6 +58,10 @@ rmSync(T, { recursive: true, force: true });
 mkdirSync(`${T}/bin`, { recursive: true });
 for (const k of Object.keys(process.env)) if (k.startsWith("PI_ATRIUM_")) delete process.env[k];
 writeFileSync(`${T}/atrium.env`, "# baseline: defaults\n");
+if (MODE === "legacy") {
+	mkdirSync(`${T}/data`, { recursive: true });
+	writeFileSync(`${T}/data/atrium.json`, JSON.stringify(LEGACY_CONFIRM));
+}
 Object.assign(process.env, {
 	HOME,
 	PI_ATRIUM_HOME: `${HOME}/.pi/atrium`,
@@ -147,20 +177,28 @@ async function scenario(name, reqs, body) {
 		["tools", tools.map((t, i) => `[${i}] ${t}`).join("\n")],
 	];
 	const got = normalize(parts.map(([title, body]) => `## ${title}\n${body.endsWith("\n") ? body : `${body}\n`}`).join("\n"));
-	const file = join(FIXTURES, `${name}.txt`);
+	const legacyFile = join(FIXTURES, `${name}.txt`);
+	const ownFile = join(FIXTURES, "default", `${name}.txt`);
+	const file = MODE === "default" && existsSync(ownFile) ? ownFile : legacyFile;
 	if (UPDATE) {
-		mkdirSync(FIXTURES, { recursive: true });
-		writeFileSync(file, got);
-		console.log(`PASS  ${name}: fixture written`);
+		// default: its own file only when the new defaults change the scenario
+		const target = MODE === "legacy" ? legacyFile : ownFile;
+		if (MODE === "default" && existsSync(legacyFile) && readFileSync(legacyFile, "utf8") === got) rmSync(ownFile, { force: true });
+		else {
+			mkdirSync(join(target, ".."), { recursive: true });
+			writeFileSync(target, got);
+		}
+		console.log(`PASS  ${MODE}: ${name}: fixture written`);
 		return;
 	}
 	const want = existsSync(file) ? readFileSync(file, "utf8") : undefined;
-	if (want === got) return check(`${name}: same as the recorded baseline`, true);
+	const label = `${MODE}: ${name}: same as the recorded baseline${file === ownFile ? " (default/)" : ""}`;
+	if (want === got) return check(label, true);
 	const a = (want ?? "").split("\n");
 	const b = got.split("\n");
 	const at = a.findIndex((l, i) => l !== b[i]);
 	check(
-		`${name}: same as the recorded baseline`,
+		label,
 		false,
 		want === undefined ? `no fixture ${file} (BASELINE_UPDATE=1 writes it)` : `first difference at line ${at + 1}:\n  want ${a[at]}\n  got  ${b[at]}`,
 	);
