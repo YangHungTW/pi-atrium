@@ -18,32 +18,45 @@ import {
 	type EngineRequirement,
 	toEngineRequirement as toEngineRequirementWith,
 } from "../../packages/provenflow/src/flow/view.ts";
+import { openAsks, placeOf, type QuestionItem, questionItem, unsourcedAnswers } from "./ask-view.ts";
 import { awaitingPrs, type AwaitingPr, daysUntil, isOpen, type Requirement, readReq } from "./board-store.ts";
 import { clock } from "./common.ts";
 import { config } from "./config.ts";
 import { lastSeq, type StoredEvent } from "./events.ts";
+import { paired } from "./engine-auth.ts";
 import { STAGE_TYPES, stageName } from "./flow.ts";
 import { say } from "./flow-text.ts";
 import { projectFlowSync } from "./project.ts";
 
 export const PROTOCOL = 1;
 export const PROTOCOLS = [PROTOCOL] as const;
-/** Subcommands this engine implements (dispatch and decide are drafts). */
+/** Subcommands this engine implements and anyone may run (report is not implemented: unsupported). */
 export const CAPABILITIES = ["status", "board", "req", "events"] as const;
+/** The write subcommands (lib/engine-write.ts): listed only once the office is paired (engine pair). */
+export const WRITE_CAPABILITIES = ["answer", "decide", "dispatch"] as const;
 
 // --- output shapes (docs/engine.schema.json) --------------------------------------------
 // A requirement as the protocol shows it, and what waits for the person, come from the shared core
 // (packages/provenflow/src/flow/view.ts); the host adds the board, the project settings, the clock and the words.
 
-export type { Attention, AttentionItem, AttentionKind, EngineRequirement, EngineStage } from "../../packages/provenflow/src/flow/view.ts";
+export type { AttentionItem, EngineRequirement, EngineStage } from "../../packages/provenflow/src/flow/view.ts";
+export type { QuestionItem } from "./ask-view.ts";
+
+/** The core's kinds, and question: an ask in the flow store waiting for the person's answer. */
+export type EngineAttentionKind = AttentionKind | "question";
+export interface EngineAttention {
+	kind: EngineAttentionKind;
+	items: AttentionItem[];
+}
 
 export interface EngineStatus {
 	protocol: typeof PROTOCOL;
 	generatedAt: string;
 	/** Follow `events --since-seq <eventsSeq>` from here on. */
 	eventsSeq: number;
-	awaiting: { count: number; limit: number | null; items: AwaitingPr[] };
-	attention: Attention[];
+	/** count: items.length, the PRs and the questions; limit: the backpressure limit, which counts the PRs only. */
+	awaiting: { count: number; limit: number | null; items: (AwaitingPr | QuestionItem)[] };
+	attention: EngineAttention[];
 	requirements: EngineRequirement[];
 }
 
@@ -56,7 +69,9 @@ export function engineInfo() {
 		version: packageVersion(),
 		commit: commit(),
 		protocols: [...PROTOCOLS],
-		capabilities: [...CAPABILITIES],
+		capabilities: [...CAPABILITIES, ...(paired() ? WRITE_CAPABILITIES : [])],
+		/** Whether atrium's token is paired (engine pair). */
+		paired: paired(),
 		stageKinds: [...STAGE_TYPES],
 		pi: { version: piVersion() },
 	};
@@ -68,12 +83,12 @@ export function engineInfo() {
  * follows events from it may then see a change the status already shows, but never misses one.
  */
 export function engineStatus(reqs: Requirement[], { all = false, eventsSeq = lastSeq() } = {}): EngineStatus {
-	const prs = awaitingPrs(reqs);
+	const items = [...awaitingPrs(reqs), ...asksNow().map(questionItem)];
 	return {
 		protocol: PROTOCOL,
 		generatedAt: clock().toISOString(),
 		eventsSeq,
-		awaiting: { count: prs.length, limit: config().backpressure.maxAwaiting, items: prs },
+		awaiting: { count: items.length, limit: config().backpressure.maxAwaiting, items },
 		attention: attention(reqs),
 		requirements: (all ? reqs : reqs.filter(isOpen)).map(toEngineRequirement),
 	};
@@ -90,16 +105,47 @@ export function engineReq(project: string, id: string) {
 	return { protocol: PROTOCOL, requirement: toEngineRequirement(r), history: r.history.map((h) => ({ ts: h.ts, status: h.status, note: h.note, by: h.by })) };
 }
 
-/** What waits for the person, most urgent first: verification is the bottleneck. Only kinds with items. */
-export function attention(reqs: Requirement[]): Attention[] {
+/**
+ * What waits for the person, most urgent first: verification is the bottleneck, then the questions (open
+ * asks). Only kinds with items. blocked also lists the answers by the person with no source (ask-view.ts).
+ */
+export function attention(reqs: Requirement[]): EngineAttention[] {
 	const now = clock();
-	return attentionAt(reqs, (date) => daysUntil(date, now), say);
+	const out: EngineAttention[] = attentionAt(reqs, (date) => daysUntil(date, now), say);
+	const questions = asksNow().map((a): AttentionItem => ({ ...placeOf(a.subject), title: a.title, detail: (a.detail ?? "").split("\n")[0]! }));
+	if (questions.length) out.splice(out[0]?.kind === "verify" ? 1 : 0, 0, { kind: "question", items: questions });
+	const unsourced = unsourcedNow().map(
+		(a): AttentionItem => ({ ...placeOf(a.subject), title: a.title, detail: `來源不明的回答：${a.choice ?? "（沒有選項）"}（${a.askId}，${a.at}）` }),
+	);
+	if (unsourced.length) {
+		const blocked = out.find((x) => x.kind === "blocked");
+		if (blocked) blocked.items.push(...unsourced);
+		else out.push({ kind: "blocked", items: unsourced });
+	}
+	return out;
+}
+
+/** The flow store cannot be read: no asks (it is a record, not a gate; ask-bridge.ts logs its failures). */
+function asksNow() {
+	try {
+		return openAsks();
+	} catch {
+		return [];
+	}
+}
+function unsourcedNow() {
+	try {
+		return unsourcedAnswers();
+	} catch {
+		return [];
+	}
 }
 
 // --- text for /status and board view=attention ------------------------------------------
 
-const ATTENTION_LABEL: Record<AttentionKind, string> = {
+const ATTENTION_LABEL: Record<EngineAttentionKind, string> = {
 	verify: "等你驗證的 PR",
+	question: "等你回答的確認",
 	overdue_experiment: "已過殺掉日期的實驗",
 	accept: "等你確認收下的任務",
 	approve: "等你核准的關卡",
@@ -107,14 +153,14 @@ const ATTENTION_LABEL: Record<AttentionKind, string> = {
 	blocked: "卡住，需要你決定",
 };
 
-/** The first line is always the number of PRs waiting for verification, 0 included. */
+/** The first line is always the number of PRs waiting for verification, 0 included (the questions are listed below it). */
 export function renderAttention(s: Pick<EngineStatus, "awaiting" | "attention">): string {
 	const lines = s.attention.map(({ kind, items }) => {
 		// tasks waiting for acceptance have no project worth showing
 		const line = (i: AttentionItem) => `${kind === "accept" ? "" : `[${i.project}] `}${i.id}　${i.title}${i.detail ? `：${i.detail}` : ""}`;
 		return `■ ${ATTENTION_LABEL[kind]}（${items.length}）\n${items.map((i) => `  • ${line(i)}`).join("\n")}`;
 	});
-	return `等你驗證：${s.awaiting.count}\n${lines.length ? lines.join("\n") : "目前沒有在等你的事。"}`;
+	return `等你驗證：${s.awaiting.items.filter((i) => i.kind === "verify").length}\n${lines.length ? lines.join("\n") : "目前沒有在等你的事。"}`;
 }
 
 // --- events ---------------------------------------------------------------------------

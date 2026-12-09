@@ -53,12 +53,13 @@ export interface Command<T extends string = string, P = unknown> {
 
 /**
  * What an ask is about (README, "Confirm kinds", says which confirm of each host uses which).
- * atrium: approve_plan, approve_gate_cmds, merge. pi-atrium: open_pr, verify_env, kill, run_hook,
+ * atrium: approve_plan, approve_gate_cmds, accept, merge. pi-atrium: open_pr, verify_env, kill, run_hook,
  * approve_stage, approve_flow, approve_gate_cmds. Either host: choice, free_text.
  */
 export const CONFIRM_KINDS = [
 	"approve_plan",
 	"approve_gate_cmds",
+	"accept",
 	"merge",
 	"kill",
 	"open_pr",
@@ -89,7 +90,8 @@ export interface Subject {
 export interface AskOpenPayload {
 	kind: ConfirmKind;
 	title: string;
-	detail: string;
+	/** Absent: the ask has no detail, and neither have the Ask nor its confirm.asked event. */
+	detail?: string;
 	/** Empty for free_text; otherwise at least one, unique ids, at most one default. */
 	choices: Choice[];
 	allowNote?: boolean;
@@ -254,7 +256,7 @@ export type FlowEvent =
 	| { type: "pr.verified"; project: string; id: string; env: string }
 	| { type: "awaiting.changed"; count: number; limit: number | null }
 	| { type: "attention"; rev: number; items: AttentionItem[] }
-	| { type: "confirm.asked"; id: string; effectId: string; kind: ConfirmKind; title: string; detail: string; choices: Choice[]; allowNote: boolean; subject?: Subject; autoPolicies?: string[] }
+	| { type: "confirm.asked"; id: string; effectId: string; kind: ConfirmKind; title: string; detail?: string; choices: Choice[]; allowNote: boolean; subject?: Subject; autoPolicies?: string[] }
 	| { type: "confirm.withdrawn"; id: string; reason: WithdrawReason }
 	/** by: the person (ask.answer), or the host with the policy it answered under (ask.autoAnswer). */
 	| { type: "confirm.answered"; id: string; choice: string | null; by: Actor; note?: string; policy?: string }
@@ -287,7 +289,8 @@ export interface Ask {
 	effectId: string;
 	kind: ConfirmKind;
 	title: string;
-	detail: string;
+	/** Absent when ask.open had none. */
+	detail?: string;
 	choices: Choice[];
 	allowNote: boolean;
 	subject?: Subject;
@@ -367,6 +370,11 @@ export interface FlowState {
 	plans: Record<string, Plan>;
 	/** The host's recent reports on effects, oldest first (bounded, RESULTS_LIMIT). */
 	results: EffectResult[];
+	/**
+	 * Ids of the asks answered or withdrawn, oldest first: an ask id is used once in a state, so ask.open
+	 * refuses one that is open or listed here (id_taken). Absent in a state kept before it: read as [].
+	 */
+	closedAsks?: string[];
 }
 
 // ---- step ------------------------------------------------------------------------------------

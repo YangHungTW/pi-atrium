@@ -16,7 +16,8 @@
  * Tools
  *   task_start   (dispatcher)  create the folder and brief, start an assistant (or the admin) in herdr
  *   task_update  (assistant)   progress, blocked, delivered (needs RESULT.md); reports to the dispatcher
- *   task_accept  (dispatcher)  the person accepted the delivery: done
+ *   task_accept  (dispatcher)  the person accepted the delivery: done. In engine mode (PI_ATRIUM_ENGINE=1) the
+ *                              person says so through the front end: an accept confirm (lib/ask-bridge.ts) it answers
  * Killing a task uses req_kill with project "_tasks".
  */
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -25,51 +26,12 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { ID_RE, isOpen, readReq, type Requirement, STATUS_LABEL, type Status, writeReq } from "./lib/board-store.ts";
 import { appendLedger, clock, getRole, isWithin, TASKS_PROJECT, TASKS_ROOT } from "./lib/common.ts";
+import { confirmVia } from "./lib/ask-bridge.ts";
+import { adminEnabled, engineMode } from "./lib/config.ts";
 import { dispatcherAddress, hcSend } from "./lib/herdr.ts";
+import { KIND_LABEL, KINDS, newId, renderTaskMd, taskRequirement } from "./lib/task-brief.ts";
 
-const KINDS = ["research", "files", "ops", "script", "admin", "other"] as const;
-const KIND_LABEL: Record<(typeof KINDS)[number], string> = {
-	research: "查資料、寫報告",
-	files: "檔案或資料整理",
-	ops: "維運（機器、服務）",
-	script: "一次性腳本",
-	admin: "全域設定與 skills（管理員，每個動作都要使用者核准）",
-	other: "其他",
-};
 const TASK_STATUSES: Status[] = ["implementing", "blocked", "delivered", "cancelled"];
-
-function newId(title: string, now = clock()): string {
-	const day = now.toISOString().slice(0, 10).replace(/-/g, "");
-	const words = title
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, "-")
-		.replace(/^-+|-+$/g, "")
-		.slice(0, 40);
-	const time = now.toISOString().slice(11, 19).replace(/:/g, "");
-	return words.length >= 3 ? `${day}-${words}` : `${day}-task-${time}`;
-}
-
-function renderTaskMd(r: Requirement, kind: (typeof KINDS)[number]): string {
-	const s = r.spec!;
-	return `# ${r.title}
-
-任務：${r.id}　類型：${KIND_LABEL[kind]}　資料夾：${r.worktree}
-
-## 要做什麼
-${s.goal}
-
-## 完成的樣子
-${s.done.map((d) => `- [ ] ${d}`).join("\n")}
-
-## 護欄
-${s.guardrails.map((g) => `- ${g}`).join("\n")}
-
-## 交付
-- 成果放在這個資料夾
-- 交付前寫 RESULT.md：結論先講、成果檔案清單、怎麼驗證的、還有什麼不確定
-- 用 task_update（status=delivered）回報，等使用者確認收下
-`;
-}
 
 export default function tasks(pi: ExtensionAPI) {
 	const role = getRole();
@@ -92,6 +54,7 @@ export default function tasks(pi: ExtensionAPI) {
 			const kind = (KINDS as readonly string[]).includes(p.kind ?? "") ? (p.kind as (typeof KINDS)[number]) : "other";
 			const isAdmin = kind === "admin";
 			if (isAdmin) {
+				if (!adminEnabled()) return text("這個 office 關閉了管理員（引擎模式或 PI_ATRIUM_ADMIN=0），不能開管理員任務。");
 				if (!ctx.hasUI) return text("要請管理員處理全域設定，需要使用者在互動模式確認。");
 				const ok = await ctx.ui.confirm(
 					"要請管理員改全域設定嗎？",
@@ -108,42 +71,7 @@ export default function tasks(pi: ExtensionAPI) {
 			if (existsSync(dir)) return text(`${dir} 已經存在，換一個 id。`);
 			mkdirSync(dir, { recursive: true });
 
-			const now = clock().toISOString();
-			const done = (p.done ?? []).map((d) => d.trim()).filter(Boolean);
-			const r: Requirement = {
-				type: "task",
-				id,
-				project: TASKS_PROJECT,
-				projectPath: dir,
-				worktree: dir,
-				title: p.title.trim(),
-				status: "implementing",
-				branch: "",
-				owner: isAdmin ? `admin-${id}` : `a-${id}`,
-				created: now,
-				updated: now,
-				spec: {
-					kind: "feature",
-					goal: p.brief.trim(),
-					guardrails: [
-						"成果只放在這個任務資料夾；要動到資料夾外的檔案、其他機器或服務時，確認視窗會請使用者核准",
-						"改東西之前先保留原狀（備份、複本或可以還原的步驟），寫進 RESULT.md",
-						...(kind === "ops" ? ["先唯讀檢查，確認原因後才做變更；每個變更都寫下怎麼還原"] : []),
-						...(isAdmin
-							? [
-									"只改全域設定與 skills：~/.pi/agent（不含 auth.json）、~/.agents/skills、atrium.env、herdr 設定；每一個寫入和指令都要使用者核准",
-									"不改 pi-atrium 的程式：那要當成專案（~/Projects/pi-atrium）走需求流程",
-								]
-							: []),
-					],
-					done: done.length ? done : ["RESULT.md 寫清楚結論與成果", "使用者確認收下"],
-					checks: [],
-					constraints: [],
-				},
-				prs: {},
-				verified: {},
-				history: [{ ts: now, status: "implementing", note: `開始任務（${KIND_LABEL[kind]}）`, by: role }],
-			};
+			const r = taskRequirement({ id, dir, title: p.title, brief: p.brief, kind, done: p.done ?? [], by: role });
 			writeFileSync(join(dir, "TASK.md"), renderTaskMd(r, kind));
 			writeReq(r);
 			appendLedger({ type: "task-start", id, kind });
@@ -205,11 +133,20 @@ export default function tasks(pi: ExtensionAPI) {
 		label: "Accept task",
 		description: "The person accepted a task's delivery: mark it done. Only on the person's word. If they want changes instead, send them to the assistant (hc send a-<id>).",
 		parameters: Type.Object({ id: Type.String({ description: "Task id" }) }),
-		async execute(_id, p) {
+		async execute(_id, p, _signal, _onUpdate, ctx) {
 			if (role !== "dispatcher" && role !== "solo") return text("只有總管能收下任務。");
 			const r = readReq(TASKS_PROJECT, p.id);
 			if (!r || r.type !== "task") return text(`找不到任務 ${p.id}。`);
 			if (r.status !== "delivered") return text(`任務還沒交付（${STATUS_LABEL[r.status]}），不能收下。`);
+			// engine mode: the person accepts in the front end (pi-atrium decide accept); without it, their word to the dispatcher
+			if (engineMode()) {
+				const { ok, ended } = await confirmVia(ctx, `收下任務 ${r.id}？`, r.title, { kind: "accept", subject: { project: TASKS_PROJECT, req: r.id }, dialog: { blockedKind: "permission" } });
+				if (!ok) return text(ended === "cancelled" ? "已取消，沒有收下。" : "使用者沒有確認收下。");
+				// the task may have changed while the person decided
+				const now = readReq(TASKS_PROJECT, p.id);
+				if (now?.status !== "delivered") return text(`任務已經不是已交付（${now ? STATUS_LABEL[now.status] : "不見了"}），沒有收下。`);
+				Object.assign(r, now);
+			}
 			const now = clock().toISOString();
 			r.status = "done";
 			r.updated = now;

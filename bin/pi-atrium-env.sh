@@ -13,6 +13,9 @@ atrium_env_missing() {
 if [ -n "${PI_ATRIUM_ENV:-}" ] && [ ! -f "$PI_ATRIUM_ENV" ]; then
   atrium_env_missing
 fi
+# Engine mode (PI_ATRIUM_ENGINE=1) is whatever started this process said, never atrium.env: an agent
+# could edit that file. Keep the value from before reading it.
+engine_mode="${PI_ATRIUM_ENGINE-}"
 PI_ATRIUM_ENV="${PI_ATRIUM_ENV:-$HOME/.pi/atrium.env}"
 if [ -f "$PI_ATRIUM_ENV" ]; then
   # shellcheck disable=SC1090
@@ -20,6 +23,11 @@ if [ -f "$PI_ATRIUM_ENV" ]; then
 else
   echo "pi-atrium: 找不到 ${PI_ATRIUM_ENV}，請先執行 install.sh" >&2
   exit 1
+fi
+if [ -n "$engine_mode" ]; then
+  export PI_ATRIUM_ENGINE="$engine_mode"
+else
+  unset PI_ATRIUM_ENGINE
 fi
 PI_ATRIUM_PROVIDER="${PI_ATRIUM_PROVIDER:-}"
 

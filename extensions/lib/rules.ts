@@ -4,7 +4,7 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { isWithin } from "./common.ts";
-import { dataDir } from "./config.ts";
+import { dataDir, engineAuthDir, engineMode } from "./config.ts";
 import { flowDir } from "./flow-store.ts";
 
 /**
@@ -41,6 +41,8 @@ export interface BashRule {
 	label: string;
 	/** Whether a command hits the rule: a RegExp, or a check of its own (git-push). */
 	pattern: { test(command: string): boolean };
+	/** "deny": blocked outright, no dialog, not even with the person's approval. Absent: the person is asked. */
+	severity?: "deny";
 }
 
 // ---- git push: split the command, then read each git invocation ------------------------------------
@@ -205,9 +207,52 @@ export function isGitPush(line: string): boolean {
 	return OLD_GIT_PUSH.test(line) || isGitPushParsed(line);
 }
 
+// ---- the engine's write commands and its tokens: never run by an agent --------------------------------
+
+/** Programs of the engine interface (bin/pi-atrium, extensions/lib/engine-cli.ts), by their last path part. */
+const ENGINE_PROGRAMS = new Set(["pi-atrium", "engine-cli.ts", "engine-cli.js", "engine-cli"]);
+/** Its commands that write: what the person decides or answers, what atrium dispatches or reports. */
+const ENGINE_WRITES = new Set(["decide", "answer", "dispatch", "report"]);
+/** The plain match on the words (as OLD_GIT_PUSH is for git push): whatever it matches is denied. */
+export const ENGINE_WRITE_RE = /(?:^|[\s/'"`=;&|(])(?:pi-atrium|engine-cli(?:\.[jt]s)?)['"]?(?:\s+-\S+)*\s+['"]?(?:decide|answer|dispatch|report|engine\s+pair)\b/;
+
+/** Whether the engine program at words[at] is given a write command (its options skipped): decide…, engine pair. */
+function engineWriteAt(words: string[], at: number): boolean {
+	const rest = words.slice(at + 1).filter((w) => !w.startsWith("-"));
+	return ENGINE_WRITES.has(rest[0] ?? "") || (rest[0] === "engine" && rest[1] === "pair");
+}
+
+/**
+ * Whether a command line runs a write command of the engine interface: the plain match, or the reading
+ * (simpleCommands): the engine program anywhere among the words (node engine-cli.ts decide, xargs pi-atrium
+ * answer, env … pi-atrium dispatch), or a command line among them that does (bash -c "pi-atrium report").
+ */
+export function isEngineWrite(line: string): boolean {
+	if (ENGINE_WRITE_RE.test(line)) return true;
+	return simpleCommands(line).some((words) =>
+		words.some((w, k) => (ENGINE_PROGRAMS.has(w.split("/").at(-1)!) && engineWriteAt(words, k)) || (/\s/.test(w) && isEngineWrite(w))),
+	);
+}
+
+/** The engine's token hashes (config.ts engineAuthDir): its path, or a path part named engine-auth. */
+function engineAuthPattern(): RegExp {
+	const dir = engineAuthDir().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	return new RegExp(`${dir}(\\/|\\s|$|['"])|(^|[\\s'"=:/<>])engine-auth(\\/|\\s|$|['"])`);
+}
+
+/**
+ * Engine mode: git settings that undo the second layer against push (lib/engine-git.ts): a remote's own
+ * pushurl, another pushInsteadOf, or GIT_CONFIG_* set by the command.
+ */
+const ENGINE_GIT_CONFIG = /pushurl|pushinsteadof|\bGIT_CONFIG(_[A-Z0-9_]+)?\b/i;
+
 export const BASH_RULES: BashRule[] = [
+	{ id: "engine-write", label: "執行引擎介面的寫入指令（decide、answer、dispatch、report、engine pair）", pattern: { test: isEngineWrite }, severity: "deny" },
+	{ id: "engine-auth", label: "讀寫引擎的 token 雜湊檔（engine-auth）", pattern: engineAuthPattern(), severity: "deny" },
+	...(engineMode() ? [{ id: "engine-git-config", label: "在引擎模式改 git 的推送設定（pushurl、pushInsteadOf、GIT_CONFIG_*）", pattern: ENGINE_GIT_CONFIG, severity: "deny" as const }] : []),
 	{ id: "rm-recursive", label: "遞迴刪除檔案", pattern: /\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b/ },
-	{ id: "git-push", label: "git push", pattern: { test: isGitPush } },
+	// engine mode: atrium pushes and opens the PR; an agent's push is denied (and its git cannot push: lib/engine-git.ts)
+	{ id: "git-push", label: "git push", pattern: { test: isGitPush }, ...(engineMode() ? { severity: "deny" as const } : {}) },
 	{
 		id: "git-destructive",
 		label: "會丟掉變更的 git 指令",
@@ -274,6 +319,7 @@ export function isSecretPath(abs: string): boolean {
 	if (/(^|\/)config\/master\.key$/.test(abs) || /(^|\/)config\/credentials\/[^/]+\.key$/.test(abs)) return true;
 	const homeSecrets = [".aws", ".ssh", ".netrc", ".docker/config.json", ".config/gh", ".pi/agent/auth.json", ".pi/atrium.env", ".pi/kit.env", ".pi/atrium-credentials.env", ".kube", ".gnupg"];
 	if (process.env.PI_ATRIUM_ENV && isWithin(abs, process.env.PI_ATRIUM_ENV)) return true; // one office's atrium.env
+	if (isWithin(abs, engineAuthDir())) return true; // the engine's token hashes (denied anyway: permission-gate)
 	return homeSecrets.some((p) => isWithin(abs, join(home, p)));
 }
 

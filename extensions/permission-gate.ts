@@ -5,11 +5,17 @@
  *   pi then reports `blocked (permission)` to herdr on its own, so the lead
  *   is notified and the person can approve from the herdr pane or phone.
  * - No UI (print/json mode): the action is blocked.
+ * - Rules with severity "deny" (the engine's write commands and tokens; git push in engine mode) block
+ *   outright, with no dialog: not even the person's approval lets them through.
+ * - Engine mode (PI_ATRIUM_ENGINE=1): the manager (dispatcher) does not run, and the agents' git cannot
+ *   push (lib/engine-git.ts).
  *
  * Every decision is written to the ledger.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, getRole, IMPOSSIBLE_FILE, isWithin, MEMORY_ROOT, PLUGINS_DIR, STATE_DIR } from "./lib/common.ts";
+import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, getRole, IMPOSSIBLE_FILE, isReallyWithin, isWithin, MEMORY_ROOT, PLUGINS_DIR, STATE_DIR } from "./lib/common.ts";
+import { engineAuthDir, managerEnabled } from "./lib/config.ts";
+import { blockAgentPush } from "./lib/engine-git.ts";
 import { BASH_RULES, flowStoreDir, isSecretPath } from "./lib/rules.ts";
 
 export { BASH_RULES, isSecretPath } from "./lib/rules.ts";
@@ -25,13 +31,27 @@ async function ask(ctx: ExtensionContext, label: string, detail: string, rule: s
 }
 
 export default function permissionGate(pi: ExtensionAPI) {
+	// engine mode: every command the bash tool runs gets a git that cannot push
+	blockAgentPush();
+
 	pi.on("tool_call", async (event, ctx) => {
 		// The admin has its own, stricter gate (admin.ts): every change waits for approval.
 		if (getRole() === "admin") return undefined;
 
+		// engine mode (or PI_ATRIUM_MANAGER=0): no manager; atrium's engine routes the requests instead
+		if (getRole() === "dispatcher" && !managerEnabled()) {
+			appendLedger({ type: "gate", rule: "manager-off", decision: "blocked", detail: event.toolName });
+			return { block: true, reason: "這個 office 關閉了總管（引擎模式或 PI_ATRIUM_MANAGER=0），需求由引擎分派。" };
+		}
+
 		// bash
 		if (event.toolName === "bash") {
 			const command = String((event.input as { command?: unknown }).command ?? "");
+			const denied = BASH_RULES.find((r) => r.severity === "deny" && r.pattern.test(command));
+			if (denied) {
+				appendLedger({ type: "gate", rule: denied.id, decision: "blocked", detail: command.slice(0, 300) });
+				return { block: true, reason: `不允許：${denied.label}。這類動作只能由使用者或引擎執行，不能由 agent 執行，也不能核准。` };
+			}
 			const hit = BASH_RULES.find((r) => r.pattern.test(command));
 			if (!hit) return undefined;
 			const ok = await ask(ctx, hit.label, command, hit.id);
@@ -43,6 +63,11 @@ export default function permissionGate(pi: ExtensionAPI) {
 			const raw = String((event.input as { path?: unknown }).path ?? "");
 			if (!raw) return undefined;
 			const target = absPath(ctx.cwd, raw);
+			// through symlinks and in any letter case (isReallyWithin): ln -s <DATA> dd, then dd/engine-auth
+			if (isReallyWithin(target, engineAuthDir())) {
+				appendLedger({ type: "gate", rule: "engine-auth", decision: "blocked", detail: target });
+				return { block: true, reason: "引擎的 token 雜湊檔（engine-auth）不能由 agent 讀取。" };
+			}
 			if (isSecretPath(target)) {
 				const ok = await ask(ctx, "讀取機密檔", target, "secrets-read");
 				return ok ? undefined : { block: true, reason: `使用者未核准讀取機密檔：${target}。需要的值請向使用者詢問，不要自己讀。` };
@@ -55,19 +80,21 @@ export default function permissionGate(pi: ExtensionAPI) {
 			const raw = String((event.input as { path?: unknown }).path ?? "");
 			const target = absPath(ctx.cwd, raw);
 
-			// the flow store too: an answer written there would read as the person's (lib/ask-bridge.ts)
+			// the flow store too: an answer written there would read as the person's (lib/ask-bridge.ts).
+			// The office's data through symlinks and in any letter case (isReallyWithin): another name is no way in.
 			if (
-				isWithin(target, STATE_DIR) ||
-				isWithin(target, ATRIUM_HOME) ||
+				isReallyWithin(target, STATE_DIR) ||
+				isWithin(target, ATRIUM_HOME) || // these two may be links to a checkout (a dev install): compared as given
 				isWithin(target, PLUGINS_DIR) ||
-				isWithin(target, BOARD_DIR) ||
-				isWithin(target, flowStoreDir()) ||
-				target === IMPOSSIBLE_FILE
+				isReallyWithin(target, BOARD_DIR) ||
+				isReallyWithin(target, flowStoreDir()) ||
+				isReallyWithin(target, engineAuthDir()) ||
+				isReallyWithin(target, IMPOSSIBLE_FILE)
 			) {
 				appendLedger({ type: "gate", rule: "self-protect", decision: "blocked", detail: target });
-					return { block: true, reason: "pi-atrium 本身、外掛、核准紀錄、需求看板和確認紀錄（flow/）不能由 agent 直接修改（看板請用 req_update）。" };
+				return { block: true, reason: "pi-atrium 本身、外掛、核准紀錄、需求看板、確認紀錄（flow/）和引擎的 token（engine-auth）不能由 agent 直接修改（看板請用 req_update）。" };
 			}
-			if (isWithin(target, MEMORY_ROOT)) {
+			if (isReallyWithin(target, MEMORY_ROOT)) {
 				appendLedger({ type: "gate", rule: "memory-direct", decision: "blocked", detail: target });
 				return {
 					block: true,

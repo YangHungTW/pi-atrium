@@ -360,3 +360,52 @@ test("an ask's own confirm item cannot be dismissed: it must be answered", () =>
 	const { state, e } = withAsk();
 	assert.deepEqual(step(state, cmd("attention.dismiss", person, { key: "confirm:ask-1" }), e).reply, { ok: false, code: "answer_the_ask", detail: { key: "confirm:ask-1" } });
 });
+
+test("accept is a confirm kind ask.open takes (atrium: accept the result)", () => {
+	assert.ok((CONFIRM_KINDS as readonly string[]).includes("accept"));
+	const r = step(initialState(), open({ kind: "accept", choices: [{ id: "accept", label: "accept" }] }), env());
+	assert.equal(r.reply.ok, true);
+	assert.equal(r.state.asks["ask-1"]!.kind, "accept");
+});
+
+test("an ask id is used once in a state: one that is open, answered or withdrawn is refused (id_taken)", () => {
+	// a host whose newId gives the same id again (a counter that started over)
+	const same: StepEnv = { now: AT, newId: (p) => `${p}-1` };
+	const opened = step(initialState(), open(), same);
+	assert.equal(opened.reply.ok, true);
+	const again = step(opened.state, open(), { now: AT, newId: (p) => (p === "ask" ? "ask-1" : "eff-9") });
+	assert.deepEqual([again.reply, again.events, again.effects], [{ ok: false, code: "id_taken", detail: { id: "ask-1", effectId: "eff-9" } }, [], []]);
+	const fresh: StepEnv = { now: AT, newId: (p) => `${p}-2` };
+	for (const close of [
+		cmd("ask.answer", person, { id: "ask-1", choice: "kill" }),
+		cmd("ask.withdraw", host, { id: "ask-1", reason: "cancelled" }),
+		cmd("ask.autoAnswer", host, { id: "ask-1", choice: "kill", policy: "p" }),
+	]) {
+		const start = step(initialState(), open({ autoPolicies: ["p"] }), same).state;
+		const closed = deepFreeze(step(start, close, env()));
+		assert.equal(closed.reply.ok, true, close.type);
+		assert.deepEqual([closed.state.asks, closed.state.closedAsks], [{}, ["ask-1"]], close.type);
+		const reused = step(closed.state, open(), same);
+		assert.deepEqual(reused.reply, { ok: false, code: "id_taken", detail: { id: "ask-1", effectId: "eff-1" } }, close.type);
+		assert.equal(reused.state, closed.state, close.type);
+		// a new id is taken, and the closed ones stay listed
+		const other = step(closed.state, open(), fresh);
+		assert.deepEqual([other.reply.ok, other.state.closedAsks], [true, ["ask-1"]], close.type);
+	}
+	// a state kept before closedAsks existed has none: it is read as empty
+	const old = initialState();
+	assert.equal("closedAsks" in old, false);
+	assert.equal(step(old, open(), env()).reply.ok, true);
+});
+
+test("detail is optional on ask.open: absent, the ask and its confirm.asked have none; an empty one is kept as before", () => {
+	const { detail: _none, ...payload } = (open().payload as Record<string, unknown>);
+	const bare = step(initialState(), cmd("ask.open", host, payload), env());
+	assert.equal(bare.reply.ok, true);
+	assert.equal("detail" in bare.state.asks["ask-1"]!, false);
+	assert.equal("detail" in bare.events[0]!, false);
+	const empty = step(initialState(), open(), env());
+	assert.equal(empty.state.asks["ask-1"]!.detail, "");
+	assert.equal((empty.events[0] as { detail?: string }).detail, "");
+	assert.deepEqual(step(initialState(), open({ detail: 7 }), env()).reply, { ok: false, code: "bad_payload", detail: { problem: "detail" } });
+});

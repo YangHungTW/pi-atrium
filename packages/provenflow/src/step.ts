@@ -151,7 +151,7 @@ function askOpen(state: FlowState, cmd: Command, env: StepEnv): Applied | Refuse
 	if (problem) return { refused: "bad_payload", detail: { problem } };
 	const id = env.newId("ask");
 	const effectId = env.newId("eff");
-	if (Object.hasOwn(state.asks, id) || Object.hasOwn(state.pending, effectId)) return { refused: "id_taken", detail: { id, effectId } };
+	if (Object.hasOwn(state.asks, id) || state.closedAsks?.includes(id) || Object.hasOwn(state.pending, effectId)) return { refused: "id_taken", detail: { id, effectId } };
 	const choices = p.choices.map((c): Choice => ({ id: c.id, label: c.label, ...(c.risk !== undefined ? { risk: c.risk } : {}), ...(c.default ? { default: true } : {}) }));
 	const subject = p.subject ? { ...p.subject } : undefined;
 	const autoPolicies = p.autoPolicies?.length ? [...p.autoPolicies] : undefined;
@@ -160,7 +160,7 @@ function askOpen(state: FlowState, cmd: Command, env: StepEnv): Applied | Refuse
 		effectId,
 		kind: p.kind,
 		title: p.title,
-		detail: p.detail,
+		...(p.detail !== undefined ? { detail: p.detail } : {}),
 		choices,
 		allowNote: p.allowNote === true,
 		...(subject ? { subject } : {}),
@@ -170,7 +170,7 @@ function askOpen(state: FlowState, cmd: Command, env: StepEnv): Applied | Refuse
 	const effect: AskPersonEffect = { effectId, kind: "ask.person", askId: id, ...(p.deadlineMs !== undefined ? { deadlineMs: p.deadlineMs } : {}) };
 	return {
 		state: { ...state, asks: { ...state.asks, [id]: ask }, pending: { ...state.pending, [effectId]: effect } },
-		events: [{ type: "confirm.asked", id, effectId, kind: ask.kind, title: ask.title, detail: ask.detail, choices, allowNote: ask.allowNote, ...(subject ? { subject } : {}), ...(autoPolicies ? { autoPolicies } : {}) }],
+		events: [{ type: "confirm.asked", id, effectId, kind: ask.kind, title: ask.title, ...(ask.detail !== undefined ? { detail: ask.detail } : {}), choices, allowNote: ask.allowNote, ...(subject ? { subject } : {}), ...(autoPolicies ? { autoPolicies } : {}) }],
 		effects: [effect],
 		data: { id, effectId },
 	};
@@ -196,7 +196,7 @@ function askAnswer(state: FlowState, cmd: Command, _env: StepEnv): Applied | Ref
 	const { [ask.id]: _answered, ...asks } = state.asks;
 	const { [ask.effectId]: _done, ...pending } = state.pending;
 	return {
-		state: { ...state, asks, pending },
+		state: { ...state, asks, pending, closedAsks: [...(state.closedAsks ?? []), ask.id] },
 		events: [{ type: "confirm.answered", id: ask.id, choice, by: cmd.by, ...(p.note !== undefined ? { note: p.note } : {}) }],
 		effects: [],
 		data: { id: ask.id, choice },
@@ -221,7 +221,7 @@ function askAutoAnswer(state: FlowState, cmd: Command, _env: StepEnv): Applied |
 	const { [ask.id]: _answered, ...asks } = state.asks;
 	const { [ask.effectId]: _done, ...pending } = state.pending;
 	return {
-		state: { ...state, asks, pending },
+		state: { ...state, asks, pending, closedAsks: [...(state.closedAsks ?? []), ask.id] },
 		events: [{ type: "confirm.answered", id: ask.id, choice: p.choice, by: cmd.by, policy: p.policy }],
 		effects: [],
 		data: { id: ask.id, choice: p.choice, policy: p.policy },
@@ -235,7 +235,7 @@ function askWithdraw(state: FlowState, cmd: Command, _env: StepEnv): Applied | R
 	const ask = state.asks[p.id]!;
 	const { [ask.id]: _withdrawn, ...asks } = state.asks;
 	const { [ask.effectId]: _done, ...pending } = state.pending;
-	return { state: { ...state, asks, pending }, events: [{ type: "confirm.withdrawn", id: ask.id, reason: p.reason }], effects: [] };
+	return { state: { ...state, asks, pending, closedAsks: [...(state.closedAsks ?? []), ask.id] }, events: [{ type: "confirm.withdrawn", id: ask.id, reason: p.reason }], effects: [] };
 }
 
 function effectReport(state: FlowState, cmd: Command, env: StepEnv): Applied | Refused {
@@ -353,7 +353,7 @@ function envelopeProblem(cmd: unknown): string | undefined {
 function askOpenProblem(p: AskOpenPayload): string | undefined {
 	if (!(CONFIRM_KINDS as readonly unknown[]).includes(p.kind)) return "kind";
 	if (!isText(p.title)) return "title";
-	if (typeof p.detail !== "string") return "detail";
+	if (p.detail !== undefined && typeof p.detail !== "string") return "detail";
 	if (p.allowNote !== undefined && typeof p.allowNote !== "boolean") return "allowNote";
 	if (p.deadlineMs !== undefined && !(Number.isInteger(p.deadlineMs) && p.deadlineMs > 0)) return "deadlineMs";
 	if (p.autoPolicies !== undefined) {

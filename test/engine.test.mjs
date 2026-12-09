@@ -1,8 +1,10 @@
 // Engine interface: bin/pi-atrium engine info / status / board / req get / events, checked against
 // docs/engine.schema.json, and /status sharing lib/engine.ts.
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, chmodSync, cpSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -42,6 +44,7 @@ const SCHEMA = JSON.parse(readFileSync(join(REPO, "docs/engine.schema.json"), "u
 const KNOWN = new Set([
 	"$schema", "$id", "$defs", "$ref", "title", "description", "type", "const", "enum", "required", "properties",
 	"additionalProperties", "items", "minItems", "uniqueItems", "minimum", "pattern", "format", "oneOf", "anyOf", "allOf", "if", "then",
+	"not",
 ]);
 const unknownKeywords = [];
 (function walk(s, at) {
@@ -50,7 +53,7 @@ const unknownKeywords = [];
 		if (!KNOWN.has(k)) unknownKeywords.push(`${at}/${k}`);
 		if (k === "properties" || k === "$defs") for (const [n, sub] of Object.entries(v)) walk(sub, `${at}/${k}/${n}`);
 		else if (["oneOf", "anyOf", "allOf"].includes(k)) v.forEach((sub, i) => walk(sub, `${at}/${k}/${i}`));
-		else if (["items", "additionalProperties", "if", "then"].includes(k)) walk(v, `${at}/${k}`);
+		else if (["items", "additionalProperties", "if", "then", "not"].includes(k)) walk(v, `${at}/${k}`);
 	}
 })(SCHEMA, "#");
 check("schema: the checker understands every keyword it uses", unknownKeywords.length === 0, unknownKeywords.join(", "));
@@ -85,6 +88,7 @@ function validate(v, s, at = "$") {
 	if (s.anyOf && !s.anyOf.some((sub) => validate(v, sub, at).length === 0)) errs.push(`${at}: matches none of anyOf`);
 	if (s.oneOf && s.oneOf.filter((sub) => validate(v, sub, at).length === 0).length !== 1) errs.push(`${at}: does not match exactly one of oneOf`);
 	if (s.if && validate(v, s.if, at).length === 0 && s.then) errs.push(...validate(v, s.then, at));
+	if (s.not && validate(v, s.not, at).length === 0) errs.push(`${at}: matches what it must not`);
 	return errs;
 }
 const valid = (v, def) => validate(v, { $ref: `#/$defs/${def}` });
@@ -244,8 +248,9 @@ check(
 	show(st.json?.awaiting.items),
 );
 check(
-	"schema: awaiting kind is open (other reasons allowed), askId and choices optional, reqKind required",
-	valid({ project: "shop", id: "add-cart", kind: "question", reqKind: "task", title: "要用哪個方案？", env: "", url: "", askId: "ask-1", choices: [{ id: "a", label: "A", default: true }] }, "awaitingItem").length === 0 &&
+	"schema: awaiting kind is open (other reasons allowed), a question has its ask's fields and no env or url, reqKind required for verify",
+	valid({ project: "shop", id: "add-cart", kind: "question", title: "要用哪個方案？", askId: "ask-1", choices: [{ id: "a", label: "A", default: true }], confirmKind: "choice", question: { title: "要用哪個方案？" }, allowNote: false, askedAt: day(1) }, "awaitingItem").length === 0 &&
+		valid({ project: "shop", id: "add-cart", kind: "question", reqKind: "task", title: "要用哪個方案？", env: "", url: "", askId: "ask-1", choices: [{ id: "a", label: "A", default: true }] }, "awaitingItem").length > 0 &&
 		valid({ project: "shop", id: "add-cart", kind: "something-new", reqKind: "requirement", title: "t", env: "staging", url: "u" }, "awaitingItem").length === 0 &&
 		valid({ project: "shop", id: "add-cart", kind: "verify", title: "t", env: "staging", url: "u" }, "awaitingItem").some((e) => e.includes("reqKind")) &&
 		valid({ project: "shop", id: "add-cart", kind: 3, reqKind: "requirement", title: "t", env: "staging", url: "u" }, "awaitingItem").length > 0,
@@ -376,8 +381,15 @@ const errorCases = [
 	[["events", "--since-seq", "abc"], "usage", 2],
 	[["events", "--since-seq", "1", "--since", "2026-12-01"], "usage", 2],
 	[["status", "--since-seq", "1"], "usage", 2],
-	[["dispatch", "--project", "shop"], "unsupported", 5],
-	[["decide", "verify", "shop/cart-two-prs"], "unsupported", 5],
+	[["dispatch", "--project", "shop"], "unauthorized", 7], // implemented (S4b b7): the token first, and this office is not paired
+	[["report"], "unsupported", 5], // not implemented (S5)
+	// the token before anything else (S4b f1): with none, even flags this protocol does not know are unauthorized
+	[["answer", "x", "--bogus"], "unauthorized", 7],
+	[["answer", "x", "--reason", "r", "--expect", "e".repeat(64)], "unauthorized", 7],
+	[["dispatch", "--project", "shop", "--key", "k-0000-0001", "--choice", "a"], "unauthorized", 7],
+	[["decide", "kill", "shop/x", "--policy", "auto"], "unauthorized", 7],
+	[["--protocol", "1", "answer", "x", "--bogus"], "unauthorized", 7],
+	[["decide", "verify", "shop/cart-two-prs"], "unauthorized", 7], // implemented (S4b b6): the token first, and this office is not paired
 ];
 for (const [args, kind, code] of errorCases) {
 	const r = cli(...args);
@@ -576,5 +588,442 @@ check("--follow: the finished line once, then the next seq", show(all6.map((e) =
 check("--follow output passes the schema", all6.every((e) => valid(e, "event").length === 0) && resumed.length === 2);
 f2.child.kill("SIGTERM");
 await f2.exited;
+
+// --- engine pair: atrium's token, kept as its sha256 only (S4b b3) --------------------------------------------
+{
+	const DATA = `${T}/pair-data`;
+	rmSync(DATA, { recursive: true, force: true });
+	const AUTH = `${DATA}/engine-auth`;
+	// everything of this office under DATA (the ledger too), so the grep below covers it all
+	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "PI_ATRIUM_LEDGER")), PI_ATRIUM_DATA: DATA };
+	const pairCli = (input, ...args) => {
+		const r = spawnSync(join(REPO, "bin/pi-atrium"), ["engine", "pair", ...args], { encoding: "utf8", env, input });
+		let json;
+		let err;
+		try {
+			json = r.stdout.trim() ? JSON.parse(r.stdout) : undefined;
+		} catch {}
+		try {
+			err = r.stderr.trim() ? JSON.parse(r.stderr) : undefined;
+		} catch {}
+		return { code: r.status, stdout: r.stdout, json, err };
+	};
+	const unauthorized = (r) => r.code === 7 && r.stdout === "" && r.err?.error?.kind === "unauthorized" && valid(r.err, "error").length === 0;
+	const token = (n) => createHash("sha256").update(`token-${n}`).digest("hex"); // 64 hex, as the hub makes
+	const [A, B, C] = [token(1), token(2), token(3)];
+	const infoPaired = () => JSON.parse(spawnSync(join(REPO, "bin/pi-atrium"), ["engine", "info"], { encoding: "utf8", env }).stdout);
+
+	const before = infoPaired();
+	check("engine info before pairing: paired false, schema; no write subcommand in capabilities", before.paired === false && valid(before, "engineInfoOutput").length === 0 && show(before.capabilities) === show(["status", "board", "req", "events"]), show(before));
+	const argvToken = pairCli("", A);
+	check("engine pair with the token in argv: unauthorized, exit 7, nothing stored", unauthorized(argvToken) && !existsSync(`${AUTH}/token.sha256`), show(argvToken));
+	const envToken = spawnSync(join(REPO, "bin/pi-atrium"), ["engine", "pair"], { encoding: "utf8", env: { ...env, PI_ATRIUM_ENGINE_TOKEN: A }, input: "" });
+	check("engine pair with the token in the environment: unauthorized, exit 7", envToken.status === 7 && JSON.parse(envToken.stderr).error.kind === "unauthorized" && !existsSync(`${AUTH}/token.sha256`), envToken.stderr);
+	const noToken = pairCli("");
+	check("engine pair without a token on stdin: unauthorized, exit 7, nothing stored", unauthorized(noToken) && !existsSync(`${AUTH}/token.sha256`), show(noToken));
+	const badToken = pairCli("not-a-token\n");
+	check("engine pair with a token that is not 64 hex: usage, exit 2, nothing stored", badToken.code === 2 && badToken.err?.error?.kind === "usage" && !existsSync(`${AUTH}/token.sha256`), show(badToken));
+	const first = pairCli(`${A}\n`);
+	check("engine pair the first time: exit 0, paired, the token's fingerprint (8 hex)", first.code === 0 && first.json?.paired === true && first.json.fingerprint === createHash("sha256").update(A).digest("hex").slice(0, 8), show(first));
+	check("engine info after pairing: paired true, the write subcommands listed (S4b b6, b7)", infoPaired().paired === true && show(infoPaired().capabilities) === show(["status", "board", "req", "events", "answer", "decide", "dispatch"]), show(infoPaired()));
+	check("engine pair's output: pairOutput (both checkers)", valid(first.json, "pairOutput").length === 0 && tbValid(first.json, "pairOutput"), show(valid(first.json, "pairOutput")));
+	check("pairOutput: refuses a fingerprint that is not 8 lowercase hex, or paired false", !tbValid({ ...first.json, fingerprint: "ABCDEF12" }, "pairOutput") && valid({ ...first.json, paired: false }, "pairOutput").length > 0);
+	const second = pairCli(`${A}\n`);
+	check("engine pair a second time (even with the same token): unauthorized, exit 7", unauthorized(second), show(second));
+	const third = pairCli(`${B}\n`);
+	check("engine pair a second time with another token: unauthorized, exit 7, the hash unchanged", unauthorized(third) && readFileSync(`${AUTH}/token.sha256`, "utf8").trim() === createHash("sha256").update(A).digest("hex"), show(third));
+	const mode = (p) => (statSync(p).mode & 0o777).toString(8);
+	check("the hash: the folder 0700, the file 0600", mode(AUTH) === "700" && mode(`${AUTH}/token.sha256`) === "600", `${mode(AUTH)} ${mode(`${AUTH}/token.sha256`)}`);
+
+	const noOld = pairCli(`\n${B}\n`, "--rotate");
+	check("engine pair --rotate without the token in use: unauthorized, exit 7", unauthorized(noOld), show(noOld));
+	const wrongOld = pairCli(`${C}\n${B}\n`, "--rotate");
+	check("engine pair --rotate with a wrong token in use: unauthorized, exit 7, the hash unchanged", unauthorized(wrongOld) && readFileSync(`${AUTH}/token.sha256`, "utf8").trim() === createHash("sha256").update(A).digest("hex"), show(wrongOld));
+	const rotated = pairCli(`${A}\n${B}\n`, "--rotate");
+	check("engine pair --rotate with the token in use: exit 0, the new token's fingerprint", rotated.code === 0 && rotated.json?.fingerprint === createHash("sha256").update(B).digest("hex").slice(0, 8), show(rotated));
+	check("engine pair --rotate's output: pairOutput (both checkers)", valid(rotated.json, "pairOutput").length === 0 && tbValid(rotated.json, "pairOutput"), show(valid(rotated.json, "pairOutput")));
+	const oldAgain = pairCli(`${A}\n${C}\n`, "--rotate");
+	check("after rotating, the old token no longer works (unauthorized, exit 7)", unauthorized(oldAgain), show(oldAgain));
+	const newWorks = pairCli(`${B}\n${C}\n`, "--rotate");
+	check("after rotating, the new token works", newWorks.code === 0 && mode(AUTH) === "700" && mode(`${AUTH}/token.sha256`) === "600", show(newWorks));
+	const argvRotate = pairCli(`${C}\n${A}\n`, "--rotate", C);
+	check("engine pair --rotate with a token in argv: unauthorized, exit 7", unauthorized(argvRotate), show(argvRotate));
+
+	const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]));
+	const leaked = files(DATA).filter((f) => [A, B, C].some((t) => readFileSync(f, "utf8").includes(t)));
+	const grep = spawnSync("grep", ["-rl", "-e", A, "-e", B, "-e", C, DATA], { encoding: "utf8" });
+	check("no file under DATA holds a token (grep -r finds none)", !leaked.length && grep.status === 1 && grep.stdout === "", show({ leaked, grep: grep.stdout }));
+	const ledger = files(`${DATA}/ledger`).flatMap((f) => readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))).filter((e) => e.type === "engine-auth");
+	check(
+		"the ledger: engine-auth for every pair, rotate and failure, with 8-hex fingerprints only",
+		show(ledger.map((e) => [e.action, e.decision])) ===
+			show([["argv", "denied"], ["env", "denied"], ["pair", "denied"], ["pair", "denied"], ["pair", "paired"], ["pair", "denied"], ["pair", "denied"], ["rotate", "denied"], ["rotate", "denied"], ["rotate", "rotated"], ["rotate", "denied"], ["rotate", "rotated"], ["argv", "denied"]]) &&
+			ledger.every((e) => e.fingerprint === null || /^[0-9a-f]{8}$/.test(e.fingerprint)),
+		show(ledger),
+	);
+	const kinds = SCHEMA.$defs.error.properties.error.properties.kind.enum ?? [];
+	check("schema: the error kinds include unauthorized, conflict, refused (and the old ones)", ["usage", "not_found", "protocol", "unsupported", "config_missing", "unauthorized", "conflict", "refused", "io", "internal"].every((k) => kinds.includes(k)), show(kinds));
+	const doc = readFileSync(join(REPO, "docs/engine-protocol.md"), "utf8");
+	check("engine-protocol.md: the exit table has unauthorized 7, conflict 8, refused 9", /^\| `unauthorized` \| 7 \|/m.test(doc) && /^\| `conflict` \| 8 \|/m.test(doc) && /^\| `refused` \| 9 \|/m.test(doc));
+}
+
+// --- questions: the open asks in status, attention and events; answers with no source (S4b b5) -------------
+{
+	const { FileStore } = await import("../extensions/lib/flow-store.ts");
+	const { initialState, step } = await import("../packages/provenflow/src/step.ts");
+	const bridge = await import("../extensions/lib/ask-bridge.ts");
+	const FLOW = `${T}/q-flow`;
+	const QSTATE = `${T}/q-state`;
+	rmSync(FLOW, { recursive: true, force: true });
+	rmSync(QSTATE, { recursive: true, force: true });
+	const store = new FileStore(FLOW);
+	let at = 0;
+	/** One command into the flow store, as pi-atrium (or another process) commits it; the reply's data. */
+	const command = async (type, by, payload) => {
+		const { state, rev } = await store.load();
+		const now = `2026-12-09T10:00:0${at++}.000Z`;
+		const out = step(state ?? initialState(), { type, at: now, by, cmdId: `c${at}`, payload }, { now, newId: (p) => `${p}-q${at}` });
+		if (!out.reply.ok || !(await store.commit({ state: out.state, events: out.events, at: now, expectRev: rev })).ok) throw new Error(show(out.reply));
+		return out.reply.data;
+	};
+	const HOST = { kind: "host", name: "pi-atrium" };
+	const choices = [{ id: "approve", label: "同意", risk: "會開 prod PR", default: true }, { id: "deny", label: "拒絕" }];
+	const onReq = (await command("ask.open", HOST, { kind: "open_pr", title: "開 prod PR", detail: "shop cart-two-prs\n第二行", choices, subject: { project: "shop", req: "cart-two-prs" } })).id;
+	const onProject = (await command("ask.open", HOST, { kind: "approve_flow", title: "核准 shop 的流程", choices: [{ id: "approve", label: "同意" }, { id: "deny", label: "拒絕" }], subject: { project: "shop" } })).id;
+	const onEngine = (await command("ask.open", HOST, { kind: "choice", title: "要用哪個方案？", detail: "A 或 B", choices: [{ id: "a", label: "A" }, { id: "b", label: "B" }], allowNote: true })).id;
+	const qEnv = { ...process.env, PI_ATRIUM_FLOW: FLOW, PI_ATRIUM_STATE: QSTATE };
+	const qcli = (...args) => {
+		const r = spawnSync(join(REPO, "bin/pi-atrium"), args, { encoding: "utf8", env: qEnv });
+		return { code: r.status, json: r.stdout.trim() ? JSON.parse(r.stdout) : undefined, stderr: r.stderr };
+	};
+
+	const s = qcli("status");
+	const items = s.json?.awaiting.items ?? [];
+	const qs = items.filter((i) => i.kind === "question");
+	check("status with open asks: exit 0, schema (and TypeBox agrees)", s.code === 0 && valid(s.json, "statusOutput").length === 0 && tbValid(s.json, "statusOutput"), s.stderr + show(valid(s.json, "statusOutput")));
+	check("status with open asks: awaiting.count === awaiting.items.length (the PRs and the questions)", s.json.awaiting.count === items.length && qs.length === 3 && items.length === qs.length + items.filter((i) => i.kind === "verify").length, show(s.json.awaiting));
+	check("status: the PRs first, then the questions, oldest ask first", show(items.map((i) => i.kind)) === show([...items.filter((i) => i.kind === "verify").map(() => "verify"), "question", "question", "question"]) && show(qs.map((q) => q.askId)) === show([onReq, onProject, onEngine]));
+	const [qReq, qProject, qEngine] = qs;
+	check(
+		"question on a requirement: project and id are the requirement's, every field of the ask (risk and default when the choice has them)",
+		show(qReq) ===
+			show({
+				project: "shop", id: "cart-two-prs", kind: "question", title: "開 prod PR", askId: onReq, choices, confirmKind: "open_pr",
+				question: { title: "開 prod PR", detail: "shop cart-two-prs\n第二行" }, allowNote: false, askedAt: "2026-12-09T10:00:00.000Z",
+			}),
+		show(qReq),
+	);
+	check(
+		"question on a project with no requirement: id _project; an ask with no detail has none (not an empty string)",
+		show(qProject) ===
+			show({
+				project: "shop", id: "_project", kind: "question", title: "核准 shop 的流程", askId: onProject, choices: [{ id: "approve", label: "同意" }, { id: "deny", label: "拒絕" }],
+				confirmKind: "approve_flow", question: { title: "核准 shop 的流程" }, allowNote: false, askedAt: "2026-12-09T10:00:01.000Z",
+			}),
+		show(qProject),
+	);
+	check("question on no project: project and id _engine; allowNote as the ask says", qEngine.project === "_engine" && qEngine.id === "_engine" && qEngine.allowNote === true && qEngine.confirmKind === "choice", show(qEngine));
+	check("question items: no env, no url, no reqKind", qs.every((q) => !("env" in q) && !("url" in q) && !("reqKind" in q)), show(qs));
+	check(
+		"schema: a question without its ask's fields, or with env or url (even empty), is refused; a verify without env is refused",
+		valid({ ...qEngine, env: "" }, "awaitingItem").length > 0 && valid({ ...qEngine, url: "u" }, "awaitingItem").length > 0 && valid({ ...qEngine, askId: undefined, confirmKind: undefined }, "awaitingItem").length > 0 &&
+			!tbValid({ protocol: 1, generatedAt: day(1), eventsSeq: 0, awaiting: { count: 1, limit: null, items: [{ ...qEngine, env: "" }] }, attention: [], requirements: [] }, "statusOutput") &&
+			valid({ project: "shop", id: "add-cart", kind: "verify", reqKind: "requirement", title: "t", url: "u" }, "awaitingItem").some((e) => e.includes("env")) &&
+			valid({ ...qReq, id: "_nope" }, "awaitingItem").length > 0,
+	);
+	const qAtt = s.json.attention.find((a) => a.kind === "question");
+	check(
+		"attention: kind question right after verify, one item per ask, its place, title and the first line of its detail",
+		s.json.attention[0]?.kind === "verify" && s.json.attention[1] === qAtt &&
+			show(qAtt.items) === show([
+				{ project: "shop", id: "cart-two-prs", title: "開 prod PR", detail: "shop cart-two-prs" },
+				{ project: "shop", id: "_project", title: "核准 shop 的流程", detail: "" },
+				{ project: "_engine", id: "_engine", title: "要用哪個方案？", detail: "A 或 B" },
+			]),
+		show(s.json.attention),
+	);
+
+	// answers: with a source (the dialog's ask-dialog, a token-checked engine-decision), and with none
+	const ledgerLine = (r) => appendFileSync(`${T}/ledger/2026-12.jsonl`, `${show({ ts: "2026-12-09T10:00:00.000Z", ...r })}\n`);
+	mkdirSync(`${T}/ledger`, { recursive: true });
+	ledgerLine({ type: "ask-dialog", askId: onReq, choice: "approve" });
+	await command("ask.answer", { kind: "person" }, { id: onReq, choice: "approve" });
+	ledgerLine({ type: "engine-decision", askId: onProject, choice: "approve" });
+	await command("ask.answer", { kind: "person" }, { id: onProject, choice: "approve" });
+	ledgerLine({ type: "engine-decision", askId: onEngine, choice: "a" }); // a source for another choice
+	await command("ask.answer", { kind: "person" }, { id: onEngine, choice: "b" });
+	const hosted = (await command("ask.open", HOST, { kind: "open_pr", title: "開 staging PR", choices, subject: { project: "shop", req: "half-verified" }, autoPolicies: ["auto-staging-pr"] })).id;
+	await command("ask.autoAnswer", HOST, { id: hosted, choice: "approve", policy: "auto-staging-pr" });
+	const a = qcli("status");
+	const blocked = a.json?.attention.find((x) => x.kind === "blocked");
+	check(
+		"an answer by the person with no source (no ask-dialog, no engine-decision for that choice) is listed as blocked; answers with one, and the host's under a policy, are not",
+		a.code === 0 && valid(a.json, "statusOutput").length === 0 &&
+			show(blocked?.items.filter((i) => i.detail.startsWith("來源不明的回答"))) ===
+				show([{ project: "_engine", id: "_engine", title: "要用哪個方案？", detail: `來源不明的回答：b（${onEngine}，2026-12-09T10:00:05.000Z）` }]),
+		show(a.json?.attention),
+	);
+	check("after the answers: no question left, count === items.length again", a.json.awaiting.items.every((i) => i.kind === "verify") && a.json.awaiting.count === a.json.awaiting.items.length && !a.json.attention.some((x) => x.kind === "question"), show(a.json.awaiting));
+	mkdirSync(QSTATE, { recursive: true });
+	writeFileSync(`${QSTATE}/ask-sources-since`, "2026-12-09T10:00:06.000Z\n");
+	const since = qcli("status");
+	check("answers from before pi-atrium recorded sources (ask-sources-since) are not checked", !since.json.attention.some((x) => x.items.some((i) => i.detail.startsWith("來源不明的回答"))), show(since.json.attention));
+	rmSync(`${QSTATE}/ask-sources-since`);
+
+	// /status text: the first line still counts the PRs only, the questions are listed below
+	process.env.PI_ATRIUM_FLOW = FLOW;
+	await command("ask.open", HOST, { kind: "kill", title: "停掉 stuck-one", choices, subject: { project: "shop", req: "stuck-one" } });
+	const st2 = engine.engineStatus(listReqs());
+	const text2 = engine.renderAttention(st2);
+	check(
+		"/status text: 等你驗證 counts the PRs only; the questions are listed under their own heading",
+		text2.split("\n")[0] === `等你驗證：${st2.awaiting.items.filter((i) => i.kind === "verify").length}` && text2.includes("■ 等你回答的確認（1）\n  • [shop] stuck-one　停掉 stuck-one"),
+		text2,
+	);
+	delete process.env.PI_ATRIUM_FLOW;
+
+	// events: awaiting.changed when an ask opens, is answered or withdrawn (engine mode), count as status counts
+	const E = new FileStore(`${T}/q-flow-events`);
+	const prsNow = awaitingPrs(listReqs()).length;
+	const quietBefore = cli("status").json.eventsSeq;
+	await bridge.confirmVia({ hasUI: true, ui: { confirm: async () => true } }, "非引擎模式", "d", { kind: "choice", store: E });
+	check("not engine mode: an ask opened and answered adds no event (the events stay as before: test/fixtures/baseline)", cli("status").json.eventsSeq === quietBefore);
+	process.env.PI_ATRIUM_ENGINE = "1";
+	const seq0 = cli("status").json.eventsSeq;
+	const answered = await bridge.confirmVia({ hasUI: true, ui: { confirm: async () => true } }, "引擎模式", "d", { kind: "choice", store: E, pollMs: 20 });
+	const cancelled = await bridge.confirmVia({ hasUI: false, ui: { confirm: async () => false } }, "撤回", "d", { kind: "choice", store: E, pollMs: 20, signal: AbortSignal.timeout(100) });
+	delete process.env.PI_ATRIUM_ENGINE;
+	const ev = cli("events", "--since-seq", String(seq0));
+	const lines = ev.stdout.trim().split("\n").map((l) => JSON.parse(l));
+	check(
+		"engine mode: awaiting.changed when the ask opens, is answered, opens, is withdrawn; count = PRs + open asks; the same events.jsonl, seq consecutive, schema",
+		answered.ok && cancelled.ended === "cancelled" &&
+			show(lines.map((e) => [e.type, e.count, e.limit])) === show([["awaiting.changed", prsNow + 1, null], ["awaiting.changed", prsNow, null], ["awaiting.changed", prsNow + 1, null], ["awaiting.changed", prsNow, null]]) &&
+			lines.every((e, i) => e.seq === seq0 + i + 1 && valid(e, "event").length === 0),
+		ev.stdout,
+	);
+	const sourced = readdirSync(`${T}/ledger`).flatMap((f) => readFileSync(`${T}/ledger/${f}`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))).filter((r) => r.type === "ask-dialog" && r.askId === answered.askId);
+	check("the dialog's answer leaves its source in the ledger (ask-dialog, askId, choice)", sourced.length === 1 && sourced[0].choice === "approve", show(sourced));
+
+	// the protocol doc, word for word against what status gives
+	const doc = readFileSync(join(REPO, "docs/engine-protocol.md"), "utf8");
+	const statusDoc = doc.slice(doc.indexOf("### `status`"));
+	const example = JSON.parse(statusDoc.slice(statusDoc.indexOf("```json") + 7, statusDoc.indexOf("```", statusDoc.indexOf("```json") + 7)));
+	const docQuestion = example.awaiting.items.find((i) => i.kind === "question");
+	check(
+		"engine-protocol.md's status example: valid (but its requirements placeholder), count === items.length, its question has the fields status gives, in the same order",
+		valid({ ...example, requirements: [] }, "statusOutput").length === 0 && example.awaiting.count === example.awaiting.items.length &&
+			show(Object.keys(docQuestion)) === show(Object.keys(qReq)) && show(Object.keys(docQuestion.question)) === show(Object.keys(qReq.question)) &&
+			show(example.attention.map((x) => x.kind)) === show(["verify", "question"]),
+		show({ doc: Object.keys(docQuestion), status: Object.keys(qReq), errs: valid({ ...example, requirements: [] }, "statusOutput") }),
+	);
+	const fieldTable = statusDoc.slice(statusDoc.indexOf("| 欄位 | `verify` | `question` |"), statusDoc.indexOf("提問的 `project` 和 `id`"));
+	check(
+		"engine-protocol.md: the field table has a row for every field of a question item, and the attention table and blocked format are the ones status gives",
+		Object.keys(qReq).every((k) => fieldTable.includes(`\`${k}\``)) && statusDoc.includes("| `question` | 提問等你回答") && statusDoc.includes("`來源不明的回答：<choice>（<askId>，<回答時間>）`") &&
+			statusDoc.includes('| `"_engine"` | `"_engine"` |') && statusDoc.includes('| 那個專案 | `"_project"` |') && doc.includes("**上限只算等驗證的 PR，不算提問**"),
+	);
+}
+
+// --- dispatch: the front end hands a request over, once per --key (S4b b7) -------------------------------------
+{
+	const WD = `${T}/dispatch-data`;
+	const PROJ = `${T}/dispatch-projects`;
+	const HCD = `${T}/dispatch-hc`;
+	for (const d of [WD, PROJ, HCD]) rmSync(d, { recursive: true, force: true });
+	mkdirSync(`${PROJ}/shop/.git`, { recursive: true });
+	mkdirSync(`${HCD}/bin`, { recursive: true });
+	// a fake hc: send finds nobody (not_found), run does what HCD/mode says (ok, or an error kind); every call logged
+	writeFileSync(
+		`${HCD}/bin/hc`,
+		`#!/bin/sh\nprintf '%s\\0' "$@" >> ${HCD}/log; printf '\\036' >> ${HCD}/log\nmode=$(cat ${HCD}/mode 2>/dev/null || echo ok)\ncase "$1" in\n send) echo '{"error":{"hint":"x","kind":"not_found","message":"no terminal"}}' >&2; exit 3;;\n run) [ "$mode" = ok ] && { echo '{"id":"t9"}'; exit 0; }; echo "{\\"error\\":{\\"hint\\":\\"x\\",\\"kind\\":\\"$mode\\",\\"message\\":\\"hc says $mode\\"}}" >&2; exit 4;;\nesac\n`,
+	);
+	chmodSync(`${HCD}/bin/hc`, 0o755);
+	const TOKEN = "7".repeat(64);
+	const drop = ["PI_ATRIUM_BOARD", "PI_ATRIUM_LEDGER", "PI_ATRIUM_EVENTS", "PI_ATRIUM_FLOW", "PI_ATRIUM_STATE", "PI_ATRIUM_CONFIG"];
+	const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !drop.includes(k)));
+	const env = { ...base, PI_ATRIUM_DATA: WD, PI_ATRIUM_PROJECTS_ROOT: PROJ, PI_ATRIUM_OFFICE: "office-7f3a", PATH: `${HCD}/bin:${process.env.PATH}` };
+	const dcli = (args, input, extra = {}) => {
+		const r = spawnSync(join(REPO, "bin/pi-atrium"), args, { encoding: "utf8", env: { ...env, ...extra }, input });
+		let json;
+		let err;
+		try {
+			json = r.stdout.trim() ? JSON.parse(r.stdout) : undefined;
+		} catch {}
+		try {
+			err = r.stderr.trim() ? JSON.parse(r.stderr) : undefined;
+		} catch {}
+		return { code: r.status, stdout: r.stdout, json, err };
+	};
+	const hcCalls = () => (existsSync(`${HCD}/log`) ? readFileSync(`${HCD}/log`, "utf8").split("\x1e").filter(Boolean).map((l) => l.split("\0").filter(Boolean)) : []);
+	const reqsOf = (project) => (existsSync(`${WD}/board/${project}`) ? readdirSync(`${WD}/board/${project}`).filter((f) => f.endsWith(".json")) : []);
+	const keys = () => (existsSync(`${WD}/atrium-state/dispatch-keys`) ? readdirSync(`${WD}/atrium-state/dispatch-keys`).length : 0);
+	const body = "購物車\n  要能結帳\n";
+
+	const noToken = dcli(["dispatch", "--project", "shop", "--key", "k-0000-0001"], body);
+	const wrong = dcli(["dispatch", "--project", "shop", "--key", "k-0000-0001"], `${"8".repeat(64)}\n${body}`);
+	check("dispatch without the token, or not paired: unauthorized 7, nothing on stdout, nothing created, no hc call", noToken.code === 7 && wrong.code === 7 && wrong.stdout === "" && !reqsOf("shop").length && !keys() && !hcCalls().length, show([noToken, wrong]));
+	dcli(["engine", "pair"], `${TOKEN}\n`);
+	check("engine info: dispatch listed once paired", show(dcli(["engine", "info"]).json.capabilities) === show(["status", "board", "req", "events", "answer", "decide", "dispatch"]));
+
+	// the same wrong arguments: unauthorized without the token (or with a wrong one), usage once it is right
+	const BAD_ARGS = [
+		["answer", "x", "--bogus"],
+		["answer", "x", "--reason", "r", "--expect", "e".repeat(64)],
+		["dispatch", "--project", "shop", "--key", "k-9999-0001", "--choice", "a"],
+		["decide", "kill", "shop/x", "--policy", "auto"],
+	];
+	const badArgs = BAD_ARGS.map((a) => ({ a, none: dcli(a, ""), wrong: dcli(a, `${"8".repeat(64)}\nx\n`), right: dcli(a, `${TOKEN}\nx\n`) }));
+	check(
+		"the token before the arguments: no token or a wrong one is unauthorized 7 even with bad arguments; the right token, then usage 2",
+		badArgs.every((r) => r.none.code === 7 && r.none.err?.error?.kind === "unauthorized" && r.wrong.code === 7 && r.right.code === 2 && r.right.err?.error?.kind === "usage" && r.right.stdout === "") && !keys(),
+		show(badArgs.map((r) => [r.a.join(" "), r.none.code, r.wrong.code, r.right.code])),
+	);
+	const first = dcli(["dispatch", "--project", "shop", "--key", "k-0000-0001", "--id", "cart-one"], `${TOKEN}\n${body}`);
+	const r1 = JSON.parse(readFileSync(`${WD}/board/shop/cart-one.json`, "utf8"));
+	const calls1 = hcCalls();
+	const run1 = calls1.find((c) => c[0] === "run");
+	check(
+		"dispatch: exit 0, { protocol, project, id, owner } with the office's prefix; schema",
+		first.code === 0 && show(first.json) === show({ protocol: 1, project: "shop", id: "cart-one", owner: "office-7f3a-owner-shop" }) && valid(first.json, "dispatchOutput").length === 0 && tbValid(first.json, "dispatchOutput"),
+		show(first),
+	);
+	check(
+		"dispatch: the requirement queued on the board, its owner the office's owner",
+		r1.status === "queued" && r1.owner === "office-7f3a-owner-shop" && r1.projectPath === `${PROJ}/shop` && r1.title === "購物車" && r1.history.length === 1 && r1.history[0].note === "atrium 交派",
+		show(r1),
+	);
+	check(
+		"dispatch: the owner told (hc send), then started with hc run … -- env PI_ATRIUM_ENGINE=1 <this office's settings> pi-owner <the request, as given>",
+		calls1.length === 2 && calls1[0][0] === "send" && calls1[0][1] === "office-7f3a-owner-shop" && run1 &&
+			show(run1.slice(0, 10)) === show(["run", "--json", "--bg", "--outlive-parent", "--no-parent", "--name", "office-7f3a-owner-shop", "--cwd", `${PROJ}/shop`, "--"]) &&
+			run1[10] === "env" && run1[11] === "PI_ATRIUM_ENGINE=1" && run1.includes(`PI_ATRIUM_DATA=${WD}`) && run1.includes("PI_ATRIUM_OFFICE=office-7f3a") &&
+			run1.at(-2) === join(REPO, "bin/pi-owner") && run1.at(-1).includes("需求 id 請用 cart-one") && run1.at(-1).endsWith(`\n\n${body.trimEnd()}`),
+		show(calls1),
+	);
+	const again = dcli(["dispatch", "--project", "shop", "--key", "k-0000-0001", "--id", "something-else"], `${TOKEN}\n另一段內文\n`);
+	check(
+		"the same --key again: the same { project, id, owner }, exit 0; one requirement, the owner started once",
+		again.code === 0 && show(again.json) === show(first.json) && show(reqsOf("shop")) === show(["cart-one.json"]) && hcCalls().length === calls1.length,
+		show({ again, reqs: reqsOf("shop"), calls: hcCalls().length }),
+	);
+	const taken = dcli(["dispatch", "--project", "shop", "--key", "k-0000-0002", "--id", "cart-one", "--title", "結帳頁"], `${TOKEN}\n${body}`);
+	check("--id is only a suggestion: taken, so the engine names it (the output says which)", taken.code === 0 && taken.json.id !== "cart-one" && /^\d{8}-/.test(taken.json.id) && reqsOf("shop").length === 2, show(taken));
+
+	// the owner cannot be started: the requirement stays, exit 0, owner null and ownerError
+	writeFileSync(`${HCD}/mode`, "spawn_failed");
+	const failed = dcli(["dispatch", "--project", "shop", "--key", "k-0000-0003", "--title", "失敗"], `${TOKEN}\n${body}`);
+	check(
+		"the owner fails to start: exit 0, the requirement made, owner null, ownerError { kind as hc says, message, retryable }; schema",
+		failed.code === 0 && failed.json.owner === null && show(failed.json.ownerError) === show({ kind: "spawn_failed", message: "hc says spawn_failed", retryable: true }) &&
+			existsSync(`${WD}/board/shop/${failed.json.id}.json`) && valid(failed.json, "dispatchOutput").length === 0 && tbValid(failed.json, "dispatchOutput"),
+		show(failed),
+	);
+	const n = hcCalls().length;
+	const failedAgain = dcli(["dispatch", "--project", "shop", "--key", "k-0000-0003"], `${TOKEN}\n${body}`);
+	check("...the same --key again: the same answer, no new requirement, hc not called again", show(failedAgain.json) === show(failed.json) && hcCalls().length === n && reqsOf("shop").length === 3, show(failedAgain));
+	writeFileSync(`${HCD}/mode`, "invalid_params");
+	const invalid = dcli(["dispatch", "--project", "shop", "--key", "k-0000-0004"], `${TOKEN}\n${body}`);
+	const noHc = dcli(["dispatch", "--project", "shop", "--key", "k-0000-0005"], `${TOKEN}\n${body}`, { PATH: `${dirname(process.execPath)}:/usr/bin:/bin` });
+	check(
+		"ownerError: hc refusing what was asked is not retryable; hc not there at all is unavailable, retryable",
+		invalid.json?.ownerError?.kind === "invalid_params" && invalid.json.ownerError.retryable === false && noHc.code === 0 && noHc.json?.owner === null && noHc.json.ownerError?.kind === "unavailable" && noHc.json.ownerError.retryable === true,
+		show({ invalid, noHc }),
+	);
+	writeFileSync(`${HCD}/mode`, "ok");
+
+	// failing before the requirement exists: an error as usual, nothing on stdout, the key let go
+	const keysBefore = keys();
+	const nope = dcli(["dispatch", "--project", "nope", "--key", "k-0000-0006"], `${TOKEN}\n${body}`);
+	const empty = dcli(["dispatch", "--project", "shop", "--key", "k-0000-0007"], `${TOKEN}\n`);
+	const noKey = dcli(["dispatch", "--project", "shop"], `${TOKEN}\n${body}`);
+	const both = dcli(["dispatch", "--project", "shop", "--task", "--key", "k-0000-0008"], `${TOKEN}\n${body}`);
+	check(
+		"failing before the requirement exists (no such project, no request, no --key, --project and --task): the error, nothing on stdout, no key kept",
+		nope.code === 3 && nope.err?.error?.kind === "not_found" && nope.stdout === "" && empty.code === 2 && empty.stdout === "" && noKey.code === 2 && both.code === 2 && keys() === keysBefore &&
+			[nope, empty, noKey, both].every((x) => valid(x.err, "error").length === 0),
+		show({ nope, empty, noKey, both }),
+	);
+	mkdirSync(`${PROJ}/nope/.git`, { recursive: true });
+	const retried = dcli(["dispatch", "--project", "nope", "--key", "k-0000-0006"], `${TOKEN}\n${body}`);
+	check("...the same --key once it can work: dispatched", retried.code === 0 && retried.json.project === "nope" && reqsOf("nope").length === 1, show(retried));
+
+	// --task: a task as task_start makes it, its assistant started; a long name kept within herdr's 32 characters
+	const task = dcli(["dispatch", "--task", "--key", "k-0000-0009", "--title", "nas disk usage report"], `${TOKEN}\n看一下 NAS 的磁碟\n`);
+	const t = task.json && JSON.parse(readFileSync(`${WD}/board/_tasks/${task.json.id}.json`, "utf8"));
+	const runT = hcCalls().filter((c) => c[0] === "run").at(-1);
+	check(
+		"dispatch --task: the task on the board (implementing) with its TASK.md; the assistant started with pi-assistant; a name over 32 characters shortened",
+		task.code === 0 && task.json.project === "_tasks" && t.type === "task" && t.status === "implementing" && t.owner === task.json.owner && task.json.owner.length <= 32 && task.json.owner.startsWith("office-7f3a-a-") &&
+			existsSync(`${WD}/tasks/${task.json.id}/TASK.md`) && runT.at(-2) === join(REPO, "bin/pi-assistant") && runT[runT.indexOf("--name") + 1] === task.json.owner,
+		show({ task, t, runT }),
+	);
+	const dl = readdirSync(`${WD}/ledger`).flatMap((f) => readFileSync(`${WD}/ledger/${f}`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))).filter((e) => e.type === "engine-dispatch");
+	check("the ledger: one engine-dispatch per requirement made (not for a key sent again), from atrium, with the token's fingerprint", dl.length === 7 && dl.every((e) => e.source === "atrium" && /^[0-9a-f]{8}$/.test(e.fingerprint)), show(dl));
+}
+
+// --- the token's hash and its folder as pi-atrium leaves them, or no write at all (S4b P4) -----------------------
+//     a link, a second name (nlink 2), a looser mode or a folder that is a link: unauthorized 7 for answer, decide,
+//     dispatch and pair --rotate, the reason in the ledger; put back, all of them work again. The same OS user can
+//     still write a new hash in place: that waits for the sandbox (README, "引擎模式").
+{
+	const DATA = `${T}/p4-data`;
+	rmSync(DATA, { recursive: true, force: true });
+	const AUTH = `${DATA}/engine-auth`;
+	const HASH = `${AUTH}/token.sha256`;
+	const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "PI_ATRIUM_LEDGER")), PI_ATRIUM_DATA: DATA };
+	const cli = (args, input) => {
+		const r = spawnSync(join(REPO, "bin/pi-atrium"), args, { encoding: "utf8", env, input });
+		let err;
+		try {
+			err = r.stderr.trim() ? JSON.parse(r.stderr) : undefined;
+		} catch {}
+		return { code: r.status, stdout: r.stdout, kind: err?.error?.kind };
+	};
+	const tok = (n) => createHash("sha256").update(`p4-${n}`).digest("hex");
+	let current = tok(0);
+	check("P4: pair the first time", cli(["engine", "pair"], `${current}\n`).code === 0);
+	// each write subcommand with the token in use; the one that pairs again moves the token on
+	let n = 0;
+	const writes = () => ({
+		answer: cli(["answer", "no-such-ask", "--choice", "approve", "--expect", "e".repeat(64)], `${current}\n`),
+		decide: cli(["decide", "kill", "shop/no-such-req", "--reason", "p4"], `${current}\n`),
+		dispatch: cli(["dispatch", "--project", "no-such-project"], `${current}\nbody\n`),
+		rotate: cli(["engine", "pair", "--rotate"], `${current}\n${tok(++n)}\n`),
+	});
+	const ledgerReasons = () =>
+		readdirSync(`${DATA}/ledger`)
+			.flatMap((f) => readFileSync(`${DATA}/ledger/${f}`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)))
+			.filter((e) => e.type === "engine-auth" && e.decision === "denied")
+			.map((e) => e.reason);
+	const STATES = [
+		["token.sha256 a symlink", "file_symlink", () => (renameSync(HASH, `${DATA}/real.sha256`), symlinkSync(`${DATA}/real.sha256`, HASH)), () => (unlinkSync(HASH), renameSync(`${DATA}/real.sha256`, HASH))],
+		["token.sha256 with a second name (nlink 2)", "file_nlink", () => linkSync(HASH, `${DATA}/second.sha256`), () => unlinkSync(`${DATA}/second.sha256`)],
+		["token.sha256 chmod 0644", "file_mode", () => chmodSync(HASH, 0o644), () => chmodSync(HASH, 0o600)],
+		["engine-auth a symlink to a folder", "dir_symlink", () => (renameSync(AUTH, `${DATA}/real-auth`), symlinkSync(`${DATA}/real-auth`, AUTH)), () => (unlinkSync(AUTH), renameSync(`${DATA}/real-auth`, AUTH))],
+	];
+	for (const [what, reason, spoil, mend] of STATES) {
+		const before = ledgerReasons().filter((r) => r === reason).length;
+		spoil();
+		const hash = readFileSync(HASH, "utf8");
+		const r = writes();
+		const all7 = Object.values(r).every((x) => x.code === 7 && x.kind === "unauthorized" && x.stdout === "");
+		check(`P4 ${what}: answer, decide, dispatch, pair --rotate all unauthorized 7`, all7, show(r));
+		check(`P4 ${what}: the hash unchanged, the reason (${reason}) in the ledger for each`, readFileSync(HASH, "utf8") === hash && ledgerReasons().filter((x) => x === reason).length - before === 4, show(ledgerReasons()));
+		mend();
+		const again = writes();
+		const usable = again.rotate.code === 0 && ["answer", "decide", "dispatch"].every((k) => again[k].code !== 7);
+		if (again.rotate.code === 0) current = tok(n);
+		check(`P4 ${what}, put back: pair --rotate works again, answer / decide / dispatch past the token check`, usable, show(again));
+	}
+	check("P4: pair (not --rotate) over a folder that is a link: unauthorized 7", (() => {
+		const D2 = `${T}/p4-data2`;
+		rmSync(D2, { recursive: true, force: true });
+		mkdirSync(`${D2}/elsewhere`, { recursive: true, mode: 0o700 });
+		symlinkSync(`${D2}/elsewhere`, `${D2}/engine-auth`);
+		const r = spawnSync(join(REPO, "bin/pi-atrium"), ["engine", "pair"], { encoding: "utf8", env: { ...env, PI_ATRIUM_DATA: D2 }, input: `${tok(99)}\n` });
+		return r.status === 7 && !existsSync(`${D2}/elsewhere/token.sha256`);
+	})());
+}
 
 process.exit(failures ? 1 : 0);

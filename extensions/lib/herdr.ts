@@ -20,10 +20,16 @@ export function dispatcherAddress(): string | undefined {
 }
 
 export function hcSend(pi: ExtensionAPI, to: string | undefined, text: string): string {
+	return hcSendWith((cmd, args, opts) => pi.exec(cmd, args, opts), to, text);
+}
+
+/** How hcSend runs `hc`: pi.exec in a session, a child process in bin/pi-atrium (lib/engine-write.ts). */
+export type Exec = (cmd: string, args: string[], opts: { timeout: number }) => Promise<{ code: number }>;
+
+export function hcSendWith(exec: Exec, to: string | undefined, text: string): string {
 	if (!to) return "（沒有可回報的對象：總管沒有在 herdr 裡執行）";
 	if (to === process.env.HC_TERMINAL_ID) return "";
-	void pi
-		.exec("hc", ["send", to, text], { timeout: 90_000 })
+	void exec("hc", ["send", to, text], { timeout: 90_000 })
 		.then((r) => appendLedger({ type: "report", to, ok: r.code === 0, text: text.slice(0, 200) }))
 		.catch(() => appendLedger({ type: "report", to, ok: false, text: text.slice(0, 200) }));
 	return `已回報給 ${to}`;

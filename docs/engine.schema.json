@@ -9,6 +9,16 @@
     "timestamp": { "type": "string", "format": "date-time" },
     "project": { "type": "string", "pattern": "^(_tasks|[a-z0-9][a-z0-9-]{0,47})$" },
     "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{2,63}$" },
+    "placeProject": {
+      "type": "string",
+      "pattern": "^(_tasks|_engine|[a-z0-9][a-z0-9-]{0,47})$",
+      "description": "what an awaiting or attention item is about: a project, or _engine for a question that belongs to no project"
+    },
+    "placeId": {
+      "type": "string",
+      "pattern": "^(_project|_engine|[a-z0-9][a-z0-9-]{2,63})$",
+      "description": "a requirement's id; for a question with no requirement: _project (it belongs to project), _engine (it belongs to no project)"
+    },
     "status": {
       "enum": ["queued", "planning", "plan_review", "implementing", "verifying", "in_pr", "delivered", "blocked", "done", "killed", "cancelled"]
     },
@@ -142,23 +152,23 @@
     },
     "awaitingItem": {
       "type": "object",
-      "required": ["project", "id", "kind", "reqKind", "title", "env", "url"],
+      "required": ["project", "id", "kind", "title"],
       "properties": {
-        "project": { "$ref": "#/$defs/project" },
-        "id": { "$ref": "#/$defs/id" },
+        "project": { "$ref": "#/$defs/placeProject" },
+        "id": { "$ref": "#/$defs/placeId" },
         "kind": {
           "type": "string",
-          "description": "Why it waits on the person, as atrium's attention[].kind (Need.kind); pi-atrium's own attention[].kind has other values (verify, overdue_experiment, accept, approve, plan_review, blocked), only verify is shared. verify is a value pi-atrium uses first; atrium's Need.kind does not have it yet. Values: verify (a PR to verify in an environment), plan (a plan or gate commands to approve), land (a merge), question (a choice or an answer; unanswered asks will be listed with this kind), stuck (stuck), refused (the host refused an action). Other values may appear: show the title. Until protocol 1 changed its meaning this field held the requirement kind, now reqKind.",
+          "description": "Why it waits on the person, as atrium's attention[].kind (Need.kind); pi-atrium's own attention[].kind has other values (verify, question, overdue_experiment, accept, approve, plan_review, blocked); verify and question are shared. verify is a value pi-atrium uses first; atrium's Need.kind does not have it yet. Values: verify (a PR to verify in an environment), plan (a plan or gate commands to approve), land (a merge), question (an ask in the flow store waiting for the person's answer), stuck (stuck), refused (the host refused an action). pi-atrium gives verify and question. Other values may appear: show the title. Until protocol 1 changed its meaning this field held the requirement kind, now reqKind.",
           "anyOf": [{ "enum": ["verify", "plan", "land", "question", "stuck", "refused"] }, { "type": "string" }]
         },
-        "reqKind": { "enum": ["requirement", "task"], "description": "the requirement's kind, as requirement.kind" },
-        "title": { "type": "string" },
-        "env": { "type": "string" },
-        "url": { "type": "string" },
-        "askId": { "type": "string", "description": "optional, for kind question: the ask it waits on (provenflow Ask.id)" },
+        "reqKind": { "enum": ["requirement", "task"], "description": "kind verify: the requirement's kind, as requirement.kind" },
+        "title": { "type": "string", "description": "verify: the requirement's title; question: the ask's title (as question.title)" },
+        "env": { "type": "string", "description": "kind verify only" },
+        "url": { "type": "string", "description": "kind verify only" },
+        "askId": { "type": "string", "description": "kind question: the ask it waits on (provenflow Ask.id)" },
         "choices": {
           "type": "array",
-          "description": "optional, for kind question: the ask's choices (provenflow Ask.choices)",
+          "description": "kind question: the ask's choices (provenflow Ask.choices); risk and default only when the ask has them",
           "items": {
             "type": "object",
             "required": ["id", "label"],
@@ -169,8 +179,30 @@
               "default": { "type": "boolean" }
             }
           }
+        },
+        "confirmKind": {
+          "description": "kind question: what is being confirmed (provenflow Ask.kind). Other values may appear: show question.title.",
+          "anyOf": [{ "enum": ["approve_plan", "approve_gate_cmds", "accept", "merge", "kill", "open_pr", "verify_env", "approve_stage", "approve_flow", "run_hook", "choice", "free_text"] }, { "type": "string" }]
+        },
+        "question": {
+          "type": "object",
+          "required": ["title"],
+          "description": "kind question: the ask's title, and its detail when it has one (absent, never an empty string, when it has none)",
+          "properties": { "title": { "type": "string" }, "detail": { "type": "string" } }
+        },
+        "allowNote": { "type": "boolean", "description": "kind question: whether a note may come with the answer" },
+        "askedAt": { "$ref": "#/$defs/timestamp", "description": "kind question: when the ask was opened" }
+      },
+      "allOf": [
+        { "if": { "properties": { "kind": { "const": "verify" } } }, "then": { "required": ["reqKind", "env", "url"] } },
+        {
+          "if": { "properties": { "kind": { "const": "question" } } },
+          "then": {
+            "required": ["askId", "choices", "confirmKind", "question", "allowNote", "askedAt"],
+            "not": { "anyOf": [{ "required": ["env"] }, { "required": ["url"] }] }
+          }
         }
-      }
+      ]
     },
     "limit": { "type": ["integer", "null"], "minimum": 1, "description": "Backpressure limit; null means no limit (the default)." },
 
@@ -186,18 +218,120 @@
           "properties": {
             "kind": {
               "type": "string",
-              "description": "usage (exit 2), not_found (3), protocol (4), unsupported (5), config_missing (6: PI_ATRIUM_ENV names a missing file), io (1), internal (1). Unknown kinds count as internal."
+              "enum": ["usage", "not_found", "protocol", "unsupported", "config_missing", "unauthorized", "conflict", "refused", "io", "internal"],
+              "description": "usage (exit 2), not_found (3), protocol (4), unsupported (5), config_missing (6: PI_ATRIUM_ENV names a missing file), unauthorized (7: not paired, a wrong token or none), conflict (8: answer / decide, see reason), refused (9: the core refused the answer, see reason), io (1), internal (1). Kinds may be added within protocol 1: a caller counts one it does not know as internal."
             },
-            "message": { "type": "string" }
-          }
+            "message": { "type": "string" },
+            "askId": { "type": "string", "description": "conflict, refused: the ask concerned (absent for no_open_ask)" },
+            "reason": {
+              "type": "string",
+              "description": "conflict: answered, withdrawn, no_open_ask, digest_mismatch. refused: the core's code, e.g. unknown_choice, note_required, note_not_allowed"
+            },
+            "answeredBy": { "enum": ["person", "host"], "description": "conflict answered: who answered (host: under a policy)" },
+            "choice": { "type": ["string", "null"], "description": "conflict answered: the choice given (null for a free_text answer)" },
+            "at": { "$ref": "#/$defs/timestamp", "description": "conflict answered: when" }
+          },
+          "allOf": [
+            {
+              "if": { "properties": { "kind": { "const": "conflict" } } },
+              "then": { "required": ["reason"], "properties": { "reason": { "enum": ["answered", "withdrawn", "no_open_ask", "digest_mismatch"] } } }
+            },
+            { "if": { "properties": { "kind": { "const": "refused" } } }, "then": { "required": ["reason"] } },
+            {
+              "if": { "required": ["reason"], "properties": { "kind": { "const": "conflict" }, "reason": { "const": "answered" } } },
+              "then": { "required": ["askId", "answeredBy", "choice", "at"] }
+            },
+            {
+              "if": { "required": ["reason"], "properties": { "kind": { "const": "conflict" }, "reason": { "enum": ["withdrawn", "digest_mismatch"] } } },
+              "then": { "required": ["askId"] }
+            }
+          ]
         }
       }
+    },
+
+    "pairOutput": {
+      "title": "stdout of `pi-atrium engine pair` (stdin: the token) and of `engine pair --rotate` (stdin: the token in use, then the new one)",
+      "type": "object",
+      "required": ["protocol", "paired", "fingerprint"],
+      "additionalProperties": false,
+      "properties": {
+        "protocol": { "$ref": "#/$defs/protocol" },
+        "paired": { "const": true },
+        "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{8}$", "description": "the first 8 hex of the sha256 of the token now paired (after --rotate: the new one), as the ledger's engine-auth and engine-decision records have it" }
+      }
+    },
+
+    "answerOutput": {
+      "title": "stdout of `pi-atrium answer <askId> [--choice <id>] [--note <text>] --expect <sha256>` (and of `decide … --expect`)",
+      "type": "object",
+      "required": ["protocol", "answered", "askId", "choice", "applied"],
+      "properties": {
+        "protocol": { "$ref": "#/$defs/protocol" },
+        "answered": { "const": true },
+        "askId": { "type": "string" },
+        "choice": { "type": ["string", "null"], "description": "null for a free_text ask (its answer is the note)" },
+        "note": { "type": "string", "description": "only when --note was given" },
+        "applied": { "type": "boolean", "description": "true: carried out by pi-atrium answer itself (a kill ask opened by decide kill, with no tool waiting on it); false: by the pi tool waiting on the ask" }
+      }
+    },
+    "decideOutput": {
+      "title": "stdout of `pi-atrium decide verify|approve|kill|accept <project>/<id> --expect <sha256>`, or of `decide kill <project>/<id> --reason <text>` with no kill ask open",
+      "oneOf": [
+        {
+          "allOf": [{ "$ref": "#/$defs/answerOutput" }],
+          "type": "object",
+          "required": ["decided", "project", "id"],
+          "properties": {
+            "decided": { "enum": ["verify", "approve", "kill", "accept"] },
+            "project": { "$ref": "#/$defs/project" },
+            "id": { "$ref": "#/$defs/id" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["protocol", "opened", "askId", "digest"],
+          "properties": {
+            "protocol": { "$ref": "#/$defs/protocol" },
+            "opened": { "const": true },
+            "askId": { "type": "string" },
+            "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "askDigest of the kill ask opened: give it as --expect to answer it" }
+          }
+        }
+      ]
+    },
+
+    "dispatchOutput": {
+      "title": "stdout of `pi-atrium dispatch --project <project> | --task --key <key> [--id <id>] [--title <title>]` (stdin: the token, then the request). The same --key again prints the same object",
+      "type": "object",
+      "required": ["protocol", "project", "id", "owner"],
+      "additionalProperties": false,
+      "properties": {
+        "protocol": { "$ref": "#/$defs/protocol" },
+        "project": { "$ref": "#/$defs/project", "description": "the project, or _tasks for --task" },
+        "id": { "$ref": "#/$defs/id", "description": "chosen by the engine: --id when it is well formed and free, else made from the title" },
+        "owner": { "type": ["string", "null"], "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$", "description": "herdr name of the agent told or started: PI_ATRIUM_OFFICE + '-' + owner-<project> (a-<id> for a task), at most 32 characters; null when it could not be (ownerError)" },
+        "ownerError": {
+          "type": "object",
+          "required": ["kind", "message", "retryable"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "type": "string", "description": "hc's error kind (spawn_failed, blocked, not_found, invalid_params…); unavailable: hc could not be run or did not answer; in_progress: the first call with this key is still starting the owner" },
+            "message": { "type": "string" },
+            "retryable": { "type": "boolean", "description": "false for invalid_params, usage, bad_request: the same start will not work later" }
+          }
+        }
+      },
+      "allOf": [
+        { "if": { "properties": { "owner": { "type": "null" } } }, "then": { "required": ["ownerError"] } },
+        { "if": { "required": ["ownerError"] }, "then": { "properties": { "owner": { "type": "null" } } } }
+      ]
     },
 
     "engineInfoOutput": {
       "title": "stdout of `pi-atrium engine info`",
       "type": "object",
-      "required": ["protocol", "engine", "version", "commit", "protocols", "capabilities", "stageKinds", "pi"],
+      "required": ["protocol", "engine", "version", "commit", "protocols", "capabilities", "paired", "stageKinds", "pi"],
       "properties": {
         "protocol": { "$ref": "#/$defs/protocol" },
         "engine": { "type": "string" },
@@ -217,9 +351,10 @@
         "protocols": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1 },
         "capabilities": {
           "type": "array",
-          "items": { "type": "string", "description": "status, board, req, events; later dispatch, decide" },
+          "items": { "type": "string", "description": "status, board, req, events; answer, decide and dispatch only once paired (engine pair); report is not implemented" },
           "uniqueItems": true
-        }
+        },
+        "paired": { "type": "boolean", "description": "whether a front end's token is paired (engine pair)" }
       }
     },
 
@@ -235,9 +370,9 @@
           "type": "object",
           "required": ["count", "limit", "items"],
           "properties": {
-            "count": { "type": "integer", "minimum": 0 },
-            "limit": { "$ref": "#/$defs/limit" },
-            "items": { "type": "array", "items": { "$ref": "#/$defs/awaitingItem" } }
+            "count": { "type": "integer", "minimum": 0, "description": "items.length: the PRs to verify and the questions" },
+            "limit": { "$ref": "#/$defs/limit", "description": "the backpressure limit; it counts the PRs to verify (kind verify) only, not the questions" },
+            "items": { "type": "array", "items": { "$ref": "#/$defs/awaitingItem" }, "description": "the PRs to verify (kind verify), then the questions (kind question), oldest ask first" }
           }
         },
         "attention": {
@@ -248,7 +383,7 @@
             "properties": {
               "kind": {
                 "type": "string",
-                "description": "verify, overdue_experiment, accept, approve, plan_review, blocked (more may be added)"
+                "description": "verify, question, overdue_experiment, accept, approve, plan_review, blocked (more may be added). blocked also lists the answers by the person with no source (detail: 來源不明的回答：…)"
               },
               "items": {
                 "type": "array",
@@ -257,8 +392,8 @@
                   "type": "object",
                   "required": ["project", "id", "title", "detail"],
                   "properties": {
-                    "project": { "$ref": "#/$defs/project" },
-                    "id": { "$ref": "#/$defs/id" },
+                    "project": { "$ref": "#/$defs/placeProject" },
+                    "id": { "$ref": "#/$defs/placeId" },
                     "title": { "type": "string" },
                     "detail": { "type": "string" }
                   }
@@ -347,7 +482,7 @@
           "if": { "properties": { "type": { "const": "awaiting.changed" } } },
           "then": {
             "required": ["count", "limit"],
-            "properties": { "count": { "type": "integer", "minimum": 0 }, "limit": { "$ref": "#/$defs/limit" } }
+            "properties": { "count": { "type": "integer", "minimum": 0, "description": "as status awaiting.count: the PRs to verify and the open asks" }, "limit": { "$ref": "#/$defs/limit" } }
           }
         }
       ]

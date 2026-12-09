@@ -33,6 +33,7 @@ import {
 	getRole,
 	herdrBranchSlug,
 	herdrWorktreesRoot,
+	ownerOf,
 	projectRoots,
 	type Role,
 	STATE_DIR,
@@ -55,11 +56,13 @@ import {
 } from "./lib/board-store.ts";
 import { config } from "./lib/config.ts";
 import type { ConfirmKind } from "../packages/provenflow/src/types.ts";
-import { confirmVia } from "./lib/ask-bridge.ts";
+import { confirmVia, markSourcesSince, withdrawOrphanAsks } from "./lib/ask-bridge.ts";
 import { autoApproved, isPlanStage, isProdPr, POLICY, type PolicyName, planWanted, SITE_POLICIES, secondConfirm } from "./lib/confirm-policy.ts";
 import { engineStatus, renderAttention as renderEngineAttention } from "./lib/engine.ts";
+import { hostGit } from "./lib/engine-git.ts";
 import { planHashes, runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, dispatcherAddress, hcSend } from "./lib/herdr.ts";
+import { applyKill, killConfirm, recordKillDecision } from "./lib/kill.ts";
 import { approveFlow, blockedBy, completeStage, isStageDone, pointTo, renderFlow, type Stage, stageName, WHO } from "./lib/flow.ts";
 import { type LoadedProject, loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
 import { callProvider, type ProviderSetting, resolveProvider } from "./lib/providers.ts";
@@ -144,6 +147,9 @@ export default function board(pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
+		// asks a pi that ended while it waited left open: nobody will take their answer (lib/ask-bridge.ts)
+		markSourcesSince(); // from now on every answer by the person has a source (lib/ask-view.ts)
+		await withdrawOrphanAsks().catch((e) => appendLedger({ type: "flow-ask-error", command: "orphans", error: (e as Error).message }));
 		if (role !== "dispatcher") return;
 		if (process.env.HC_TERMINAL_ID) {
 			mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
@@ -194,7 +200,7 @@ export default function board(pi: ExtensionAPI) {
 					const remote = (await exec("git", ["-C", path, "remote", "get-url", "origin"], { timeout: 5000 })).stdout.trim();
 					const desc = describe(path);
 					const open = listReqs(key).filter(isOpen).length;
-					rows.push(`- ${key}　${path}${remote ? `　(${remote})` : ""}\n  負責人：owner-${key}　進行中需求：${open}\n  ${desc}`);
+					rows.push(`- ${key}　${path}${remote ? `　(${remote})` : ""}\n  負責人：${ownerOf(key)}　進行中需求：${open}\n  ${desc}`);
 				}
 			}
 			return { content: [{ type: "text", text: rows.join("\n") || "沒有找到任何專案。" }], details: {} };
@@ -539,7 +545,9 @@ export default function board(pi: ExtensionAPI) {
 				if (!asked.ok) return text("使用者沒有核准開 PR。");
 			}
 
-			const push = await exec("git", ["-C", wt, "push", "-u", "origin", `HEAD:${r.branch}`], { timeout: 120_000 });
+			// the host's push: in engine mode the agents' git cannot push (lib/engine-git.ts), this one can
+			const pushCmd = hostGit(["-C", wt, "push", "-u", "origin", `HEAD:${r.branch}`]);
+			const push = await exec(pushCmd.command, pushCmd.args, { timeout: 120_000 });
 			if (push.code !== 0) return text(`push 失敗：${push.stdout}`);
 			const created = await callProvider<{ url?: unknown }>(
 				provider,
@@ -618,7 +626,7 @@ export default function board(pi: ExtensionAPI) {
 			writeReq(r);
 			const sent = hcSend(
 				pi,
-				`owner-${r.project}`,
+				ownerOf(r.project),
 				`使用者已確認 ${r.id} 在 ${params.env} 驗證通過。${next ? `下一個關卡：${stageName(next)}。` : "所有關卡都完成了，請用 req_update 標記完成。"}`,
 			);
 			return text(`已記錄 ${r.project}/${r.id} 的 ${params.env} 驗證通過。${sent}`);
@@ -641,32 +649,13 @@ export default function board(pi: ExtensionAPI) {
 			const r = readReq(params.project, params.id);
 			if (!r) return text(`找不到需求 ${params.project}/${params.id}`);
 			if (!isOpen(r)) return text(`這個需求已經${STATUS_LABEL[r.status]}。`);
-			const { ok, shown } = await confirmReq(
-				ctx,
-				"kill",
-				r,
-				`殺掉 ${r.project} / ${r.id}？`,
-				`${r.title}\n理由：${params.reason}${r.spec?.metric ? `\n指標：${r.spec.metric}` : ""}${
-					Object.keys(r.prs).length ? `\n會請負責人關閉：${Object.values(r.prs).map((p) => p.url).join("、")}` : ""
-				}`,
-			);
-			if (!shown) return text("沒有互動介面，無法請使用者確認。");
-			appendLedger({ type: "kill", project: r.project, id: r.id, decision: ok ? "approved" : "denied", reason: params.reason });
+			const { title, detail } = killConfirm(r, params.reason);
+			const { ok, shown, ended } = await confirmReq(ctx, "kill", r, title, detail);
+			if (!shown && !ended) return text("沒有互動介面，無法請使用者確認。");
+			if (ended) return text(ended === "cancelled" ? "已取消，沒有殺掉。" : "這個確認已經撤回或回答來源不明，沒有殺掉。");
+			recordKillDecision(r, params.reason, ok);
 			if (!ok) return text("使用者沒有確認殺掉。");
-			const now = clock().toISOString();
-			r.status = "killed";
-			r.killed = { at: now, reason: params.reason };
-			r.updated = now;
-			r.history.push({ ts: now, status: "killed", note: `使用者決定殺掉：${params.reason}`, by: role });
-			writeReq(r);
-			const sent =
-				r.type === "task"
-					? hcSend(pi, r.owner, `使用者決定停止這個任務（${params.reason}）。請停下手上的工作，不用再交付。`)
-					: hcSend(
-							pi,
-							`owner-${r.project}`,
-							`使用者決定殺掉 ${r.id}（${params.reason}）。請停掉它的 worker，關閉還開著的 PR（會跳確認視窗請使用者核准），問使用者要不要移除 worktree；如果是因為 agent 做不到，用 impossible 記下來。`,
-						);
+			const sent = applyKill(r, params.reason, role, (to, msg) => hcSend(pi, to, msg));
 			return text(`已殺掉 ${r.project}/${r.id}。${sent}`);
 		},
 	});
@@ -820,7 +809,7 @@ export default function board(pi: ExtensionAPI) {
 			const withCmds = !plan ? "" : r.plan?.gate !== undefined ? "，連同閘門與檢查指令" : r.plan?.checks !== undefined ? "，連同檢查指令" : "";
 			const sent = hcSend(
 				pi,
-				`owner-${r.project}`,
+				ownerOf(r.project),
 				planOnly
 					? `使用者已核准 ${r.id} 的計畫${withCmds}。可以開始實作。`
 					: `使用者已核准 ${r.id} 的「${name}」${withCmds}。${next ? `下一個關卡：${stageName(next)}。` : "所有關卡都完成了，請用 req_update 標記完成。"}`,

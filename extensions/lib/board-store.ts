@@ -15,6 +15,7 @@ import {
 } from "../../packages/provenflow/src/flow/board.ts";
 import { type Requirement as CoreRequirement, isOpen, type Status } from "../../packages/provenflow/src/flow/requirement.ts";
 import { BOARD_DIR, clock, type Role } from "./common.ts";
+import { openAsks } from "./ask-view.ts";
 import { config } from "./config.ts";
 import type { PlanApproval, PlanReview } from "./confirm-policy.ts";
 import { appendEvents, type NewEvent } from "./events.ts";
@@ -64,12 +65,29 @@ export function writeReq(r: Requirement): void {
 	const before = readReq(r.project, r.id);
 	mkdirSync(join(BOARD_DIR, r.project), { recursive: true, mode: 0o700 });
 	writeFileSync(reqFile(r.project, r.id), JSON.stringify(r, null, 2), { mode: 0o600 });
-	appendEvents(reqEvents(before, r, awaitingChanged(before, r) ? awaitingPrs(listReqs()).length : undefined));
+	appendEvents(reqEvents(before, r, awaitingChanged(before, r) ? awaitingNow().count : undefined));
+}
+
+/**
+ * What awaiting.changed and status.awaiting count: the PRs waiting for verification and the open asks
+ * (lib/ask-view.ts). The limit (backpressure) is about the PRs only: see awaitingReminder.
+ */
+export function awaitingNow(openAskCount = openAskCountNow()): { count: number; limit: number | null } {
+	return { count: awaitingPrs(listReqs()).length + openAskCount, limit: config().backpressure.maxAwaiting };
+}
+
+/** The flow store cannot be read: no asks counted (it is a record, not a gate; ask-bridge.ts logs its failures). */
+function openAskCountNow(): number {
+	try {
+		return openAsks().length;
+	} catch {
+		return 0;
+	}
 }
 
 /**
  * The events one write makes, in this order: req.created, req.status, req.stage, pr.opened (each),
- * pr.verified (each), awaiting.changed (when `awaiting`, the new board-wide count, is given).
+ * pr.verified (each), awaiting.changed (when `awaiting`, the new board-wide count, is given: awaitingNow).
  */
 export function reqEvents(before: Requirement | undefined, after: Requirement, awaiting?: number): NewEvent[] {
 	return reqEventsWith(before, after, awaiting === undefined ? undefined : { count: awaiting, limit: config().backpressure.maxAwaiting });

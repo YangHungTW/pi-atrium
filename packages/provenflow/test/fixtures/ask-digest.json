@@ -1,0 +1,234 @@
+{
+  "description": "Shared test vectors for askDigest (atrium and pi-atrium). canonical: RFC 8785 (JCS) JSON of {title, detail?, choices:[{id, label, risk?, default?}]}; fields without a value, an empty detail and a default that is not true are left out; choices keep their order; no Unicode normalization. sha256: SHA-256 of canonical as UTF-8, lowercase hex.",
+  "vectors": [
+    {
+      "name": "ascii, no detail",
+      "input": {
+        "title": "Open the staging PR?",
+        "choices": [
+          {
+            "id": "yes",
+            "label": "Yes"
+          },
+          {
+            "id": "no",
+            "label": "No"
+          }
+        ]
+      },
+      "canonical": "{\"choices\":[{\"id\":\"yes\",\"label\":\"Yes\"},{\"id\":\"no\",\"label\":\"No\"}],\"title\":\"Open the staging PR?\"}",
+      "sha256": "0df45d2ae04656265e635a469d5057fd388fe8e2da2c06eab864970dbbeb0833"
+    },
+    {
+      "name": "Chinese",
+      "input": {
+        "title": "核准計畫：購物車",
+        "detail": "兩個專案、三個項目",
+        "choices": [
+          {
+            "id": "approve",
+            "label": "核准"
+          },
+          {
+            "id": "reject",
+            "label": "退回"
+          }
+        ]
+      },
+      "canonical": "{\"choices\":[{\"id\":\"approve\",\"label\":\"核准\"},{\"id\":\"reject\",\"label\":\"退回\"}],\"detail\":\"兩個專案、三個項目\",\"title\":\"核准計畫：購物車\"}",
+      "sha256": "78e9e9734648e5c3320a2feb22b6c943da4415a988cec1fa0be0bfbdca34cc33"
+    },
+    {
+      "name": "emoji, astral and ZWJ",
+      "input": {
+        "title": "Ship it 🚀?",
+        "detail": "👩‍💻 says 👍🏽",
+        "choices": [
+          {
+            "id": "go",
+            "label": "🟢 go"
+          },
+          {
+            "id": "stop",
+            "label": "🔴 stop"
+          }
+        ]
+      },
+      "canonical": "{\"choices\":[{\"id\":\"go\",\"label\":\"🟢 go\"},{\"id\":\"stop\",\"label\":\"🔴 stop\"}],\"detail\":\"👩‍💻 says 👍🏽\",\"title\":\"Ship it 🚀?\"}",
+      "sha256": "3321e506ac948395cbc60d82eb338f705af37f4f9b6c4e2170e0de8d7e05010e"
+    },
+    {
+      "name": "quotes and backslashes",
+      "input": {
+        "title": "Run \"npm test\"?",
+        "detail": "path C:\\work\\shop and 'single' quotes",
+        "choices": [
+          {
+            "id": "run",
+            "label": "Run \\\"it\\\""
+          }
+        ]
+      },
+      "canonical": "{\"choices\":[{\"id\":\"run\",\"label\":\"Run \\\\\\\"it\\\\\\\"\"}],\"detail\":\"path C:\\\\work\\\\shop and 'single' quotes\",\"title\":\"Run \\\"npm test\\\"?\"}",
+      "sha256": "2d898c9d54f3d67d29b61be8385d13ae79e0344ee5d2dc4c04a309996ea30ad2"
+    },
+    {
+      "name": "newline, tab, control characters",
+      "input": {
+        "title": "Gate commands",
+        "detail": "$ npm ci\n$ npm test\t# all\r\nbell:\u0007 nul:\u0000 del:",
+        "choices": [
+          {
+            "id": "allow",
+            "label": "Allow"
+          }
+        ]
+      },
+      "canonical": "{\"choices\":[{\"id\":\"allow\",\"label\":\"Allow\"}],\"detail\":\"$ npm ci\\n$ npm test\\t# all\\r\\nbell:\\u0007 nul:\\u0000 del:\",\"title\":\"Gate commands\"}",
+      "sha256": "a0cc9063ebdec278875a81cab4b7242823ee46ab6aa6043d8bf1e62d6020f91a"
+    },
+    {
+      "name": "empty detail is left out",
+      "input": {
+        "title": "Open the staging PR?",
+        "detail": "",
+        "choices": [
+          {
+            "id": "yes",
+            "label": "Yes"
+          },
+          {
+            "id": "no",
+            "label": "No"
+          }
+        ]
+      },
+      "canonical": "{\"choices\":[{\"id\":\"yes\",\"label\":\"Yes\"},{\"id\":\"no\",\"label\":\"No\"}],\"title\":\"Open the staging PR?\"}",
+      "sha256": "0df45d2ae04656265e635a469d5057fd388fe8e2da2c06eab864970dbbeb0833"
+    },
+    {
+      "name": "risk and default",
+      "input": {
+        "title": "Which database?",
+        "detail": "for the cart",
+        "choices": [
+          {
+            "id": "pg",
+            "label": "PostgreSQL",
+            "default": true
+          },
+          {
+            "id": "sqlite",
+            "label": "SQLite",
+            "risk": "多個寫入者會互等"
+          }
+        ]
+      },
+      "canonical": "{\"choices\":[{\"default\":true,\"id\":\"pg\",\"label\":\"PostgreSQL\"},{\"id\":\"sqlite\",\"label\":\"SQLite\",\"risk\":\"多個寫入者會互等\"}],\"detail\":\"for the cart\",\"title\":\"Which database?\"}",
+      "sha256": "b133cf62a5bdc85c05eae69037c4dac6c7c498cb0383c67034f3e1f7f1d1486c"
+    },
+    {
+      "name": "default false and empty risk",
+      "input": {
+        "title": "Kill shop/add-cart?",
+        "choices": [
+          {
+            "id": "kill",
+            "label": "Kill",
+            "risk": "",
+            "default": false
+          },
+          {
+            "id": "keep",
+            "label": "Keep",
+            "default": true
+          }
+        ]
+      },
+      "canonical": "{\"choices\":[{\"id\":\"kill\",\"label\":\"Kill\",\"risk\":\"\"},{\"default\":true,\"id\":\"keep\",\"label\":\"Keep\"}],\"title\":\"Kill shop/add-cart?\"}",
+      "sha256": "99f81880d6b862c07a05e0155c86319e033efff758b690459be1f2da281dd138"
+    },
+    {
+      "name": "non-ASCII choice ids (the keys a person picks)",
+      "input": {
+        "title": "選一個",
+        "choices": [
+          {
+            "id": "確認",
+            "label": "確認"
+          },
+          {
+            "id": "ñandú",
+            "label": "Ñandú"
+          },
+          {
+            "id": "日本語",
+            "label": "日本語"
+          }
+        ]
+      },
+      "canonical": "{\"choices\":[{\"id\":\"確認\",\"label\":\"確認\"},{\"id\":\"ñandú\",\"label\":\"Ñandú\"},{\"id\":\"日本語\",\"label\":\"日本語\"}],\"title\":\"選一個\"}",
+      "sha256": "bcd0b0da662c4e10080474ab473bde51faf74022fbf5743950a8c0ff6ce38c0b"
+    },
+    {
+      "name": "no Unicode normalization: e + combining acute",
+      "input": {
+        "title": "Café",
+        "choices": [
+          {
+            "id": "ok",
+            "label": "OK"
+          }
+        ]
+      },
+      "canonical": "{\"choices\":[{\"id\":\"ok\",\"label\":\"OK\"}],\"title\":\"Café\"}",
+      "sha256": "bcbd65f2aba7c34ea102a47885d68a64c480fc9ed115de45c97d1df3d3b82c5d"
+    },
+    {
+      "name": "no Unicode normalization: precomposed é",
+      "input": {
+        "title": "Café",
+        "choices": [
+          {
+            "id": "ok",
+            "label": "OK"
+          }
+        ]
+      },
+      "canonical": "{\"choices\":[{\"id\":\"ok\",\"label\":\"OK\"}],\"title\":\"Café\"}",
+      "sha256": "6cf01ef0f62873e6568483ab3a50bc71355432d5f061968f58a8f6d4249f76f7"
+    },
+    {
+      "name": "free_text: no choices",
+      "input": {
+        "title": "What should the endpoint be called?",
+        "detail": "one line",
+        "choices": []
+      },
+      "canonical": "{\"choices\":[],\"detail\":\"one line\",\"title\":\"What should the endpoint be called?\"}",
+      "sha256": "4d48d61b0a6ba2a59a57b5a8a97343963b72ba54c89191c592480c993da91a41"
+    },
+    {
+      "name": "choices keep their order",
+      "input": {
+        "title": "Order",
+        "choices": [
+          {
+            "id": "b",
+            "label": "B"
+          },
+          {
+            "id": "a",
+            "label": "A"
+          },
+          {
+            "id": "c",
+            "label": "C"
+          }
+        ]
+      },
+      "canonical": "{\"choices\":[{\"id\":\"b\",\"label\":\"B\"},{\"id\":\"a\",\"label\":\"A\"},{\"id\":\"c\",\"label\":\"C\"}],\"title\":\"Order\"}",
+      "sha256": "db75560f7a4e3c5f00c146b21bc69f9d2a88ca9580e8f79b7c34555a5fc2437e"
+    }
+  ]
+}

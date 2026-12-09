@@ -141,6 +141,13 @@
   - 你按的記成 person；依政策通過的記成 pi-atrium 並寫政策名稱，而且這處確認要事先列出允許的政策才會通過（開 PR：`auto-staging-pr`；核准關卡、環境驗證：`single-confirm`；閘門和檢查指令：`gate-cmds-with-plan`；其他三處沒有政策，只有你能回答）。
   - `flow/` 寫不進去、拿不到鎖，或核心拒絕這個政策時，不會當成同意，改成跳視窗問你。
   - 沒有互動介面時，這筆確認會留著等你回答，不設期限。
+  - 同一件事（種類、需求、標題、內容都相同）還有一筆沒回答時，不會再開一筆，而是接著等那一筆；只有內容不同時，舊的撤成 `superseded`，再開新的。
+  - 引擎模式（`PI_ATRIUM_ENGINE=1`）時，工具會一直等到 `flow/` 裡出現回答才繼續，不設期限；有互動介面時，視窗和 `flow/` 同時等，先到的算數（`flow/` 先有回答時視窗會收掉）。工具被中斷時，這筆確認撤成 `cancelled`。
+  - 從 `flow/` 讀到的「你本人」的回答，只有來源對得上才算：這個 pi 的視窗，或通過 token 驗證的引擎指令（ledger 的 `engine-decision`）。對不上就不放行，ledger 記 `unverified-answer`。
+  - 引擎模式下由 atrium 替你回答：`pi-atrium answer <確認 id> --choice … --expect <雜湊>` 或 `pi-atrium decide verify|approve|kill|accept <專案>/<需求> --expect <雜湊>`，token 從 stdin 給，只能回答已經開著、而且內容跟你看到的一樣（雜湊相同）的確認，回答一律記成你本人、先在 ledger 記下來源。殺掉可以由 atrium 先開確認（`decide kill … --reason …`），你看過再帶雜湊回答才生效。收下任務（`task_accept`）在引擎模式下也改成等你在 atrium 確認。細節見 [docs/engine-protocol.md](docs/engine-protocol.md)〈answer〉〈decide〉。
+  - 引擎模式下，需求由 atrium 交派：`pi-atrium dispatch --project <專案> --key <請求 id>`（或 `--task`），token 和需求內文從 stdin 給。交派**不開確認**：你在 atrium 送出需求就是決定，之後的計畫、PR、驗證照上面的次數。同一個請求重送（同一個 `--key`）只會有一個需求、負責人只啟動一次；負責人啟動不了時，需求照樣建好，atrium 會看到原因（`ownerError`）。細節見 [docs/engine-protocol.md](docs/engine-protocol.md)〈dispatch〉。
+  - pi 在等的時候被關掉或砍掉，下次 pi 啟動時會把這種已經沒有人在等的確認撤成 `cancelled`（記在 `atrium-state/ask-owners/<確認 id>.<pid>`，pid 已經不在就算沒人等）。
+  - 還沒回答的確認會列在 `pi-atrium status` 的 `awaiting.items`（`kind: "question"`）和 `attention` 的 `question`，`/status` 也會列出；來源對不上的「你本人」的回答列在 `blocked`（見 [docs/engine-protocol.md](docs/engine-protocol.md)〈status〉）。背壓上限只算等驗證的 PR，不算這些確認。
 - 另外 5 處留在 pi、不經過 provenflow：權限閘（危險的指令或寫入）、管理員的每個動作、自訂 PR 外掛、寫進專案記憶、把任務交給管理員。它們是 pi 本身的權限和管理確認，守的是 agent 這一次的動作，不是需求流程裡的決定，沒有需求或計畫可以掛（理由逐條見 `packages/provenflow/README.md`〈確認種類〉）。
 - 你說一次就算數的關卡，總管的呼叫就是唯一的一道關，所以總管仍然只能根據你親口說的話呼叫 `stage_approve`、`req_verify`。
 - 殺掉需求（`req_kill`）、寫出來的 `flow`、`hook` 的危險指令、外掛和確認閘，都不受這三個設定影響，照舊要你按。
@@ -354,7 +361,31 @@
 | 代為核准 | `hc keys`、`hc send --force` |
 | 改安全機制本身 | 改 `~/.pi/atrium`、`~/.pi/agent`、核准紀錄、需求看板、確認紀錄（`flow/`）、herdr 設定、`pi install/remove`（全域設定只有管理員能改，而且每次都要你核准） |
 
-另外：read / grep / find 讀機密檔要確認；write / edit 不能改 pi-atrium 本身、核准紀錄、看板和確認紀錄（`flow/`，位置跟著 `PI_ATRIUM_DATA` 或 `PI_ATRIUM_FLOW`；寫在那裡的回答會被當成你按的，所以直接擋，不跳確認）；寫到專案外要確認。沒有互動介面時一律擋下。
+**直接擋下、不跳確認的**（不管有沒有引擎模式，你核准也不行；ledger 記 `decision: "blocked"`）：
+
+- **引擎介面的寫入指令**：`pi-atrium`（任何路徑，或 `node …/engine-cli.ts`）加上 `decide`、`answer`、`dispatch`、`report`、`engine pair`。這些是你或 atrium 才能下的決定，agent 執行就等於冒用你。**只擋字面寫法**：判斷方式跟 `git push` 一樣，字面比對或解析器命中就擋，所以 `bash -c 'pi-atrium decide …'`、`echo id | xargs pi-atrium dispatch --id`、`env X=1 pi-atrium report …` 這些包裝都擋；`pi-atrium status`、`engine info`、`board`、`req get` 這些唯讀指令照常可以用。下面這些寫法放行，兩種模式都一樣（引擎模式下 token 雜湊檔和推送都**沒有保證**；以下只是已實測過的類型舉例，**不是完整清單**；保證要等沙箱計畫）：
+  - 全域選項插在子指令前面：`pi-atrium --protocol 1 answer …`；
+  - 大小寫變體：`PI-ATRIUM answer …`、`Pi-Atrium decide …`（macOS 照樣找得到程式）；
+  - 變數或執行時才組出來的名稱：`p=pi-atrium; $p answer …`、`$(echo pi-atrium) answer …`、`pi-atrium $(echo answer) …`；
+  - 萬用字元：`~/.local/bin/pi-atri?m answer …`、`…/bin/pi-at*um answer …`。
+- **引擎的 token 雜湊檔**（`<PI_ATRIUM_DATA>/engine-auth/`，沒設定時 `~/.pi/engine-auth/`）：**bash 只擋字面的 `engine-auth`**（指令裡出現它的路徑，或 `engine-auth` 這個路徑名稱）。這些寫法放行（引擎模式下 token 雜湊檔和推送都**沒有保證**；以下只是已實測過的類型舉例，**不是完整清單**；保證要等沙箱計畫）：大小寫變體（`cat <DATA>/ENGINE-AUTH/token.sha256`）、用反斜線或空引號拆開（`eng\ine-auth`、`engine-au''th`）、萬用字元（`cat ../../d*/e*/t*`）；更多例子見下面「目前都沒有保證」。read / grep / find / ls / write / edit 是另一回事，真的有擋（見下一點）。管理員：字面路徑的讀寫都擋，write、edit 換個名字也擋；但管理員的 read、grep、find、ls 不照下一點的方式比對，透過 symlink（`dd/engine-auth`）或大小寫變體（`ENGINE-AUTH`）目前放行。裡面只有 atrium 配對 token 的 sha256（`token.sha256`，目錄 0700、檔案 0600），token 本身不存。**沒有 unpair**：token 遺失時，唯一的復原方式是你在終端機手動刪掉 `token.sha256`，再讓 atrium 重新 `pi-atrium engine pair`（見 [docs/engine-protocol.md](docs/engine-protocol.md)〈配對〉）。
+- **換個名字也一樣擋，只限工具**（S4b f1；負責人、助理這些 agent，管理員見上一點）：read、write、edit、grep、find、ls 先把路徑換成真正的位置（跟著 symlink 走；檔案還不存在時，用最近一層存在的上層目錄），再不分大小寫比對，所以 `ln -s <DATA> dd` 之後的 `dd/engine-auth/…`、macOS 上的 `ENGINE-AUTH`、從專案寫 `../../data/engine-auth/…` 都直接擋，不跳確認。確認紀錄、看板、狀態資料夾和專案記憶的寫入也照這個方式比對（只會比以前擋得多）。**bash 不是這樣**：bash 只看字面，所以上一點和下一點舉的繞法例子都擋不到，而且那些例子不是完整清單。
+- **token 雜湊檔和引擎模式的推送，目前都沒有保證**：同一個 OS 使用者的 agent，現在仍然可以用 bash 換掉或讀到 `token.sha256`，也可以拆掉引擎模式推送的第二層。引擎模式下 token 雜湊檔和推送都**沒有保證**；以下只是已實測過的類型舉例，**不是完整清單**；保證要等沙箱計畫（每一輪驗收都多找到一種，本來就列舉不完）：
+  - 相對路徑加萬用字元（`cat ../../d*/e*/t*`、`cp x ../../data/en*/to*`）、`grep -r`、`find -exec`、`cd` 之後再寫；
+  - 名稱換個寫法：大小寫變體（`ENGINE-AUTH`）、用反斜線或空引號拆開（`eng\ine-auth`、`engine-au''th`）；
+  - 先 `cp -R`、`rsync`、`tar` 把資料夾搬出去改，再蓋回來，或 `mv` 上層資料夾；
+  - 執行寫入子指令本身：見上面〈引擎介面的寫入指令〉的放行寫法；
+  - 推送：用變數呼叫的 `$g send-pack`（字面的 `git send-pack` 在引擎模式會擋）；清掉環境變數（`env -i`、`${!GIT_@}` 迴圈 unset）；**改 config**，替遠端加上自己的 `pushurl`（git 對有 pushurl 的遠端不套用 `pushInsteadOf`）：`git remote set-url --push`、改 `~/.gitconfig`、`~/.config/git/config` 或 `.git/config`（bash 或 write 工具都行），或複製一份 `.git`、改複本的 config 再用 `GIT_DIR` 指過去（`GIT_DIR` 只指到複本、config 沒改，推不出去）；**用 `-c` 或 `--config-env` 帶入任何會改推送目標的設定**，例如 `include.path` 指向含 `pushurl` 的檔案（`$g -c include.path=<檔案> push`、`$g --config-env=include.path=<變數> push`），只要指令裡沒有字面的 `pushurl`、`pushInsteadOf`、`GIT_CONFIG` 就放行；**換掉 git 的 ssh 傳輸**：設定 `GIT_SSH`、`GIT_SSH_COMMAND` 環境變數，或 `core.sshCommand`（用 `-c` 帶入或寫進 config）。第二層把推送網址改成 `pi-atrium-engine-no-push:<原網址>`，git 把它當成 ssh 主機，換成 agent 自己的程式就能照原網址推（例如 `export GIT_SSH_COMMAND=<程式>; $g push`）（字面的 `git … push` 照樣被 `git push` 的規則擋，所以 git 要用變數呼叫）。
+  這兩項的保證要等**沙箱計畫**（用 macOS `sandbox-exec` 把引擎模式的 pi 整個包起來，另外開計畫，要等你決定）完成。在那之前：**atrium 不要執行 `pi-atrium engine pair`，也不要在真的 office 啟用寫入子指令（`answer`、`decide`、`dispatch`）**。pi-atrium 這一側只做得到「發現被動過就拒絕」：`token.sha256` 被換成 symlink、多了一個 hardlink（nlink 不是 1）、權限不是 0600、擁有者不是你，或 `engine-auth/` 被換成 symlink、權限不是 0700，`answer`、`decide`、`dispatch`、`engine pair`（含 `--rotate`）一律回 `unauthorized`（exit 7），ledger 記原因。**P4 只抓得到「留下痕跡的」替換，沒有保證**。下面是替換完不留痕跡、實測 agent 自己的 token 會被接受的例子，**不是完整清單**：
+  - 原地覆寫內容；
+  - 寫一個新的 0600 檔，再用 `mv` 蓋過 `token.sha256`；
+  - 先 `chmod 0644`、寫完再 `chmod 0600`（檢查只看當下的權限）；
+  - 建 hardlink、從 hardlink 寫完再刪掉（刪掉之後 nlink 又是 1）；
+  - 把 `engine-auth/` 的上層（整個 `PI_ATRIUM_DATA`）換成 symlink，指向 agent 準備好的資料夾（檢查不看上層）。
+- **擋不到的**：agent 和 atrium 的 hub 是同一個 OS 使用者，刻意繞過確認閘的 agent（例如先寫成 script 再跑、執行時才組出指令）可以讀到 token、直接改 `flow/` 或 ledger，或透過 hub 的本機 HTTP API 讓 hub 替它下指令（hub 的 API 要驗證呼叫者，這由 atrium 補上）。開 PR、merge 只由 atrium 做、一定要你按；但目前 agent 用 bash 繞過第二層就推得出分支（見上一點），而且同一個 OS 使用者能用你的 git 憑證，所以推出去的分支擋不住，只是不會被合併。直接寫進 `flow/` 的回答因為沒有來源不會放行，會列在 `status` 的 `blocked`；其他的要靠 atrium 拿自己送出的決定和交派跟 ledger 的 `engine-decision`、`engine-dispatch` 逐筆對（見 [docs/engine-protocol.md](docs/engine-protocol.md)〈R1（安全機制）〉）。
+- 已知會多擋的寫法：只是**提到**這些字的指令也會擋，例如 `git commit -m "pi-atrium decide 改好了"`、`rg engine-auth docs`。commit 訊息請換個寫法（例如寫 `engine decide`）。反過來，擋不到的寫法舉例見上面〈引擎介面的寫入指令〉和〈引擎的 token 雜湊檔〉，那些只是例子，不是完整清單。
+
+另外：read / grep / find 讀機密檔要確認；write / edit 不能改 pi-atrium 本身、核准紀錄、看板和確認紀錄（`flow/`，位置跟著 `PI_ATRIUM_DATA` 或 `PI_ATRIUM_FLOW`；寫在那裡的回答會被當成你按的，所以直接擋，不跳確認）；寫到專案外要確認（`/tmp` 和 `TMPDIR` 底下不問）。沒有互動介面時一律擋下。
 
 `git push` 的判斷是**舊規則命中就問，另外用解析器多抓 `git -C`、包裝程式、`bash -c`、submodule foreach 等寫法，沒有任何放行清單**：
 
@@ -368,9 +399,19 @@
 
 **已知會多問的寫法**（舊規則不問、解析器會問）：參數裡是一整行 `git push` 指令、但程式其實不會執行它，例如 `npm test -- --grep 'git push'`、`make release GIT='git push'`、`node scripts/release.js --dry-run 'git -C . push'`。這些程式這裡判斷不出會不會執行參數，寧可多問一次，也不要漏掉真的推送。
 
-**已知限制**：字面上沒有 `git push`、執行時才組出來的寫法，以及寫進檔案之後才觸發的寫法，字串規則看不到：`g=git; $g push`（變數）、`git -c alias.p=push p`（別名）、base64 解碼後執行、先寫成 script 再跑、寫進 `.git/hooks` 再觸發。這些都不會跳確認（字面上有 `git push` 的，例如 `echo 'git push origin' > .git/hooks/post-commit`，舊規則照樣會問）。另外，字面上有 `git push` 但舊規則比對不到（後面緊接引號）、又是交給上面當成文字的程式的寫法，例如 `man -P "git push" ls`，也不會問；main 上同樣不問，不是退步。S4b 會在引擎模式加第二層：用 git 設定（`pushurl`／`pushInsteadOf`）讓 agent 的推送一律失敗，只有 `open_pr` 推得出去。
+**已知限制**：字面上沒有 `git push`、執行時才組出來的寫法，以及寫進檔案之後才觸發的寫法，字串規則看不到，例如（只是舉例，不是完整清單；字串規則沒有保證）：`g=git; $g push`（變數）、`git -c alias.p=push p`（別名）、base64 解碼後執行、先寫成 script 再跑、寫進 `.git/hooks` 再觸發。這些都不會跳確認（字面上有 `git push` 的，例如 `echo 'git push origin' > .git/hooks/post-commit`，舊規則照樣會問）。另外，字面上有 `git push` 但舊規則比對不到（後面緊接引號）、又是交給上面當成文字的程式的寫法，例如 `man -P "git push" ls`，也不會問；main 上同樣不問，不是退步。引擎模式另外有第二層（見下面〈引擎模式〉），這些寫法在那裡推不出去。
 
 跳確認時 pi 會自動向 herdr 回報 `blocked (permission)`，負責人會收到通知並經由總管告訴你是哪個 terminal，你到該 pane 或用手機核准。總管和負責人都不能代你按（`hc keys`、`hc send --force` 會被攔）。規則在 `extensions/permission-gate.ts` 的 `BASH_RULES`。
+
+### 引擎模式（`PI_ATRIUM_ENGINE=1`）
+
+由 atrium 之類的前端驅動這個 office 時，前端用 `PI_ATRIUM_ENGINE=1` 啟動 pi。只看 pi 行程自己的環境變數：啟動腳本（`bin/pi-atrium-env.sh`、`bin/pi-atrium`）讀 `atrium.env` 之後會換回啟動時的值，因為 agent 改得到那個檔。只有值是 `1` 才算。
+
+- **管理員和總管關閉**：`PI_ATRIUM_ENGINE=1` 等於 `PI_ATRIUM_ADMIN=0` 加上 `PI_ATRIUM_MANAGER=0`（這兩個也可以單獨設；在引擎模式設成 1 也打不開）。管理員和總管的每個工具呼叫都直接擋下，`task_start` 不能開管理員任務。需求改由引擎分派。
+- **agent 的名稱加上辦公室前綴**：前端設定 `PI_ATRIUM_OFFICE`（例如 `office-7f3a`）時，負責人和助理在 herdr 裡叫 `office-7f3a-owner-shop`、`office-7f3a-a-<任務 id>`，同一台電腦上的幾個 office 不會撞名；沒設定時照舊叫 `owner-shop`。`dispatch` 啟動它們時用 `hc run … -- env PI_ATRIUM_ENGINE=1 …`，把引擎模式和這個 office 的設定寫在指令上。
+- **`git push` 直接擋下**，不跳確認（非引擎模式照舊問你）。判斷方式跟上面〈確認閘會攔什麼〉的 `git push` 一樣，所以字面的 `git send-pack` 也擋。另外，指令**字面上**出現 `pushurl`、`pushInsteadOf` 或 `GIT_CONFIG`（不分大小寫）也直接擋，因為它們會拆掉下面的第二層。**只擋字面**：用 git 指令改推送設定但沒寫出這些字的，例如 `git remote set-url --push origin <網址>`、`$g -c include.path=<含 pushurl 的檔案> push`，都放行（只是舉例，見下一點的限制）。
+- **第二層：一般的繞道推不出去**（刻意的拆除擋不住，見下一點）。pi 啟動時在自己的環境加上 `GIT_CONFIG_COUNT` 等變數，設定 `url.pi-atrium-engine-no-push:.pushInsteadOf=`（空字串前綴，符合所有網址），bash 工具執行的每個指令都會繼承。所以規則擋不到的 `g=git; $g push` 也會失敗：遠端名稱、本機路徑（包括 bare repo）、`file://`、`https`、`ssh://`、`user@host:path` 都一樣，fetch 不受影響。`open_pr` 是宿主自己的推送，執行時把 `GIT_CONFIG_COUNT` 換回原來的數量，照樣推得出去（`extensions/lib/engine-git.ts`）。
+- 第二層的限制：不是沙箱。repo 自己設了 `remote.<name>.pushurl` 的遠端，git 不套用 `pushInsteadOf`；指令自己改掉 `GIT_CONFIG_COUNT`（例如 `env -u`）也繞得過。上一點字面上的 deny（`pushurl`、`pushInsteadOf`、`GIT_CONFIG_*`）只擋得到直接寫出來的指令。引擎模式下 token 雜湊檔和推送都**沒有保證**；以下只是已實測過的類型舉例，**不是完整清單**；保證要等沙箱計畫。例如這些類型推得出去（見〈確認閘會攔什麼〉的「目前都沒有保證」）：用變數呼叫的 `$g send-pack`（字面的 `git send-pack` 在引擎模式會擋）；清掉環境變數（`env -i`、`${!GIT_@}` 迴圈 unset）；**改 config**，替遠端加上自己的 `pushurl`（git 對有 pushurl 的遠端不套用 `pushInsteadOf`）：`git remote set-url --push`、改 `~/.gitconfig`、`~/.config/git/config` 或 `.git/config`（bash 或 write 工具都行），或複製一份 `.git`、改複本的 config 再用 `GIT_DIR` 指過去（`GIT_DIR` 只指到複本、config 沒改，推不出去）；**用 `-c` 或 `--config-env` 帶入任何會改推送目標的設定**，例如 `include.path` 指向含 `pushurl` 的檔案（`$g -c include.path=<檔案> push`、`$g --config-env=include.path=<變數> push`），只要指令裡沒有字面的 `pushurl`、`pushInsteadOf`、`GIT_CONFIG` 就放行；**換掉 git 的 ssh 傳輸**：設定 `GIT_SSH`、`GIT_SSH_COMMAND` 環境變數，或 `core.sshCommand`（用 `-c` 帶入或寫進 config）。第二層把推送網址改成 `pi-atrium-engine-no-push:<原網址>`，git 把它當成 ssh 主機，換成 agent 自己的程式就能照原網址推（例如 `export GIT_SSH_COMMAND=<程式>; $g push`）（字面的 `git … push` 照樣被 `git push` 的規則擋，所以 git 要用變數呼叫）。曾經試過的「照類別擋」（擋 `env -i`、`git config` 的寫入、`.git/` 底下的檔案…）一樣繞得過，又會擋到 `git config user.email` 這類日常指令，已經拿掉。推送的保證要等沙箱計畫：讓 agent 的行程拿不到推送用的憑證，push 和開 PR 改由沙箱外的 atrium 做。在那之前，atrium 不要執行 `pi-atrium engine pair`，也不要在真的 office 啟用寫入子指令。
 
 ### 檢查指令也要先核准
 
@@ -424,7 +465,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 988 項：provenflow 95 項，加上 test/run.sh 的 893 項（權限規則 258 項、設定檔 67 項、引擎介面 121 項、行為 447 項）
+npm test           # 1141 項：provenflow 102 項，加上 test/run.sh 的 1039 項（權限規則 294 項：rules 258、engine-guard 36；設定檔 67 項；引擎介面 197 項；行為 481 項）
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
 ```
@@ -435,7 +476,7 @@ npm run lint:sh    # 需要 shellcheck
 | --- | --- |
 | `rules` | 64 條危險指令會被攔、43 條一般開發指令不會被誤攔；`git push` 的 74 種寫法（`git -C x push`、`xargs git push`、`bash -c "git push"`、`echo git push \| sh`、`git submodule foreach git push`、`git rebase -x 'git push'`、`git -c core.pager="git push" log`、`GIT_EDITOR="git push origin" git commit`…）會跳確認；只是提到 push 的，舊規則命中的（`echo git push`）照舊問，舊規則不命中的 51 條（`git status`、`git stash push`、`git log --grep push`、`git commit -m "fix git push"`…）不問；4 種已知會多問的寫法確實會問；舊規則會問的新規則都會問，沒有例外（365 條語料，含 Leo 三次驗收的所有寫法）；34 種包裝模板 × 50 個程式名的組合，舊規則命中的都會問；確認紀錄 `flow/` 在 `PI_ATRIUM_DATA`、`PI_ATRIUM_FLOW` 和兩者都設定時，用 shell 寫入（`rm`、`mv`、`cp`、`tee`、`>`）會跳確認，讀取不會 |
 | `config` | 設定檔：預設值、環境變數 > 設定檔 > 預設、寫錯或不認得的欄位會報錯、`confirm` 的三個設定和它們的舊值、各處的資料夾從設定檔取值；`PI_ATRIUM_DATA` 推出的資料位置、個別環境變數優先、沒設定時照舊；測試時鐘 `PI_ATRIUM_TEST_CLOCK` 沒設定時用真正的時間 |
-| `engine` | 引擎介面 `pi-atrium`：engine info、status、board、req get、events 的輸出符合 `docs/engine.schema.json`，錯誤的 exit code 與 JSON，`/status` 與 CLI 用同一份邏輯；每次狀態、關卡、PR 變化剛好一筆事件；`seq` 連續不重複（多個行程同時寫入也一樣），`--since-seq` 續接、同一毫秒的事件不漏、`--follow` 斷線後接回；schema 本身通過 2020-12 meta-schema（TypeBox）；engine info 的 commit、stageKinds、pi.version，需求的 stages、index、total（目前關卡已不在流程裡時 index 是 null）；install.sh 只從 checkout 寫 COMMIT；`PI_ATRIUM_DATA` 的檔案只在該資料夾、`PI_ATRIUM_ENV` 缺檔回 `config_missing`、啟動腳本的 `--session-dir` 與 `PI_ATRIUM_PI_BIN` |
+| `engine` | 引擎介面 `pi-atrium`：engine info、status、board、req get、events 的輸出符合 `docs/engine.schema.json`；`engine pair`：第一次成功、第二次回 7、token 放在參數或環境變數回 7、`--rotate` 少了或給錯目前的 token 回 7、換完之後舊 token 失效、雜湊檔 0700／0600、DATA 底下 grep 不到 token、ledger 只有 8 碼指紋，`engine info` 的 `paired`；錯誤的 exit code 與 JSON，`/status` 與 CLI 用同一份邏輯；每次狀態、關卡、PR 變化剛好一筆事件；`seq` 連續不重複（多個行程同時寫入也一樣），`--since-seq` 續接、同一毫秒的事件不漏、`--follow` 斷線後接回；schema 本身通過 2020-12 meta-schema（TypeBox）；engine info 的 commit、stageKinds、pi.version，需求的 stages、index、total（目前關卡已不在流程裡時 index 是 null）；install.sh 只從 checkout 寫 COMMIT；`PI_ATRIUM_DATA` 的檔案只在該資料夾、`PI_ATRIUM_ENV` 缺檔回 `config_missing`、啟動腳本的 `--session-dir` 與 `PI_ATRIUM_PI_BIN`；引擎模式下開著的確認列在 `status` 的 `awaiting.items`（`question`）和 `attention`，來源對不上的回答列成 `blocked`，`awaiting.changed` 事件；`dispatch`：沒有 token 回 7、配對後 `capabilities` 才列出、輸出加上辦公室前綴、同一個 `--key` 送兩次回同一個 `{project, id}` 而且只有一個需求、負責人只啟動一次、`--id` 被用掉時由引擎取名、負責人啟動不了（假的 hc 回 `spawn_failed`、`invalid_params`、找不到 hc）時 exit 0 加 `ownerError`、建立需求之前就失敗時 stdout 是空的而且 key 不留下、`--task` 開出跟 `task_start` 一樣的任務、超過 32 字的名稱縮短；`report` 仍回 5；`engine pair` 和 `--rotate` 的輸出符合 `pairOutput`；寫入子指令先驗 token：沒有 token 或 token 錯時，參數不認得也回 7，token 對了才回 usage 2；`token.sha256` 換成 symlink、多一個 hardlink、chmod 0644，或 `engine-auth/` 換成 symlink 時，`answer`、`decide`、`dispatch`、`pair --rotate` 都回 7、ledger 記原因、雜湊檔不變，恢復原狀後照常可以用；`engine-auth/` 是 symlink 時第一次 `engine pair` 也回 7 |
 | `security` | 角色的工具限制、機密檔、自我保護（包括 write / edit 寫進確認紀錄 `flow/` 直接擋下，位置跟著 `PI_ATRIUM_DATA` 或 `PI_ATRIUM_FLOW`）、記憶、紀錄 |
 | `approvals` | 確認視窗的核准與拒絕、閘門核准、worker 回報改成 follow-up |
 | `multi-project` | 總管、負責人、worktree、PR 環境順序、PR 大小、驗證、完成 |
@@ -443,7 +484,8 @@ npm run lint:sh    # 需要 shellcheck
 | `tasks` | 無專案任務：開任務、助理交付、收下、要求修改、殺掉，以及助理的權限範圍 |
 | `admin` | 管理員：啟動前確認、每個寫入的 diff 與核准、備份、不能碰的位置、唯讀指令判斷、沒有 UI 時全部擋下 |
 | `confirm-policy` | 確認次數：計畫核准時列出並核准閘門和檢查指令，之後不再問、指令改了才問（只改參數也問）；計畫回報之後才改的檢查指令或專案閘門（例如多一行 `echo SNEAKY > sneaky.txt`），`stage_approve` 和 `open_pr` 都會跳視窗，同意前不會執行；計畫核准後 staging（和 qa）PR 自動開、回覆和通知寫「已自動開」和連結，prod PR 照舊要按；只有進 prod 的核准和驗證會再跳視窗；依政策通過的都在紀錄寫 `auto-approved`、`by: policy` 和政策名稱；三個設定改回舊值時每一處都照舊問，只改一個時只有那一處照舊 |
-| `confirm-sites` | 流程裡的 7 處確認（`open_pr`、`verify_env`、`kill`、`run_hook`、`approve_stage`、`approve_flow`、`approve_gate_cmds`）經過 provenflow：每一處的同意、拒絕，以及可以依政策通過的那幾處，都在 `flow/` 留下 `confirm.asked`（種類正確）和回答（person，或 pi-atrium 加政策名稱）；`flow/` 寫不進去、提交一直衝突、拿不到鎖、政策的回答寫不進去，或核心拒絕（`policy_not_allowed`）時，都不會依政策通過，改成問你，你拒絕就不執行；沒有互動介面時，確認會留著等 |
+| `confirm-sites` | 流程裡的 7 處確認（`open_pr`、`verify_env`、`kill`、`run_hook`、`approve_stage`、`approve_flow`、`approve_gate_cmds`）經過 provenflow：每一處的同意、拒絕，以及可以依政策通過的那幾處，都在 `flow/` 留下 `confirm.asked`（種類正確）和回答（person，或 pi-atrium 加政策名稱）；`flow/` 寫不進去、提交一直衝突、拿不到鎖、政策的回答寫不進去，或核心拒絕（`policy_not_allowed`）時，都不會依政策通過，改成問你，你拒絕就不執行；沒有互動介面時，確認會留著等；同一件事不重開確認、內容不同時舊的撤成 `superseded`，引擎模式和沒有互動介面時一直等到 `flow/` 出現回答，中斷時撤成 `cancelled`，pi 重新啟動時撤掉沒有人在等的確認，來源對不上的「你本人」回答不放行；`answer`、`decide`：跟你在視窗按下去的結果（看板、ledger、訊息）相同、只多了 `engine-decision` 來源，沒有開著的確認、雜湊不符、已經回答或撤回、沒有這個選項都回對應的錯誤而且不留來源，`decide kill` 先開確認、帶雜湊回答才生效，`decide accept` 讓等著的 `task_accept` 繼續，引擎介面的程式碼不送 `ask.autoAnswer` |
+| `engine-guard` | 直接擋下、不跳確認的規則（S4b）：引擎介面的寫入指令（`decide`、`answer`、`dispatch`、`report`、`engine pair`）直接執行、各種路徑、`node engine-cli.ts`、`bash -c`、`xargs`、`env` 等包裝共 27 種，在引擎模式和非引擎模式都擋下、ledger 記 blocked，唯讀指令照常；字面寫出 `engine-auth` 的 shell 讀寫刪，和 read、grep、find、ls、write、edit 碰 `engine-auth/` 都擋下；非引擎模式 `git push` 照舊問，引擎模式直接擋，字面上有 `pushurl`、`pushInsteadOf`、`GIT_CONFIG` 的指令也擋；`PI_ATRIUM_ENGINE=1` 時管理員和總管關閉；引擎模式的真實 session 裡，規則擋不到的 `g=git; $g push` 推到 bare remote（遠端名稱、路徑、`file://`）都失敗而且 ref 不變，fetch 照常，`open_pr` 照樣推得出去、PR 開得成；工具碰 token 雜湊檔換個名字也擋（S4b f1）：真的 `dd → DATA` symlink 之後、`ENGINE-AUTH` 等大小寫變體、從專案寫的 `../../data/engine-auth` 的 read、write、edit、grep、find、ls 共 19 種，兩種模式都直接擋、不跳確認（asked=[]）、雜湊檔不變；`ln -s ../shared x`、`git config user.email x`、`git remote set-url origin y` 兩種模式都不擋也不問 |
 | `install-elsewhere` | `scripts/verify-fresh-install.sh`：在暫存的 HOME 裡從 git clone 照 [docs/install-elsewhere.md](docs/install-elsewhere.md) 安裝，`engine info` 有沒有 pi 都是 exit 0、protocol 1，缺 atrium.env 時 exit 6，uninstall，沒有寫到暫存資料夾以外，你的 `~/.pi` 前後相同 |
 | `baseline` | 現有行為的對照（給 provenflow 搬移時比對）：完整流程到 prod PR、殺掉、hook 被拒、背壓、無專案任務、多專案，六個情境各自比對事件序列、`engine status`、`engine board`、`engine req get`、看板 JSON 與工具回應，跟 `test/fixtures/baseline/` 逐位元組相同。每個情境跑兩次：`confirm` 設成舊值時比對原本的檔案；用新的預設時，有變的情境比對 `test/fixtures/baseline/default/`，沒變的比對同一份。時間用 `PI_ATRIUM_TEST_CLOCK` 固定；行為刻意改變時用 `BASELINE_UPDATE=1 npm test` 重新產生，再看 diff |
 

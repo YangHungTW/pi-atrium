@@ -72,7 +72,7 @@ step(state, command, env: { now, newId }) → { state, events, effects, reply }
 
 | type | 誰能送 | 說明 |
 |---|---|---|
-| `ask.open` | host | 開一個確認。`kind` 是 `CONFIRM_KINDS` 之一（見〈確認種類〉）；另外帶 `title`、`detail`、`choices[{id, label, risk?, default?}]`、`allowNote?`、`subject?`、`autoPolicies?`、`deadlineMs?` |
+| `ask.open` | host | 開一個確認。`kind` 是 `CONFIRM_KINDS` 之一（見〈確認種類〉）；另外帶 `title`、`detail?`、`choices[{id, label, risk?, default?}]`、`allowNote?`、`subject?`、`autoPolicies?`、`deadlineMs?`。沒有 `detail` 時，確認和 `confirm.asked` 都不帶這個欄位；送空字串則照舊記成 `""` |
 | `ask.answer` | **只有 person** | 帶 `{ id, choice }`。free_text 改帶 `{ id, note }`，`allowNote` 的確認也可以附 `note` |
 | `ask.autoAnswer` | **只有 host** | 宿主依政策自己核准：帶 `{ id, choice, policy }`。只有確認在開啟時的 `autoPolicies` 列了這個 `policy` 才接受，否則回 `policy_not_allowed`。free_text 的確認不能自動回答 |
 | `ask.withdraw` | host | `reason` 只能是 `superseded`、`expired`、`cancelled` |
@@ -82,6 +82,7 @@ step(state, command, env: { now, newId }) → { state, events, effects, reply }
 規則：
 - **被拒的 command 什麼都不改**：不認得的 type、寄件者不對、格式錯、違反規則，都回 `{ ok: false, code, detail? }`，沒有事件也沒有 effect。`code` 只是代碼，給人看的文字由各宿主自己決定。
 - **同一個 `cmdId` 再送一次是 noop**：回 `{ ok: true, noop: true }`。核心記得最近 500 個 cmdId；被拒的 command 不會占用它的 cmdId。
+- **確認的 id 在同一個 state 裡只用一次**：id 由宿主的 `env.newId("ask")` 產生。開著的確認，或已回答、已撤回的確認（記在 `state.closedAsks`）用過的 id 再拿來開新確認，會被拒（`id_taken`，`detail` 帶 `id`、`effectId`）。
 - **人的決定只接受 `by.kind` 為 person**。agent 或 host 用 `ask.answer` 代答都會被拒（`not_allowed`）。宿主要負責證明一個 command 真的來自使用者本人（見上面的〈安全〉）。
 - **自動核准不冒用 person**：確認在 `ask.open` 時用 `autoPolicies`（例如 `["single-project-with-gate"]`）宣告可以依哪些政策自動核准。之後 host 送 `ask.autoAnswer`，產生的事件是 `confirm.answered{ by: { kind: "host", name }, policy }`，看得出是宿主依哪個政策核准的。沒宣告政策的確認只能等使用者回答；agent 送 `ask.autoAnswer` 會被拒（`not_allowed`），都不產生事件。
 - **沒有 UI 時，確認一直等**：核心不會讓確認自己過期或自動拒絕；等待中的確認會算進 awaiting。宿主可以依照 effect 的 `deadlineMs` 自己決定撤回，這時理由是 `expired`。
@@ -107,7 +108,7 @@ pi-atrium 協定 1 既有的事件（`docs/engine-protocol.md`），名稱和欄
 - `finding{ severity: info | warning | error, what, … }`
 
 各事件的細節：
-- `confirm.asked`：帶 `id`、`effectId`、`kind`、`title`、`detail`、`choices`、`allowNote`、`subject?`、`autoPolicies?`。
+- `confirm.asked`：帶 `id`、`effectId`、`kind`、`title`、`detail?`、`choices`、`allowNote`、`subject?`、`autoPolicies?`。`ask.open` 沒帶 `detail` 時，事件也沒有這個欄位，呼叫端看得出「沒有 detail」。
 - `attention`：每次都送**完整清單**，`rev` 逐次加 1，只有清單內容改變時才送。
 - `awaiting.changed`：`{ count, limit }`，只有數量改變時才送。
 
@@ -227,6 +228,7 @@ atrium 的 10 個 fixture（atrium main `c2627d0` 的 `test/fixtures/flow-golden
 |---|---|---|---|
 | `approve_plan` | 核准計畫（可以順便改 gate） | 核准計畫卡 | — |
 | `approve_gate_cmds` | 核准要執行的 gate 或檢查指令（第一次跑，或內容變了） | 核准計畫卡上改 gate | `extensions/lib/gate-core.ts` `approved()`：專案閘門指令和需求的檢查 |
+| `accept` | 收下：使用者確認成果可以收下 | atrium 的收下（accept） | —（S4b 的引擎寫入介面會用到） |
 | `merge` | 合併 PR | 合併 PR 卡 | —（pi-atrium 不 merge，使用者在平台上 merge） |
 | `kill` | 殺掉需求或實驗 | 引擎協定的 `decide kill` | `extensions/board.ts` `req_kill` |
 | `open_pr` | push 並開某個環境的 PR | 合併計畫卡的 open pr | `extensions/board.ts` `open_pr` |
@@ -292,6 +294,18 @@ pi-atrium 走核心的是這 7 處（S3 已完成）：board.ts 的 `open_pr`、
 | `attention.verify` | `prs: { env, url }[]` | attention `verify` 的 detail |
 | `attention.overdue` | `days`、`metric` | attention `overdue_experiment` 的 detail |
 
+## 確認的雜湊：`askDigest`
+
+`askDigest(ask)` 算出一個確認「給使用者看了什麼」的 sha256，兩個宿主算出來的一樣，可以用來確認一個回答對應的是這一版的確認，而不是標題、說明或選項後來改過的。`askCanonical(ask)` 是它雜湊前的字串。
+
+- 只看 `{ title, detail?, choices: [{ id, label, risk?, default? }] }`：Ask 的其他欄位（`id`、`kind`、`subject`…）不算進去。
+- 沒有值的欄位直接省略，不寫 null；`detail` 是空字串、`default` 不是 `true` 時也省略。
+- `choices` 保持原順序；字串不做 Unicode 正規化（組合字的 é 和單一字元的 é 雜湊不同）。
+- 依 RFC 8785（JCS）產生 canonical JSON：鍵依 UTF-16 code unit 排序、token 之間沒有空白、字串的跳脫跟 `JSON.stringify` 一樣。再對 UTF-8 bytes 取 sha256，輸出小寫 hex。
+- sha256 用核心自己的 `sha256Hex`（`src/flow/text.ts`，純 TS、不用 `node:crypto`），所以核心仍然零相依、可以原樣複製。
+
+共用的測試向量在 `test/fixtures/ask-digest.json`（13 筆，每筆有 `input`、`canonical`、`sha256`），涵蓋中文、emoji、引號、反斜線、換行和控制字元、沒有 detail、空的 detail、帶 `risk` 和 `default`、非 ASCII 的選項 id、正規化前後的 é、沒有選項、選項順序。這些向量是用 Python 的 `json` 和 `hashlib` 另外算的，`test/ask-digest.test.ts` 會比對核心的結果，再用 `node:crypto` 和 `JSON.parse` 各自驗證一次。atrium 可以把這個檔案複製過去，用同一組向量測自己的實作。
+
 ## atrium 怎麼使用（vendor）
 
 1. 把 `packages/provenflow/src/` 整個複製到 atrium 的 `src/vendor/provenflow/`。
@@ -306,6 +320,32 @@ pi-atrium 走核心的是這 7 處（S3 已完成）：board.ts 的 `open_pr`、
 ## 對 atrium 的變更紀錄
 
 共用的型別和 export 有變更時記在這裡，atrium 更新 vendor 時照這份調整。新的在前。
+
+### S4b 第一批：先 land 寫入介面，R1 和推送的保證要等沙箱
+
+- 核心的型別、export 和 `step` 的行為都沒有變，atrium 更新 vendor 時不用調整。
+- **atrium 先不要執行 `pi-atrium engine pair`，也不要在真的 office 啟用 `answer`、`decide`、`dispatch`**：引擎模式下 token 雜湊檔和推送都**沒有保證**；以下只是已實測過的類型舉例，**不是完整清單**；保證要等沙箱計畫。同一個 OS 使用者的 agent 目前仍然可以用 bash 換掉 token 雜湊檔（例如相對路徑加萬用字元、`ENGINE-AUTH` 大小寫變體、反斜線或空引號拆開名稱、`cp -R`／`rsync`／`tar` 改完蓋回、`mv` 上層資料夾），也可以拆掉引擎模式推送的第二層（例如 `$g send-pack`；`env -i`；改 config 替遠端加 `pushurl`：`git remote set-url --push`、`~/.gitconfig`、`.git/config`，或改複本的 config 再用 `GIT_DIR` 指過去；用 `-c` 或 `--config-env` 帶入會改推送目標的設定，例如 `include.path` 指向含 `pushurl` 的檔案；換掉 git 的 ssh 傳輸：`GIT_SSH`、`GIT_SSH_COMMAND`、`core.sshCommand`）。這些只是舉例，不是完整清單。bash 的規則只擋字面寫法，`pi-atrium --protocol 1 answer`、`PI-ATRIUM answer` 這類叫法也放行。這兩項的保證要等沙箱計畫（`sandbox-exec`）完成。唯讀子指令（`engine info`、`status`、`board`、`req get`、`events`）可以照常用。
+- 曾經加上的「照類別擋」的 bash 規則（S4b f1 的 `engine-data-reach`、`engine-data-link`，f2 的 `engine-env`、`engine-git-target`、`engine-git-config-file`、`engine-git-dir`）擋不住，又會多擋日常指令，這一批沒有收進來。工具（read、write、edit、grep、find、ls）跟著 symlink、不分大小寫比對的部分有收進來。
+- `token.sha256` 或 `engine-auth/` 被換成 symlink、多一個 hardlink、權限不對、擁有者不對時，寫入子指令和 `engine pair` 一律回 `unauthorized`（7），ledger 的 `engine-auth` 多一個 `reason`。這只抓得到留下痕跡的替換，沒有保證：例如原地覆寫、`mv` 新檔蓋過、`chmod` 時序、hardlink 寫完再刪、`PI_ATRIUM_DATA` 換成 symlink 都抓不到（不是完整清單；保證要等沙箱計畫）。
+- 細節見 pi-atrium 的 `docs/engine-protocol.md`〈R1（安全機制）〉〈目前還沒有保證的兩項〉。
+
+### S4b b2–b7：引擎的寫入介面（`engine pair`、`answer`、`decide`、`dispatch`）
+
+- 核心的型別、export 和 `step` 的行為都沒有變，atrium 更新 vendor 時不用調整。b1 之後 `packages/provenflow/src` 沒有改動。
+- pi-atrium 的殼這樣用核心，atrium 讀 `flow/` 時會看到：
+  - `pi-atrium answer`、`decide` 只送 `ask.answer`（`by: person`），不送 `ask.autoAnswer`。送之前先用 `step` 試算一次，不寫入；核心拒絕時，把核心的代碼原樣放在錯誤的 `reason`（`refused`）。
+  - `decide kill` 沒有開著的 kill 確認時，用 `ask.open`（`host`）開一筆，`autoPolicies` 是空的，只有使用者能回答。
+  - 等著的工具被中斷，或 pi 啟動時發現沒有人在等的確認，用 `ask.withdraw`（`host`）撤成 `cancelled`；內容不同的同一件事撤成 `superseded`。
+  - 「使用者本人」的回答要有來源才放行：pi 自己的確認視窗（ledger 的 `ask-dialog`），或通過 token 驗證的引擎指令（ledger 的 `engine-decision`）。這是殼的規則，核心不檢查。
+- `dispatch` 不經過核心：它只建立看板上的需求和啟動負責人，不開確認。
+- 細節見 pi-atrium 的 `docs/engine-protocol.md`〈answer〉〈decide〉〈dispatch〉〈R1（安全機制）〉。
+
+### S4b b1：`accept`、確認 id 只用一次、`detail` 選填、`askDigest`
+
+- `CONFIRM_KINDS`、`ConfirmKind`：新增 `accept`（收下），放在核准類（`approve_gate_cmds` 之後）。原有的不變。
+- 確認的 id 在同一個 state 裡只用一次：`FlowState` 新增**選填**欄位 `closedAsks?: string[]`，記下已回答或已撤回的確認 id。`ask.open` 拿到開著的、或列在這裡的 id 時回 `id_taken`。之前存下來的 state 沒有這個欄位，當成空的，不用補；`initialState()` 不變。
+- `detail` 改成選填：`AskOpenPayload.detail?`、`Ask.detail?`、`confirm.asked` 的 `detail?`。沒帶時，確認和事件都不帶這個欄位；帶空字串的照舊記成 `""`，所以既有的 fixture 和事件不變。讀 `ask.detail` 的地方要處理 `undefined`。
+- 新 export：`askCanonical`、`askDigest`、`DigestAsk`（見〈確認的雜湊〉）；共用測試向量 `test/fixtures/ask-digest.json`。
 
 ### S3：pi-atrium 的 7 處確認改走核心
 

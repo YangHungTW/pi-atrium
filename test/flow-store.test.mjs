@@ -525,4 +525,213 @@ console.log(JSON.stringify((await pendingAsks({ store: new FileStore(${show(WAIT
 	check("confirmVia's own store is <PI_ATRIUM_DATA>/flow", r.ok && existsSync(`${DATA}/flow/state.json`) && (await answered(s)).some((e) => e.id === r.askId), show(r));
 }
 
+// ---- engine mode: the wait for the store's answer, its source, one ask per thing, orphans (S4b b4) ---------
+{
+	const { askOwnersDir, ENGINE_DECISION, withdrawOrphanAsks } = await import("../extensions/lib/ask-bridge.ts");
+	const { initialState, step } = await import("../packages/provenflow/src/step.ts");
+	/** Another process (atrium through the engine interface, or a forger) answers in the store. */
+	const answerIn = async (store, id, choice, by = { kind: "person" }) => {
+		const { state, rev } = await store.load();
+		const now = new Date().toISOString();
+		const out = step(state ?? initialState(), { type: "ask.answer", at: now, by, cmdId: `c-${Math.random()}`, payload: { id, choice } }, { now, newId: (p) => `${p}-x` });
+		return out.reply.ok && (await store.commit({ state: out.state, events: out.events, at: now, expectRev: rev })).ok;
+	};
+	const decided = (askId, choice) => appendFileSync(`${DATA}/ledger/${new Date().toISOString().slice(0, 7)}.jsonl`, `${show({ ts: new Date().toISOString(), type: ENGINE_DECISION, askId, choice })}\n`);
+	const tick = (ms = 120) => new Promise((r) => setTimeout(r, ms));
+	/** A wait that never ends is a failure, not a stuck test: { timeout: true } after 5 s. */
+	const within = (p, ms = 5000) => Promise.race([p, tick(ms).then(() => ({ timeout: true }))]);
+	const settled = (p) => Promise.race([p.then(() => true), tick(0).then(() => false)]);
+	const openOf = async (store) => (await pendingAsks({ store })).map((a) => a.id);
+	const events = async (store, type) => (await store.readEvents(0)).filter((e) => e.type === type);
+	const owners = () => (existsSync(askOwnersDir()) ? readdirSync(askOwnersDir()) : []);
+	const OPTS = { kind: "kill", subject: { project: "shop", req: "r1" }, pollMs: 20 };
+	process.env.PI_ATRIUM_ENGINE = "1";
+
+	// 1. no UI: it waits until the answer is in the store, with its source
+	{
+		const store = fresh();
+		const p = confirmVia(fakeCtx(true, store, false), "停掉 r1", "shop r1", { ...OPTS, store });
+		await tick();
+		const [id] = await openOf(store);
+		const waiting = !(await settled(p)) && owners().includes(`${id}.${process.pid}`);
+		decided(id, APPROVE);
+		await answerIn(store, id, APPROVE);
+		const r = await within(p);
+		check(
+			"engine mode, no UI: confirmVia waits (no return, its owner file) until the store has the answer, then passes it",
+			waiting && r.ok === true && r.via === "store" && r.askId === id && !owners().some((f) => f.startsWith(id)),
+			show({ waiting, r, owners: owners() }),
+		);
+		const p2 = confirmVia(fakeCtx(true, store, false), "停掉 r1", "shop r1 again", { ...OPTS, store });
+		await tick();
+		const [id2] = await openOf(store);
+		decided(id2, APPROVE); // a source that says approve, an answer that says deny: not the same decision
+		await answerIn(store, id2, DENY);
+		const r2 = await within(p2);
+		check("engine mode: a source for another choice is no source (the store's deny is not taken as anything)", r2.ok === false && r2.via === undefined && r2.ended === "unverified", show(r2));
+		const p3 = confirmVia(fakeCtx(true, store, false), "停掉 r1", "shop r1 third", { ...OPTS, store });
+		await tick();
+		const [id3] = await openOf(store);
+		decided(id3, DENY);
+		await answerIn(store, id3, DENY);
+		const r3 = await within(p3);
+		check("engine mode: a deny with its source is a deny", r3.ok === false && r3.via === "store" && r3.ended === undefined, show(r3));
+	}
+
+	// 2. a forged answer by the person, with no source: not passed, unverified-answer in the ledger
+	{
+		const store = fresh();
+		const p = confirmVia(fakeCtx(true, store, false), "停掉 r2", "shop r2", { ...OPTS, store });
+		await tick();
+		const [id] = await openOf(store);
+		await answerIn(store, id, APPROVE);
+		const r = await within(p);
+		const l = ledger().filter((e) => e.type === "unverified-answer" && e.askId === id);
+		check(
+			"engine mode: a person's approve in the store with no source (no dialog here, no engine-decision) is not passed; ledger unverified-answer",
+			r.ok === false && r.ended === "unverified" && l.length === 1 && l[0].choice === APPROVE && show(l[0].by) === show({ kind: "person" }),
+			show({ r, l }),
+		);
+	}
+
+	// 3. the tool's signal: the ask is withdrawn (cancelled)
+	{
+		const store = fresh();
+		const ac = new AbortController();
+		const p = confirmVia(fakeCtx(true, store, false), "停掉 r3", "shop r3", { ...OPTS, store, signal: ac.signal });
+		await tick();
+		const [id] = await openOf(store);
+		ac.abort();
+		const r = await within(p);
+		const w = await events(store, "confirm.withdrawn");
+		check(
+			"engine mode: the signal aborts, the ask is withdrawn as cancelled, nothing passed, the owner file gone",
+			r.ok === false && r.ended === "cancelled" && w.length === 1 && w[0].id === id && w[0].reason === "cancelled" && !(await openOf(store)).length && !owners().some((f) => f.startsWith(id)),
+			show({ r, w }),
+		);
+		const ctxSignal = new AbortController();
+		const p2 = confirmVia({ ...fakeCtx(true, store, false), signal: ctxSignal.signal }, "停掉 r3", "shop r3", { ...OPTS, store });
+		await tick();
+		ctxSignal.abort();
+		const r2 = await within(p2);
+		check("engine mode: with no signal given, ctx.signal (the tool's) is the one", r2.ended === "cancelled" && (await events(store, "confirm.withdrawn")).length === 2, show(r2));
+	}
+
+	// 4. with a UI: the dialog and the store at once
+	{
+		const store = fresh();
+		let dismissed = false;
+		const waitingDialog = {
+			hasUI: true,
+			ui: { confirm: (_t, _m, o) => new Promise((done) => o.signal.addEventListener("abort", () => ((dismissed = true), done(false)))) },
+		};
+		const p = confirmVia(waitingDialog, "停掉 r4", "shop r4", { ...OPTS, store });
+		await tick();
+		const [id] = await openOf(store);
+		decided(id, APPROVE);
+		await answerIn(store, id, APPROVE);
+		const r = await within(p);
+		check(
+			"engine mode with a UI: the store answers first, the dialog is dismissed (its signal), its false is not taken, one answer only",
+			r.ok === true && r.via === "store" && dismissed && (await answered(store)).length === 1,
+			show({ r, dismissed }),
+		);
+		const ctx = fakeCtx(true, store);
+		const r2 = await confirmVia(ctx, "停掉 r4", "shop r4 again", { ...OPTS, store });
+		const ans = (await answered(store)).filter((e) => e.id === r2.askId);
+		check(
+			"engine mode with a UI: the dialog answers first, recorded as the person's as before",
+			r2.ok === true && r2.shown === true && r2.via === "dialog" && ctx.shown.length === 1 && ans.length === 1 && show(ans[0].by) === show({ kind: "person" }),
+			show({ r2, ans }),
+		);
+	}
+
+	// 5. one ask per thing: the same again waits on the same ask; another detail supersedes it
+	{
+		const store = fresh();
+		const ac = new AbortController();
+		const p1 = confirmVia(fakeCtx(true, store, false), "停掉 r5", "shop r5", { ...OPTS, store, signal: ac.signal });
+		const p2 = (await tick(), confirmVia(fakeCtx(true, store, false), "停掉 r5", "shop r5", { ...OPTS, store, signal: ac.signal }));
+		await tick();
+		const asked = await events(store, "confirm.asked");
+		const [id] = await openOf(store);
+		decided(id, APPROVE);
+		await answerIn(store, id, APPROVE);
+		const [r1, r2] = await within(Promise.all([p1, p2]), 5000).then((r) => (Array.isArray(r) ? r : [r, r]));
+		check(
+			"the same kind, subject, title and detail while one is open: one ask, both calls wait on it and take its answer",
+			asked.length === 1 && r1.askId === id && r2.askId === id && r1.ok && r2.ok,
+			show({ asked: asked.length, r1, r2 }),
+		);
+		const q1 = confirmVia(fakeCtx(true, store, false), "停掉 r5", "shop r5 v1", { ...OPTS, store });
+		await tick();
+		const [old] = await openOf(store);
+		const q2 = confirmVia(fakeCtx(true, store, false), "停掉 r5", "shop r5 v2", { ...OPTS, store });
+		await tick();
+		const w = (await events(store, "confirm.withdrawn")).filter((e) => e.id === old);
+		const now = await openOf(store);
+		const rq1 = await within(q1);
+		check(
+			"only the detail differs: the old ask is withdrawn as superseded (its waiter ends), a new one opened",
+			w.length === 1 && w[0].reason === "superseded" && now.length === 1 && now[0] !== old && rq1.ok === false && rq1.ended === "withdrawn",
+			show({ w, now, rq1 }),
+		);
+		decided(now[0], DENY);
+		await answerIn(store, now[0], DENY);
+		const rq2 = await within(q2);
+		check("...and the new ask takes its answer", rq2.ok === false && rq2.via === "store" && rq2.askId === now[0], show(rq2));
+		const other = await confirmVia(fakeCtx(true, store, false), "停掉 r6", "shop r5 v2", { ...OPTS, subject: { project: "shop", req: "r6" }, store, signal: AbortSignal.abort() });
+		check("another subject is another ask (not reused, nothing superseded)", other.askId !== now[0] && (await events(store, "confirm.withdrawn")).every((e) => e.id !== now[0]), show(other));
+	}
+
+	// 6. after a restart: open asks whose every waiter is gone are withdrawn (cancelled)
+	{
+		const store = fresh();
+		const dead = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" });
+		const deadPid = Number(dead.stdout);
+		const p = (await import("node:path")).join;
+		const left = [];
+		for (const t of ["孤兒", "還有人等", "沒登記"]) {
+			const ac = new AbortController();
+			const pr = confirmVia(fakeCtx(true, store, false), t, t, { ...OPTS, store, signal: ac.signal });
+			await tick();
+			left.push((await openOf(store)).find((id) => !left.includes(id)));
+			// leave the ask open as a killed pi would: no withdraw, only its owner file
+			const s = await store.load();
+			ac.abort();
+			await within(pr);
+			await store.commit({ state: s.state, events: [], at: new Date().toISOString(), expectRev: (await store.load()).rev });
+		}
+		const [orphan, live, none] = left;
+		mkdirSync(askOwnersDir(), { recursive: true });
+		writeFileSync(p(askOwnersDir(), `${orphan}.${deadPid}`), "x\n");
+		writeFileSync(p(askOwnersDir(), `${live}.${deadPid}`), "x\n");
+		writeFileSync(p(askOwnersDir(), `${live}.${process.pid}`), "x\n");
+		const before = await openOf(store);
+		const seq = await store.lastSeq();
+		const done = await withdrawOrphanAsks({ store });
+		const w = (await store.readEvents(seq)).filter((e) => e.type === "confirm.withdrawn");
+		check(
+			"withdrawOrphanAsks: an open ask whose owner process is gone is withdrawn (cancelled), its file removed; one a live process waits on, or with no owner file, stays",
+			before.length === 3 && show(done) === show([orphan]) && w.length === 1 && w[0].reason === "cancelled" && show((await openOf(store)).sort()) === show([live, none].sort()) &&
+				!owners().includes(`${orphan}.${deadPid}`) && owners().includes(`${live}.${process.pid}`) && ledger().some((e) => e.type === "orphan-asks" && show(e.withdrawn) === show([orphan])),
+			show({ before, done, open: await openOf(store), owners: owners() }),
+		);
+		rmSync(askOwnersDir(), { recursive: true, force: true });
+	}
+	delete process.env.PI_ATRIUM_ENGINE;
+
+	// 7. without engine mode: no UI returns at once as before, and the same ask is not opened twice
+	{
+		const store = fresh();
+		const a = await confirmVia(fakeCtx(true, store, false), "停掉 r7", "shop r7", { ...OPTS, store });
+		const b = await confirmVia(fakeCtx(true, store, false), "停掉 r7", "shop r7", { ...OPTS, store });
+		check(
+			"not engine mode, no UI: returns at once (shown false), the second call reuses the open ask, no owner file",
+			a.shown === false && a.ok === false && b.askId === a.askId && (await events(store, "confirm.asked")).length === 1 && !owners().length,
+			show({ a, b }),
+		);
+	}
+}
+
 process.exit(failures ? 1 : 0);

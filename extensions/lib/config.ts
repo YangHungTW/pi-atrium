@@ -20,8 +20,9 @@
  * the whole file is then left out (a wrong environment variable: that variable only), and the
  * error is shown at session start.
  * Models and AWS stay in atrium.env, which the launchers (bash) read.
- * Where the data lives (PI_ATRIUM_DATA, or PI_ATRIUM_BOARD, _LEDGER, _STATE...) and the role stay
- * environment-only: they are set by the launchers, atrium and the tests, not in this file.
+ * Where the data lives (PI_ATRIUM_DATA, or PI_ATRIUM_BOARD, _LEDGER, _STATE...), the role and engine mode
+ * (PI_ATRIUM_ENGINE, PI_ATRIUM_ADMIN, PI_ATRIUM_MANAGER) stay environment-only: they are set by the
+ * launchers, atrium and the tests, not in this file.
  * With PI_ATRIUM_DATA (one office's data root) this file defaults to <PI_ATRIUM_DATA>/atrium.json and
  * tasksRoot to <PI_ATRIUM_DATA>/tasks.
  */
@@ -100,6 +101,33 @@ export function dataPath(own: string | undefined, name: string, home: string, en
 	if (own) return expand(own);
 	const data = dataDir(env);
 	return data ? join(data, name) : home;
+}
+
+/**
+ * Engine mode: atrium (or another front end) drives this office. Only PI_ATRIUM_ENGINE=1 in this process's
+ * own environment turns it on; the launchers keep the value they were started with over atrium.env, which
+ * an agent could edit (bin/pi-atrium-env.sh). It also means PI_ATRIUM_ADMIN=0 and PI_ATRIUM_MANAGER=0.
+ */
+export function engineMode(env: Env = process.env): boolean {
+	return env.PI_ATRIUM_ENGINE === "1";
+}
+
+/** Whether the admin (pi-admin, tasks of kind admin) may run: not in engine mode, not with PI_ATRIUM_ADMIN=0. */
+export function adminEnabled(env: Env = process.env): boolean {
+	return !engineMode(env) && env.PI_ATRIUM_ADMIN !== "0";
+}
+
+/** Whether the manager (the dispatcher, pi-dispatcher) may run: not in engine mode, not with PI_ATRIUM_MANAGER=0. */
+export function managerEnabled(env: Env = process.env): boolean {
+	return !engineMode(env) && env.PI_ATRIUM_MANAGER !== "0";
+}
+
+/**
+ * Where the engine keeps the hashes of its pairing tokens (S4b b3): <PI_ATRIUM_DATA>/engine-auth, else
+ * ~/.pi/engine-auth. No agent reads, writes or deletes it, approval or not (lib/rules.ts, permission-gate).
+ */
+export function engineAuthDir(env: Env = process.env): string {
+	return resolve(dataPath(undefined, "engine-auth", join(homedir(), ".pi", "engine-auth"), env));
 }
 
 export function configFile(env: Env = process.env): string {

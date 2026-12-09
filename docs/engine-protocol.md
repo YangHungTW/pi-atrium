@@ -1,7 +1,6 @@
 # pi-atrium 引擎介面（engine protocol）
 
-> **版本 1，草案，待 atrium 團隊（Yuna）確認。**
-> 欄位、子指令名稱和事件型別在確認前都可能改；確認後的變更規則見〈版本與相容性〉。
+> **協定版本 1。** 之後的變更規則見〈版本與相容性〉。
 
 atrium 把 pi-atrium 當成工作流程引擎時，只透過這份文件描述的介面互動：一支指令 `pi-atrium`，每個子指令輸出 JSON。不綁語言、不綁行程，換引擎時只要另一個引擎提供同名子指令、同樣的輸出格式即可。atrium 那一側只需要一個設定：引擎指令（例如 `engine.command = "pi-atrium"`）。
 
@@ -16,10 +15,13 @@ atrium 把 pi-atrium 當成工作流程引擎時，只透過這份文件描述�
 | `board` | 第一階段實作 | 看板上的需求 |
 | `req get` | 第一階段實作 | 一個需求的完整內容與歷程 |
 | `events` | 第一階段實作 | 看板變化的事件串流（JSONL） |
-| `dispatch` | **草案，尚未實作** | 把使用者的需求交給專案負責人 |
-| `decide` | **草案，尚未實作** | 使用者的驗證、核准、殺掉、收下 |
+| `engine pair` | S4b 實作 | 配對前端的 token |
+| `answer` | S4b 實作（要配對） | 替使用者回答一筆開著的確認 |
+| `decide` | S4b 實作（要配對） | 使用者的驗證、核准、殺掉、收下：回答那個需求開著的確認 |
+| `dispatch` | S4b 實作（要配對） | 把使用者的需求交給專案負責人（或開一個無專案任務） |
+| `report` | 沒有實作 | 回 `unsupported`（5） |
 
-第一階段全部是**唯讀**：不改看板、不啟動 agent、不呼叫 PR 平台。`dispatch` 與 `decide` 待與 atrium 團隊確認安全機制（R1，見最後一節）後才實作。
+第一階段的子指令全部是**唯讀**：不改看板、不啟動 agent、不呼叫 PR 平台。寫入的只有 `engine pair`、`answer`、`decide`、`dispatch`，都要 token（見〈配對〉）。安全機制整理在〈R1（安全機制）〉。
 
 ## 共通約定
 
@@ -54,6 +56,7 @@ pi-atrium <子指令> [參數...]
 | `PI_ATRIUM_CONFIG` | 設定檔（`atrium.json`，預設 `~/.pi/atrium.json`） |
 | `PI_ATRIUM_ENV` | 這個 office 的 atrium.env（模型、帳號）。**有設定但檔案不存在時，引擎和啟動腳本都回 `config_missing` 並結束**，絕不退回 `~/.pi/atrium.env`（每個 office 各自計費） |
 | `PI_ATRIUM_PI_BIN` | 啟動腳本執行的 pi（預設 PATH 上的 `pi`）；`engine info` 的 `pi.version` 也看它 |
+| `PI_ATRIUM_OFFICE` | 辦公室前綴（例如 atrium 的 `office-7f3a`）：這個 office 的 agent 在 herdr 裡的名稱前面加上 `<前綴>-`，見〈dispatch〉。1 到 16 個小寫英數和 `-`，開頭是英數；沒設定或格式不對時不加前綴 |
 
 優先順序：個別的環境變數 > `PI_ATRIUM_DATA` 推出的位置 > `~/.pi` 底下的預設。
 
@@ -70,12 +73,29 @@ pi-atrium <子指令> [參數...]
 | `usage` | 2 | 子指令或參數不對 |
 | `not_found` | 3 | 指定的專案或需求不存在 |
 | `protocol` | 4 | 呼叫端要求的協定版本，這個引擎不支援 |
-| `unsupported` | 5 | 子指令存在於協定中，但這個引擎沒實作（例如第一階段的 `dispatch`、`decide`） |
+| `unsupported` | 5 | 子指令存在於協定中，但這個引擎沒實作（例如 `report`） |
 | `config_missing` | 6 | `PI_ATRIUM_ENV` 指定的設定檔不存在（引擎和啟動腳本都一樣，不會改用 `~/.pi` 的設定） |
+| `unauthorized` | 7 | 沒有配對、token 不對、沒有給 token，或 token 放在參數、環境變數裡（見〈配對〉）；已經配對過又再 `engine pair` 也是這個 |
+| `conflict` | 8 | 要回答的確認跟目前的狀態衝突（`answer`、`decide`）：已經回答過、已經撤回、沒有開著的確認、雜湊不符。原因在 `reason`，見下方 |
+| `refused` | 9 | 核心不接受這個回答（`answer`、`decide`），例如沒有這個選項、要附註卻沒給。核心的代碼在 `reason` |
 | `io` | 1 | 讀不到資料（權限、損毀的檔案…） |
 | `internal` | 1 | 其他錯誤 |
 
-`message` 給人看；程式只看 `kind`。之後可能加新的 `kind`，呼叫端遇到不認得的 `kind` 要當成 `internal` 處理。
+`message` 給人看；程式只看 `kind`（和下面的欄位）。之後可能加新的 `kind`，呼叫端遇到不認得的 `kind` 要當成 `internal` 處理。
+
+`conflict` 和 `refused` 的 `error` 還有這些欄位：
+
+| 欄位 | 什麼時候有 | 說明 |
+| --- | --- | --- |
+| `reason` | `conflict`、`refused` 都有 | `conflict`：`answered`（已經回答過）、`withdrawn`（已經撤回）、`no_open_ask`（這個需求沒有開著的那種確認）、`digest_mismatch`（`--expect` 跟確認現在的雜湊不同）。`refused`：核心的代碼，例如 `unknown_choice`、`note_required`、`note_not_allowed` |
+| `askId` | `no_open_ask` 以外都有 | 哪一筆確認 |
+| `answeredBy` | `answered` | 誰回答的：`person`（使用者本人）或 `host`（pi-atrium 依政策代答） |
+| `choice` | `answered` | 當時的選擇；`free_text` 的回答是 `null` |
+| `at` | `answered` | 回答的時間 |
+
+```json
+{ "protocol": 1, "error": { "kind": "conflict", "message": "確認 ask-3f2a9c01 已經回答過了", "askId": "ask-3f2a9c01", "reason": "answered", "answeredBy": "person", "choice": "approve", "at": "2026-12-07T15:01:00.000Z" } }
+```
 
 ### 指定協定版本
 
@@ -95,6 +115,7 @@ pi-atrium <子指令> [參數...]
   "commit": "abe0efe5d0769983abc4db0e1c4234d2ca004ad5",
   "protocols": [1],
   "capabilities": ["status", "board", "req", "events"],
+  "paired": false,
   "stageKinds": ["approve", "implement", "gate", "hook", "pr", "verify", "wait"],
   "pi": { "version": "1.5.2" }
 }
@@ -105,7 +126,27 @@ pi-atrium <子指令> [參數...]
 - `stageKinds`：流程關卡的種類，也就是需求 `stages[].kind` 和 `stage.type` 可能的值。之後可能增加。
 - `pi.version`：啟動腳本會執行的 pi（`PI_ATRIUM_PI_BIN`，否則 PATH 上的 `pi`）的版本；拿不到時是 `null`。
 - `protocols`：支援的協定版本。
-- `capabilities`：實作了哪些子指令。目前是 `status`、`board`、`req`、`events`；`dispatch`、`decide` 是草案。呼叫端看到才去用，沒列出的子指令回 `unsupported`。
+- `capabilities`：實作了哪些子指令。一律有 `status`、`board`、`req`、`events`；完成配對（`paired: true`）後再加上 `answer`、`decide`、`dispatch`。`report` 沒有實作，不會列出，呼叫它回 `unsupported`。呼叫端看到才去用；沒配對時呼叫 `answer`、`decide`、`dispatch` 回 `unauthorized`。
+- `paired`：前端（atrium）的 token 是否已經配對（見〈配對〉）。
+
+### 配對（`engine pair`）
+
+寫入子指令要證明呼叫的是前端（atrium 的 hub），不是 agent。做法是配對 token：
+
+- token 由 atrium 的 hub 產生，32 bytes，寫成 64 個小寫 hex 字元，每個 office 各一個。
+- pi-atrium 只存 token 的 sha256，放在 `<PI_ATRIUM_DATA>/engine-auth/token.sha256`（沒設定 `PI_ATRIUM_DATA` 時是 `~/.pi/engine-auth/`）。目錄權限 0700、檔案 0600。agent 不能讀、寫、刪這個目錄（README〈確認閘會攔什麼〉）。
+- **token 只從 stdin 給**：放在參數（`ps` 和 shell 紀錄看得到）或環境變數（`PI_ATRIUM_ENGINE_TOKEN`、`ATRIUM_ENGINE_TOKEN`）一律回 `unauthorized`。
+
+| 指令 | stdin | 結果 |
+| --- | --- | --- |
+| `engine pair` | 第一行：token | 還沒有雜湊檔時才接受（信任第一次），輸出 `{ "protocol": 1, "paired": true, "fingerprint": "<sha256 的前 8 碼>" }`。沒有給 token，或已經配對過，都回 `unauthorized`（7），即使給的是同一個 token；token 格式不對（不是 64 個小寫 hex）回 `usage`（2） |
+| `engine pair --rotate` | 第一行：目前的 token；第二行：新的 token | 目前的 token 對才換，舊的立刻失效，輸出跟 `engine pair` 同一種（`fingerprint` 是新 token 的）。少了或不對回 `unauthorized`（7）；新的 token 格式不對回 `usage`（2） |
+
+- 兩者的輸出在 schema 是 `pairOutput`。
+- **沒有 unpair**。token 遺失時，唯一的復原方式是使用者在終端機手動刪掉 `token.sha256`，再重新 `engine pair`。agent 刪不掉它。
+- `answer`、`decide`、`dispatch` 也一樣從 stdin 的第一行讀 token，跟雜湊用常數時間比對，而且在看其他參數之前先驗：沒有配對、token 不對、沒有給 token 都回 `unauthorized`，即使參數不認得或寫錯（例如 `answer x --bogus`）；token 對了之後，參數錯才回 `usage`。`--expect` 的值是確認的雜湊，也是 64 個 hex 字元，所以不會被當成 token 擋下；但如果它正好就是 token，照樣回 `unauthorized`。
+- `answer`、`decide` 驗證通過、要回答時，先在 ledger 記一筆 `engine-decision`（見〈answer〉），讀回確認記下了，才把回答寫進 `flow/`。引擎模式下等著的 pi 只認有來源的「使用者本人」回答：自己的確認視窗，或 askId、choice 都對得上的 `engine-decision`；對不上就不放行，記 `unverified-answer`。
+- 每次配對、換 token 和驗證失敗都記進 ledger（`type: "engine-auth"`），只記 token sha256 的前 8 碼（`fingerprint`）。token 本身不會寫進任何檔案。
 
 ### `status`
 
@@ -120,20 +161,28 @@ pi-atrium <子指令> [參數...]
     "count": 2,
     "limit": null,
     "items": [
-      { "project": "shop", "id": "add-cart", "kind": "verify", "reqKind": "requirement", "title": "購物車", "env": "staging", "url": "https://github.com/acme/shop/pull/12" }
+      { "project": "shop", "id": "add-cart", "kind": "verify", "reqKind": "requirement", "title": "購物車", "env": "staging", "url": "https://github.com/acme/shop/pull/12" },
+      {
+        "project": "shop", "id": "add-cart", "kind": "question", "title": "開 prod PR", "askId": "ask-3f2a9c01",
+        "choices": [ { "id": "approve", "label": "同意" }, { "id": "deny", "label": "拒絕" } ],
+        "confirmKind": "open_pr", "question": { "title": "開 prod PR", "detail": "shop add-cart" }, "allowNote": false, "askedAt": "2026-12-07T15:00:00.000Z"
+      }
     ]
   },
   "attention": [
-    { "kind": "verify", "items": [ { "project": "shop", "id": "add-cart", "title": "購物車", "detail": "staging https://github.com/acme/shop/pull/12" } ] }
+    { "kind": "verify", "items": [ { "project": "shop", "id": "add-cart", "title": "購物車", "detail": "staging https://github.com/acme/shop/pull/12" } ] },
+    { "kind": "question", "items": [ { "project": "shop", "id": "add-cart", "title": "開 prod PR", "detail": "shop add-cart" } ] }
   ],
   "requirements": [ "…Requirement，見下方…" ]
 }
 ```
 
 - `eventsSeq`：讀看板之前最後一筆事件的 `seq`（還沒有事件時是 `0`）。接著用 `events --since-seq <eventsSeq> --follow` 追後續變化，就不會漏；可能會看到一兩筆 `status` 已經反映的變化，照常套用即可。
-- `awaiting`：等使用者的事。`count` 是數量，`limit` 是設定的背壓上限，`null` 表示無上限（預設）。atrium 用 `count` 顯示提醒。
-  - 目前列的都是等使用者驗證的 PR：一個需求可能有多個環境的 PR 在等，每個 PR 一個 `item`，`count` 就是 PR 的數量。
-  - `item.kind`：**為什麼在等使用者**，跟 atrium 的 `attention[].kind`（Need.kind）一致。pi-atrium 自己 `attention[].kind` 的值不同（`verify`、`overdue_experiment`、`accept`、`approve`、`plan_review`、`blocked`），目前只有 `verify` 共用。`verify` 是 pi-atrium 先使用、atrium 目前還沒有的值（atrium 的 Need.kind 還沒有它）。值：
+- `awaiting`：等使用者的事。atrium 用 `count` 顯示提醒。
+  - `items`：先列等使用者驗證的 PR（`kind: "verify"`），一個需求可能有多個環境的 PR 在等，每個 PR 一個 `item`；再列 flow store 裡還沒回答的提問（`kind: "question"`），每筆 ask 一個 `item`，最早開的在前。
+  - `count`：一律等於 `items` 的長度，也就是 PR 的數量加上提問的數量。
+  - `limit`：設定的背壓上限（`atrium.json` 的 `backpressure.maxAwaiting`），`null` 表示無上限（預設）。**上限只算等驗證的 PR，不算提問**：`/status` 的提醒和背壓都只數 `kind: "verify"`，所以 `count` 超過 `limit` 不一定代表 PR 超過上限。
+  - `item.kind`：**為什麼在等使用者**，跟 atrium 的 `attention[].kind`（Need.kind）一致。pi-atrium 自己 `attention[].kind` 的值不同（`verify`、`question`、`overdue_experiment`、`accept`、`approve`、`plan_review`、`blocked`），目前 `verify` 和 `question` 共用。`verify` 是 pi-atrium 先使用、atrium 目前還沒有的值（atrium 的 Need.kind 還沒有它）。值：
 
     | `kind` | 意思 |
     | --- | --- |
@@ -144,22 +193,54 @@ pi-atrium <子指令> [參數...]
     | `stuck` | 卡住了 |
     | `refused` | 宿主擋下了一個動作 |
 
-    pi-atrium 目前只會給 `verify`。之後可能出現其他值，呼叫端遇到不認得的值時，直接顯示 `title`。
-  - `item.reqKind`：那個需求的種類（`requirement` 或 `task`，同 Requirement 的 `kind`）。`item.title` 是需求的標題。
-  - 預留的選用欄位：`askId`（等的是哪一個提問）和 `choices`（`[{ id, label, risk?, default? }]`，對應 provenflow 的 `Ask.choices`）。流程裡的 7 處確認已經記在 provenflow 的 flow store（資料夾的 `flow/`，見 README〈確認次數〉），但 `engine status` 和 `attention` 還沒讀它：目前不列提問，`count` 也不算它們。之後**未回答的提問將以 `kind: "question"` 列入**，帶上這兩個欄位，`count` 也會是「等驗證的 PR 加上未回答的提問」，跟 `items` 對得上。
+    pi-atrium 目前會給 `verify` 和 `question`。之後可能出現其他值，呼叫端遇到不認得的值時，直接顯示 `title`。
+  - 每個 `item` 都有 `project`、`id`、`kind`、`title`。其他欄位看 `kind`：
+
+    | 欄位 | `verify` | `question` |
+    | --- | --- | --- |
+    | `project`、`id` | 那個需求 | 見下方「提問的 project 和 id」 |
+    | `title` | 需求的標題 | 提問的標題（同 `question.title`） |
+    | `reqKind` | 需求的種類（`requirement` 或 `task`，同 Requirement 的 `kind`） | 沒有這個欄位 |
+    | `env`、`url` | 那個 PR 的環境和網址 | **沒有這兩個欄位**（不會是空字串） |
+    | `askId` | 沒有 | 提問的 id（provenflow 的 `Ask.id`），回答時用 |
+    | `choices` | 沒有 | `[{ id, label, risk?, default? }]`，同 provenflow 的 `Ask.choices`；`risk`、`default` 只有 ask 有設定時才出現 |
+    | `confirmKind` | 沒有 | 在確認什麼，同 provenflow 的 `Ask.kind`：`approve_plan`、`approve_gate_cmds`、`accept`、`merge`、`kill`、`open_pr`、`verify_env`、`approve_stage`、`approve_flow`、`run_hook`、`choice`、`free_text`。之後可能有新值，不認得時顯示 `question.title` |
+    | `question` | 沒有 | `{ title, detail? }`：ask 沒有 detail 時沒有 `detail` 欄位（不會是空字串或 `null`） |
+    | `allowNote` | 沒有 | 回答時能不能附註（`true` / `false`） |
+    | `askedAt` | 沒有 | 提問開啟的時間 |
+
+  - 提問的 `project` 和 `id`（從 ask 的 `subject` 來）：
+
+    | 提問屬於 | `project` | `id` |
+    | --- | --- | --- |
+    | 某個需求（`subject` 有 `project` 和 `req`） | 那個專案 | 那個需求的 id |
+    | 某個專案，但沒有需求（`subject` 只有 `project`，例如核准專案自己寫的流程） | 那個專案 | `"_project"` |
+    | 不屬於任何專案（沒有 `subject`，或 `subject.project` 不是合法的專案名稱） | `"_engine"` | `"_engine"` |
+
+    `subject.req` 不是合法的需求 id 時，當成沒有需求（`"_project"`）。
   - **意思變更**：`item.kind` 原本是需求的種類，現在改成等待原因，需求的種類移到 `reqKind`。這是 protocol 1 中已公開欄位的意思變更，不是向後相容的新增；原因是對齊 atrium 的 `attention[].kind`，而且改的時候還沒有任何呼叫端讀這個欄位，所以沒有升 protocol 版本。
 - `attention`：等使用者處理的事，依急迫程度排序（跟 `/status` 一樣），只列出有項目的類別。
 
 | `kind` | 意思 |
 | --- | --- |
 | `verify` | PR 等你驗證 |
+| `question` | 提問等你回答（同 `awaiting.items` 的 `question`；`detail` 是提問 detail 的第一行，沒有 detail 時是空字串） |
 | `overdue_experiment` | 實驗已過殺掉日期 |
 | `accept` | 任務已交付，等你確認收下 |
 | `approve` | 流程關卡等你核准 |
 | `plan_review` | 計畫待你確認 |
-| `blocked` | 卡住，需要你決定 |
+| `blocked` | 卡住，需要你決定；也包含來源不明的回答（見下方） |
 
 之後可能加新的 `kind`；呼叫端遇到不認得的，可以用 `detail` 直接顯示。
+
+`question` 排在 `verify` 之後（沒有 `verify` 時排第一）。attention 的 `project`、`id` 跟 `awaiting.items` 的規則一樣，所以也會出現 `"_project"`、`"_engine"`。
+
+**來源不明的回答**：flow store 裡每一筆「使用者本人」（`by.kind: "person"`）的回答，都要在 ledger 找得到 askId 和 choice 都對得上的來源，只有兩種：
+
+- `ask-dialog`：pi 的確認視窗，使用者按下時記的；
+- `engine-decision`：通過 token 驗證的引擎指令記的（見〈配對〉）。
+
+找不到的列在 `blocked`：`title` 是提問的標題，`detail` 是 `來源不明的回答：<choice>（<askId>，<回答時間>）`，choice 是 `null` 時寫 `（沒有選項）`。宿主依政策代答的回答（`by.kind: "host"`）不檢查。pi-atrium 開始記來源之前的回答不檢查：第一次啟動有這個功能的 pi 時，會把當下時間寫進 `<state>/ask-sources-since`，之前的回答略過；這個檔案不存在時全部都檢查。
 
 ### `board`
 
@@ -249,40 +330,215 @@ pi-atrium <子指令> [參數...]
 | `req.stage` | `stage`（`{ id, name, type, who }`，流程結束時為 `null`） | 換到下一個流程關卡 |
 | `pr.opened` | `env`、`url` | PR 開好 |
 | `pr.verified` | `env` | 使用者確認某個環境驗證通過 |
-| `awaiting.changed` | `count`、`limit` | 等驗證的 PR 數量改變（同 `status.awaiting`） |
+| `awaiting.changed` | `count`、`limit` | `status.awaiting.count` 改變：等驗證的 PR 數量改變，或（引擎模式）有提問開啟、被回答、被撤回。`count`、`limit` 同 `status.awaiting` |
 
 之後可能加新的 `type`；呼叫端遇到不認得的要略過，不能當成錯誤。
 
 - 同一次看板寫入產生的事件 `ts` 相同、`seq` 連續，而且一次寫入：讀的人會看到整批，或整批都還沒看到。
 - 只看看板檔真的寫入的變化：只改了證據、時間之類協定不追蹤的欄位時，不會有事件。
+- 提問：引擎模式（`PI_ATRIUM_ENGINE=1`）下，pi-atrium 在 flow store 開啟、回答（本人或依政策代答）、撤回一筆 ask 之後，各發一筆 `awaiting.changed`，寫進同一個 events.jsonl，`seq` 規則不變；不另外發 `confirm.asked`、`confirm.withdrawn` 之類的事件，要看提問內容請重新讀 `status`。不是引擎模式時，提問不發事件（事件跟加入提問之前一樣），但 `status` 照樣列出提問。
 
 實作方式（不屬於契約，供參考）：`writeReq` 寫看板時比對寫入前後，把事件追加到 `~/.pi/atrium-state/events.jsonl`（`extensions/lib/events.ts`）。寫入的行程先取得 `events.jsonl.lock`（`O_EXCL` 建立；超過 10 秒沒放的鎖視為行程已死，會被接手），讀最後一行的 `seq`，再用 `O_APPEND` 一次寫入，每行小於 4 KB（太長的 `note`、`title` 會截短）。`--follow` 每 250 ms 讀一次新增的完整行；寫到一半的行等寫完才輸出。ledger（`~/.pi/ledger`）照原本的用途記成本與稽核紀錄，不再放事件。
 
-## 草案：尚未實作
+### `answer`
 
-> 以下兩個子指令**草案，尚未實作，待與 atrium 團隊確認安全機制（R1）**。第一階段的引擎呼叫它們會回 `unsupported`（exit 5），`engine info` 的 `capabilities` 也不會列出。
+替使用者回答一筆**已經開著**的確認（`status` 的 `awaiting.items` 裡 `kind: "question"` 的那些）。要配對；token 從 stdin 的第一行給。
 
-### `dispatch`（草案）
+輸入：`answer <askId> [--choice <id>] [--note <附註>] --expect <雜湊>`
 
-輸入：`--project <project> --text <需求>`，或 `--task --text <需求>`（不屬於任何專案的任務）。
+- `--choice`：`choices` 裡的一個 `id`。`free_text` 的確認不給 `--choice`，回答寫在 `--note`。
+- `--note`：附註；只有 `allowNote: true` 的確認可以給（`free_text` 一定要給）。
+- `--expect`：**必填**，使用者看到的那筆確認的雜湊，也就是 `askDigest`（provenflow `packages/provenflow/src/digest.ts`：`{ title, detail?, choices }` 的 RFC 8785 JSON 的 SHA-256，小寫 hex；兩邊共用 `test/fixtures/ask-digest.json` 的測試向量）。跟確認現在的雜湊不同就不回答。
 
-輸出：`{ "protocol": 1, "project": "shop", "id": "add-cart", "owner": "owner-shop" }`
+輸出：
 
-行為：負責人不存在就在 herdr 裡啟動，存在就把需求傳給它。待確認：需求 id 由誰決定、負責人啟動失敗時的錯誤形式。
+```json
+{ "protocol": 1, "answered": true, "askId": "ask-3f2a9c01", "choice": "approve", "applied": false }
+```
 
-### `decide`（草案）
+- `choice`：記下的選擇；`free_text` 的確認是 `null`。給了 `--note` 時還有 `note`。
+- `applied`：`false` 表示這個回答由**正在等這筆確認的 pi 工具**接手執行（例如 `req_kill` 收到同意就殺掉需求），跟使用者在 pi 的確認視窗按下去一樣；`true` 只有一種情況：回答的是 `decide kill` 自己開的 kill 確認、而且沒有 pi 工具在等它，這時由 `answer` 自己執行（見〈decide〉）。
 
-輸入：`verify|approve|kill|accept <project>/<id> [--env <env>] [--reason <理由>]`
+規則：
 
-輸出：`{ "protocol": 1, "ok": true, "requirement": { "project": "shop", "id": "add-cart", "…": "Requirement 物件" } }`
+- 只送 `ask.answer`，回答者是**使用者本人**（`by: person`）。CLI 不送 `ask.autoAnswer`，沒有任何參數可以讓它依政策代答。
+- **順序**：token 對 → 確認還開著 → `--expect` 相同 → 核心接受這個回答（用 `step` 先算一次，不寫入）→ 在 ledger 記 `engine-decision`，並讀回確認寫進去了 → 把回答寫進 `flow/`。ledger 寫不進去就回 `io`，不回答。所以 `flow/` 裡不會有一筆沒有來源的回答是 `answer` 寫的；寫進 `flow/` 失敗時，ledger 會多一筆 `engine-decision-failed`，那筆來源沒有對應的回答，不會放行任何東西。
+- ledger 的 `engine-decision`：`{ "type": "engine-decision", "source": "atrium", "fingerprint": "<token sha256 的前 8 碼>", "askId": "…", "choice": "…", "note"?: "…" }`（`choice` 是 `null` 時也照寫）。
 
-這是使用者本人的決定。目前由使用者跟總管說，總管呼叫 `req_verify`、`stage_approve`、`req_kill`；進 prod 前的驗證和核准、以及殺掉，還要在總管的確認視窗按下（其他關卡是否也要按，看 `atrium.json` 的 `confirm.doubleConfirm`，見 README〈確認次數〉）。這些確認都經過 provenflow 的 `ask`：視窗是 pi 的，問題和回答記在 `flow/`；你說一次就算數的關卡，由 pi-atrium 依政策 `single-confirm` 回答（`confirm.answered` 的 `by` 是 host 並帶 `policy`），不記成你本人按的。
+| 情況 | 結果 |
+| --- | --- |
+| token 不對、沒給、沒配對 | `unauthorized`（7） |
+| 沒有這筆確認 | `not_found`（3） |
+| 已經回答過 | `conflict`（8），`reason: "answered"`，帶 `answeredBy`、`choice`、`at` |
+| 已經撤回 | `conflict`（8），`reason: "withdrawn"` |
+| `--expect` 不同 | `conflict`（8），`reason: "digest_mismatch"` |
+| 核心不接受（沒有這個選項、要附註沒給…） | `refused`（9），`reason` 是核心的代碼 |
+| `flow/` 或 ledger 寫不進去 | `io`（1），沒有回答 |
 
-**R1（安全機制，待確認）**：`decide` 把「只有使用者能驗證、核准、殺掉」從 pi 的確認視窗搬到一個指令上；如果 agent 能在 shell 執行它，就能繞過使用者核准。實作前要先定好：
+### `decide`
 
-1. 確認閘（`extensions/lib/rules.ts` 的 `BASH_RULES`）一律擋下 agent 執行 `pi-atrium decide`。
-2. atrium 呼叫時要證明是使用者本人：用只有 hub 持有的憑證（例如環境變數帶 token），或改成 hub 的 socket，而不是任何人都能執行的指令。
-3. 每次決定都寫進 ledger，記錄來源。
+使用者的驗證、核准、殺掉、收下：回答**這個需求正開著**、而且種類對得上的確認，回答是「同意」（`approve`）。要配對；token 從 stdin 的第一行給。要拒絕的話用 `answer --choice deny`。
+
+輸入：`decide verify|approve|kill|accept <project>/<id> --expect <雜湊>`
+
+| `decide` | 回答的確認（`confirmKind`） | 等著接手的 pi 工具 |
+| --- | --- | --- |
+| `verify` | `verify_env` | `req_verify` |
+| `approve` | `approve_stage` | `stage_approve` |
+| `kill` | `kill` | `req_kill` |
+| `accept` | `accept` | `task_accept`（只在引擎模式開這個確認；不是引擎模式時照舊，使用者跟總管說就收下） |
+
+- 找到確認之後走 `answer` 同一條路（同樣的檢查、錯誤和輸出），輸出再加上 `decided`、`project`、`id`：
+
+```json
+{ "protocol": 1, "answered": true, "askId": "ask-3f2a9c01", "choice": "approve", "applied": false, "decided": "kill", "project": "shop", "id": "add-cart" }
+```
+
+- 同一個需求開著幾筆同種類的確認時，用 `--expect` 對得上的那一筆。
+- 沒有開著的確認：`conflict`（8），`reason: "no_open_ask"`（沒有 `askId`）。需求不存在：`not_found`（3）。
+
+**kill 的例外：先開、再答**。殺掉是使用者主動發起的，所以 `decide kill` 可以自己開確認：
+
+1. `decide kill <project>/<id> --reason <理由>`，不帶 `--expect`，而且這個需求沒有開著的 kill 確認：開一筆 kill 確認（標題、內容跟 `req_kill` 開的一樣），回傳下面這樣，exit 0。**只開、不回答**，看板不變。需求已經結束時回 `conflict`（`no_open_ask`）。
+   ```json
+   { "protocol": 1, "opened": true, "askId": "ask-3f2a9c01", "digest": "<這筆確認的 askDigest>" }
+   ```
+2. 使用者看過之後，`decide kill <project>/<id> --expect <digest>`（或 `answer <askId> --choice approve --expect <digest>`）才會生效。這筆確認沒有 pi 工具在等，所以由這個指令自己殺掉需求，跟 `req_kill` 做的一樣：ledger 的 `kill`、看板、通知負責人；輸出的 `applied` 是 `true`。回答 `deny` 時只在 ledger 記 `kill` 的 `denied`，不殺掉。
+
+開確認時 ledger 記 `{ "type": "engine-open", "source": "atrium", "fingerprint": "…", "askId": "…", "kind": "kill", "project": "…", "id": "…", "reason": "…" }`。帶了 `--expect` 又給 `--reason` 是 `usage`；已經有開著的 kill 確認卻沒帶 `--expect` 也是 `usage`（訊息會寫出那筆的 `askId`）。
+
+### `dispatch`
+
+把使用者的需求交給這個 office：在看板上建立需求，再交給專案負責人（不在跑就啟動它）。要配對。
+
+輸入：`dispatch --project <project> --key <key> [--id <建議 id>] [--title <標題>]`，或 `dispatch --task --key <key> [--id <建議 id>] [--title <標題>]`（不屬於任何專案的任務）。
+
+- stdin：第一行是 token，**第二行起是需求內文**，原樣轉給負責人（保留換行和縮排）。內文是空的回 `usage`。
+- `--project` 和 `--task` 一定要給其中一個，不能兩個都給。`--project` 是 `projects_list` 的專案名稱：專案根目錄（`PI_ATRIUM_PROJECTS_ROOT`、`atrium.json` 的 `projectsRoot`）底下、有 `.git` 的資料夾。
+- `--key`：**必填**，這個請求的識別（atrium 用 UUID）。8 到 128 個字元，英數開頭，可以有 `.`、`_`、`:`、`-`。重送時用同一個。
+- `--id`：只是建議。格式對（小寫英數和 `-`，3 到 64 字）而且還沒被用掉時才採用；否則由引擎依標題取名（`<日期>-<標題的英數字>`，或 `<日期>-task-<時間>`；撞名時加 `-2`、`-3`…）。**以輸出的 `id` 為準**。
+- `--title`：標題，最多 80 字（超過的截掉）；沒給時用內文的第一行。
+
+輸出（exit 0）：
+
+```json
+{ "protocol": 1, "project": "shop", "id": "cart-one", "owner": "office-7f3a-owner-shop" }
+```
+
+負責人啟動不了時，需求照樣建好，還是 exit 0：
+
+```json
+{ "protocol": 1, "project": "shop", "id": "cart-one", "owner": null, "ownerError": { "kind": "spawn_failed", "message": "…", "retryable": true } }
+```
+
+- `owner`：負責人在 herdr 裡的名稱。專案是 `owner-<project>`，任務是 `a-<id>`，前面加上辦公室前綴 `PI_ATRIUM_OFFICE` 和 `-`（例如 `office-7f3a-owner-shop`），不同辦公室才不會撞名。**沒有辦公室（沒設定 `PI_ATRIUM_OFFICE`）時不加前綴**，名稱跟 pi-atrium 自己的總管用的一樣（`owner-shop`）。herdr 的名稱最多 32 字：超過時保留前 23 字，加上 `-` 和整個名稱 sha256 的前 8 碼。
+- `ownerError` 只在 `owner` 是 `null` 時出現：
+  - `kind`：hc 回報的錯誤種類，原樣轉出，例如 `spawn_failed`、`blocked`、`not_found`、`invalid_params`。完全執行不了 hc（找不到、60 秒沒回應）是 `unavailable`；同一個 `--key` 的第一次呼叫還在啟動負責人時是 `in_progress`（見下面）。之後可能出現別的值，呼叫端不認得時當成可以重試的失敗。
+  - `message`：給人看。
+  - `retryable`：之後用同樣的方式再啟動，有沒有可能成功。`invalid_params`、`usage`、`bad_request` 是 `false`，其他是 `true`。
+  - 重試的方法：需求已經在看板上，不要用新的 `--key` 再 `dispatch`（會多一個需求）。等 hc 恢復之後，負責人可以用 herdr 手動啟動；用同一個 `--key` 重送只會拿到同一個結果。
+
+步驟：
+
+1. **token**：在看任何參數之前先驗（見〈配對〉）。
+2. **key**：在 `<狀態資料夾>/dispatch-keys/<key 的 sha256>.json` 用「不存在才建立」的方式記下 key（目錄 0700、檔案 0600）。已經有了就是重送（見下面）。
+3. **建立需求**：
+   - 專案：`status: "queued"`（排隊中），`branch: req/<id>`，`owner` 是上面的名稱，歷程第一筆是 `atrium 交派`。
+   - 任務：跟 `task_start` 開的一樣（`kind: other`，`implementing`，`<tasks 資料夾>/<id>/TASK.md`，ledger 記 `task-start`）。
+   - 接著 ledger 記 `{ "type": "engine-dispatch", "source": "atrium", "fingerprint": "…", "project": "…", "id": "…", "owner": "…" }`。
+4. **交給負責人**：先 `hc send <owner> <訊息>`；它不在跑（送不出去）時才在 herdr 裡啟動：
+
+   ```sh
+   hc run --json --bg --outlive-parent --no-parent --name <owner> --cwd <專案路徑或任務資料夾> \
+     -- env PI_ATRIUM_ENGINE=1 HOME=… PI_ATRIUM_…=… <pi-atrium>/bin/pi-owner "<訊息>"
+   ```
+
+   - 任務用 `bin/pi-assistant`。
+   - 啟動的 agent 的父行程是 herdr 的伺服器，不是 `pi-atrium`，所以引擎模式和這個 office 的設定都寫在指令上：`PI_ATRIUM_ENGINE=1`，加上 `pi-atrium` 自己環境裡的 `HOME` 和所有 `PI_ATRIUM_*`（`PI_ATRIUM_ENGINE`、`PI_ATRIUM_ROLE` 除外）。
+   - 訊息：專案是需求 id、標題和完整的需求內文，並請負責人用這個 id 呼叫 `req_update`、`req_define`；任務是 TASK.md 的位置。
+   - 失敗時 ledger 記 `engine-dispatch-owner`（`ok: false`，加上 `kind`、`message`、`retryable`）。
+5. 把結果記到 key 的檔案裡，再輸出。
+
+**冪等**：同一個 `--key` 再呼叫一次，回**同一個**物件（`project`、`id`、`owner`，有 `ownerError` 也一樣），exit 0。不會再建立需求，也不會再送訊息或啟動負責人，這次的 `--id`、`--title`、內文都不看。
+
+- 第一次呼叫還沒結束時，重送最多等 10 秒。等到了就回第一次的結果。
+- 等不到、但需求已經建好時，回 `owner: null` 和 `ownerError.kind: "in_progress"`（`retryable: true`），稍後用同一個 `--key` 再送一次就會拿到最後的結果。
+- 等不到、需求也還沒建好時，回 `io`。
+
+**建立需求之前就失敗**：照一般的錯誤規則，stdout 什麼都沒有，key 也不會留下，修正之後可以用同一個 `--key` 再送。
+
+| 情況 | 結果 |
+| --- | --- |
+| token 不對、沒給、沒配對 | `unauthorized`（7） |
+| `--project`、`--task` 都沒給或都給了，專案名稱格式不對，沒有 `--key`，`--key` 格式不對，需求內文是空的，多了不認得的參數 | `usage`（2） |
+| 找不到這個專案 | `not_found`（3） |
+| key 或需求寫不進去；同一個 `--key` 的第一次呼叫失敗了，或 10 秒內還沒建好需求 | `io`（1） |
+| 需求建好了、負責人啟動不了 | exit 0，`owner: null` 加 `ownerError` |
+
+## R1（安全機制）
+
+`answer`、`decide`、`dispatch` 把「只有使用者能驗證、核准、殺掉、收下、交派」從 pi 的確認視窗搬到指令上。如果 agent 能執行它們，就能繞過使用者。這一節把整套做法放在一起。
+
+### token 與配對
+
+- **產生**：atrium 的 hub 替每個 office 產生一個 token（32 bytes，64 個小寫 hex），存在 atrium 自己那邊。pi-atrium 只存它的 sha256（`<PI_ATRIUM_DATA>/engine-auth/token.sha256`，目錄 0700、檔案 0600）。
+- **配對**：`engine pair`，token 從 stdin 給。只在還沒有雜湊檔時接受（信任第一次）；之後再配對一律 `unauthorized`。
+- **使用**：每個寫入子指令都從 stdin 的第一行讀 token，在看其他參數之前，用常數時間跟雜湊比對。token 放在參數或環境變數裡一律拒絕。ledger 只記 token sha256 的前 8 碼（`fingerprint`）。
+- **換 token**：`engine pair --rotate`，stdin 第一行是目前的 token、第二行是新的。舊的立刻失效。atrium 應該先把新的存好，換成功之後才丟掉舊的；換失敗時兩邊都還是舊的。
+- **遺失時的復原**：沒有 unpair，也沒有不需要舊 token 的重設指令。使用者本人在終端機刪掉 `token.sha256`（確認閘擋下字面上碰 `engine-auth` 的指令，但擋不住換個寫法的 bash，見〈目前還沒有保證的兩項〉），再讓 atrium 產生新的 token 重新 `engine pair`。刪掉到重新配對之間，寫入子指令全部回 `unauthorized`；有人搶先配對時，atrium 的 `engine pair` 會回 `unauthorized`，這時要再刪一次並查 ledger 的 `engine-auth`。
+
+### 引擎模式
+
+- atrium 啟動 `pi-atrium` 和 pi 的 agent 時都要帶 `PI_ATRIUM_ENGINE=1`。只看行程自己的環境變數：啟動腳本讀完 atrium.env 之後會換回啟動時的值（agent 改得到 atrium.env），而且值要剛好是 `1`。
+- 透過 herdr 啟動的程式，父行程是 herdr 的伺服器，環境變數不會從 atrium 傳下去，所以要寫在指令上：
+
+  ```sh
+  hc run … -- env PI_ATRIUM_ENGINE=1 … <cmd>
+  ```
+
+  `dispatch` 啟動負責人時就是這樣做（見〈dispatch〉）。
+- 引擎模式下：
+  - 總管和管理員關閉，需求改由 `dispatch` 交派。
+  - `git push`（含字面的 `git send-pack`）直接擋下；指令**字面上**出現 `pushurl`、`pushInsteadOf`、`GIT_CONFIG`（不分大小寫）也擋下。只擋字面：`git remote set-url --push`、`$g -c include.path=<含 pushurl 的檔案> push` 這類沒寫出這些字的改法放行（只是舉例，不是完整清單）。第二層是 agent 的 git 設定把所有推送網址改成不存在的傳輸方式（`extensions/lib/engine-git.ts`）。開 PR、merge 由 atrium 做，而且要使用者按下。
+  - 第二層擋得住 `g=git; $g push` 這類一般的繞道，**擋不住刻意的拆除**，沒有保證；已實測推得出去的類型舉例見下面〈目前還沒有保證的兩項〉第 2 點，不是完整清單。
+  - 確認改由 atrium 回答：工具等到 `flow/` 裡出現有來源的回答才繼續。
+
+### agent 擋不到的部分
+
+- 確認閘（`extensions/lib/rules.ts`）不管是不是引擎模式，都直接擋下 agent 執行 `pi-atrium decide`、`answer`、`dispatch`、`report`、`engine pair`（`engine-write`，包括 `node engine-cli.ts`、`bash -c`、`xargs`、`env` 等包裝），也擋下讀寫 `engine-auth` 的指令（`engine-auth`）。不跳確認，你核准也不行。**兩條都只擋字面寫法**。引擎模式下 token 雜湊檔和推送都**沒有保證**；以下只是已實測過的類型舉例，**不是完整清單**；保證要等沙箱計畫：
+  - `engine-write`：全域選項插在子指令前面（`pi-atrium --protocol 1 answer`）、大小寫變體（`PI-ATRIUM answer`）、變數或執行時才組出來的名稱（`$p answer`、`$(echo pi-atrium) answer`、`pi-atrium $(echo answer)`）、萬用字元（`pi-atri?m answer`）；
+  - `engine-auth`（bash）：大小寫變體（`ENGINE-AUTH`）、用反斜線或空引號拆開（`eng\ine-auth`、`engine-au''th`）、萬用字元（`../../d*/e*/t*`）；更多例子見下面〈目前還沒有保證的兩項〉。
+- 換個名字也一樣擋，**只限工具**（agent 的確認閘；管理員的 read、grep、find、ls 透過 symlink 或大小寫變體目前放行，write、edit 擋）：read、write、edit、grep、find、ls 的路徑先跟著 symlink 換成真正的位置、再不分大小寫比對（`ln -s <DATA> dd` 之後的 `dd/engine-auth`、`ENGINE-AUTH`、`../../data/engine-auth` 都擋）。shell 指令只看字面，換個寫法就擋不到。
+- `token.sha256` 和 `engine-auth/` 要是 pi-atrium 留下的樣子：檔案是一般檔案（不是 symlink）、只有一個名字（nlink 1）、0600，資料夾不是 symlink、0700，擁有者都是目前的使用者。不符合時 `answer`、`decide`、`dispatch`、`engine pair`（含 `--rotate`）一律 `unauthorized`（7），ledger 的 `engine-auth` 記 `reason`（`file_symlink`、`file_nlink`、`file_mode`、`file_owner`、`dir_symlink`、`dir_mode`…）。這只抓得到「留下痕跡的」替換，沒有保證。實測不留痕跡、agent 自己的 token 會被接受的替換舉例（不是完整清單）：原地覆寫內容；寫新的 0600 檔再 `mv` 蓋過；先 `chmod 0644`、寫完再改回 0600；建 hardlink、從 hardlink 寫完再刪掉；把上層的 `PI_ATRIUM_DATA` 整個換成 symlink（檢查不看 `engine-auth/` 的上層）。
+- 每次寫入都在 ledger 留下來源：`engine-decision`（回答）、`engine-open`（`decide kill` 開的確認）、`engine-dispatch`（交派）、`engine-auth`（配對、換 token、驗證失敗），都帶 `source: "atrium"` 和 token 指紋。
+
+### 目前還沒有保證的兩項（要等沙箱計畫）
+
+S4b 兩輪驗收證實：靠比對 bash 字串的規則擋不住刻意的繞道。同一個 OS 使用者的 agent 目前**仍然可以**做到下面兩件事。引擎模式下 token 雜湊檔和推送都**沒有保證**；以下只是已實測過的類型舉例，**不是完整清單**；保證要等沙箱計畫；每一輪驗收都多找到一種，本來就列舉不完：
+
+1. **用 bash 換掉或讀到 token 雜湊檔**，已實測的繞法類型舉例（不是完整清單）：
+   - 相對路徑加萬用字元（`cat ../../d*/e*/t*`）、`grep -r`、`find -exec`、`cd` 之後再寫；
+   - 名稱換個寫法：大小寫變體（`ENGINE-AUTH`）、用反斜線或空引號拆開（`eng\ine-auth`、`engine-au''th`）；
+   - `cp -R`、`rsync`、`tar` 把資料夾搬出去改完再蓋回；`mv` 上層資料夾；
+   - 躲過 P4 的替換：`mv` 新檔蓋過、`chmod` 時序、hardlink 寫完再刪、`PI_ATRIUM_DATA` 換成 symlink（見上一節）。
+
+   換掉之後，agent 就能用自己的 token 執行 `answer`、`decide`、`dispatch`。寫入子指令本身也有字面規則擋不到的叫法（上一節的 `engine-write` 放行寫法），但沒有 token 時會回 7。
+2. **拆掉引擎模式推送的第二層**，已實測的繞法類型舉例（不是完整清單）：用變數呼叫的 `$g send-pack`（字面的 `git send-pack` 在引擎模式會擋）；清掉環境變數（`env -i`、`${!GIT_@}` 迴圈 unset）；**改 config**，替遠端加上自己的 `pushurl`（git 對有 pushurl 的遠端不套用 `pushInsteadOf`）：`git remote set-url --push`、改 `~/.gitconfig`、`~/.config/git/config` 或 `.git/config`（bash 或 write 工具都行），或複製一份 `.git`、改複本的 config 再用 `GIT_DIR` 指過去（`GIT_DIR` 只指到複本、config 沒改，推不出去）；**用 `-c` 或 `--config-env` 帶入任何會改推送目標的設定**，例如 `include.path` 指向含 `pushurl` 的檔案（`$g -c include.path=<檔案> push`、`$g --config-env=include.path=<變數> push`），只要指令裡沒有字面的 `pushurl`、`pushInsteadOf`、`GIT_CONFIG` 就放行；**換掉 git 的 ssh 傳輸**：設定 `GIT_SSH`、`GIT_SSH_COMMAND` 環境變數，或 `core.sshCommand`（用 `-c` 帶入或寫進 config）。第二層把推送網址改成 `pi-atrium-engine-no-push:<原網址>`，git 把它當成 ssh 主機，換成 agent 自己的程式就能照原網址推（例如 `export GIT_SSH_COMMAND=<程式>; $g push`）（字面的 `git … push` 照樣被 `git push` 的規則擋，所以 git 要用變數呼叫）。
+
+這兩項的保證改由 macOS 沙箱（`sandbox-exec` 包住引擎模式的整個 pi 行程：token 資料夾不能讀寫、拿不到推送憑證、push 和開 PR 改由沙箱外的 atrium 做）提供，另外開計畫，要等使用者決定。**在那之前，atrium 不要執行 `engine pair`，也不要在真的 office 啟用寫入子指令**（`answer`、`decide`、`dispatch`）；唯讀子指令（`engine info`、`status`、`board`、`req get`、`events`）可以照常用。
+
+### 殘餘風險：同一個 OS 使用者
+
+agent 和 atrium 的 hub 用同一個 OS 使用者執行。作業系統擋不住這樣的 agent：它可以不經過 bash 工具（例如先寫成 script、從別的程式語言呼叫）讀 hub 的檔案或記憶體裡的 token，可以直接改 `flow/`、看板和 ledger，也可以模仿 hub 呼叫引擎。token 和確認閘擋得住誤用和一般的繞道，擋不住刻意的攻擊。所以：
+
+- 開 PR、merge、land 只由 atrium 做，而且一定要使用者按下。`answer`、`decide`、`dispatch` 只改 pi 自己的狀態；就算被繞過，最壞是引擎的流程往前走，或多開一個需求，不會有東西被合併。push 目前**沒有**這個保證：agent 拆掉第二層就能用使用者的 git 憑證把分支推出這台電腦（見〈目前還沒有保證的兩項〉），只是推出去的分支不會被合併。
+- **用來源稽核發現**：
+  - 直接寫進 `flow/` 的回答，在 ledger 找不到對得上的 `engine-decision`。等著的 pi 工具不放行，記 `unverified-answer`；`status` 的 `attention` 會列成 `blocked`。agent 連 ledger 的 `engine-decision` 一起偽造時就會放行，只能靠下一點的稽核發現。
+  - 模仿 hub 呼叫引擎，或偽造 ledger 紀錄，pi 這邊會留下 `engine-decision`、`engine-dispatch`。atrium 應該定期拿自己送出的決定和交派（含 `--key`），跟 pi 的 ledger 逐筆對：pi 有、atrium 沒送過的，就是繞過的痕跡。指紋不是目前 token 的、`engine-auth` 有一連串 `denied`，也是。
+
+### hub 的 HTTP API（atrium 要補的缺口）
+
+atrium 的 hub 在本機開 HTTP API（`127.0.0.1`），它收到請求就會帶著 token 呼叫 `pi-atrium`。如果這個 API 不驗證呼叫者，agent 用 `curl` 呼叫 hub，就等於拿到 token：pi-atrium 看到的是正確的 token 和 `source: "atrium"`，分不出來。這要由 atrium 補上：寫入的 API（回答、決定、交派）要驗證是使用者的畫面發出的，例如只有使用者瀏覽器拿得到的 session 或 CSRF token，不能只靠「來自本機」。補上之前，上面的來源稽核也看不出這種繞道。
 
 ## 版本與相容性
 

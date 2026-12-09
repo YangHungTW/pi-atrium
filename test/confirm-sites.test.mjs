@@ -538,4 +538,190 @@ const answersIn = async (store) => (await store.readEvents(0)).filter((e) => e.t
 	);
 }
 
+// 5. the engine interface answers (S4b b6): pi-atrium answer / decide, for the person, through the front end ------
+{
+	const { spawnSync } = await import("node:child_process");
+	const { fileURLToPath } = await import("node:url");
+	const { askDigest } = await import("../packages/provenflow/src/digest.ts");
+	const REPO = fileURLToPath(new URL("..", import.meta.url));
+	const TOKEN = "5".repeat(64);
+	const OTHER = "6".repeat(64);
+	process.env.PI_ATRIUM_ENGINE = "1";
+	const pcli = (args, input = `${TOKEN}\n`) => {
+		const r = spawnSync(`${REPO}/bin/pi-atrium`, args, { encoding: "utf8", env: process.env, input });
+		let json;
+		let err;
+		try {
+			json = r.stdout.trim() ? JSON.parse(r.stdout) : undefined;
+		} catch {}
+		try {
+			err = r.stderr.trim() ? JSON.parse(r.stderr).error : undefined;
+		} catch {}
+		return { code: r.status, json, err, full: err && JSON.parse(r.stderr), stderr: r.stderr };
+	};
+	const before = pcli(["engine", "info"]).json.capabilities;
+	pcli(["engine", "pair"]);
+	check(
+		"engine info: answer, decide and dispatch are listed only once paired",
+		show(before) === show(["status", "board", "req", "events"]) && show(pcli(["engine", "info"]).json.capabilities) === show(["status", "board", "req", "events", "answer", "decide", "dispatch"]),
+	);
+	const at = "2026-12-01T00:00:00.000Z";
+	const put = (project, id, fields = {}) => {
+		mkdirSync(`${DATA}/board/${project}`, { recursive: true });
+		const r = { id, project, projectPath: `${ROOT}/${project}`, title: `需求 ${id}`, status: "implementing", branch: `req/${id}`, owner: `owner-${project}`, created: at, updated: at, prs: {}, verified: {}, history: [], ...fields };
+		writeFileSync(`${DATA}/board/${project}/${id}.json`, JSON.stringify(r, null, 2));
+	};
+	const openAsk = async (kind, project, id) => {
+		for (let i = 0; i < 200; i++) {
+			const { state } = await new FileStore(FLOW).load();
+			const a = Object.values(state?.asks ?? {}).find((x) => x.kind === kind && x.subject?.project === project && x.subject?.req === id);
+			if (a) return a;
+			await new Promise((r) => setTimeout(r, 25));
+		}
+	};
+	const hcLines = (id) => (existsSync(HCLOG) ? readFileSync(HCLOG, "utf8").split("\n").filter((l) => l.includes(id)).map((l) => l.replaceAll(id, "<id>")) : []);
+	/** What a kill leaves, its own id taken out: the board, the ledger's kill record, the message to the owner. */
+	const killed = (id) => {
+		const r = board("shop", id);
+		const last = r.history.at(-1);
+		return show({
+			status: r.status,
+			reason: r.killed?.reason,
+			history: last && { status: last.status, note: last.note, by: last.by },
+			ledger: entries("shop", id, "kill").map((e) => ({ decision: e.decision, reason: e.reason })),
+			hc: hcLines(id),
+		});
+	};
+	const sourceOf = (askId) => ledger().filter((e) => (e.type === "ask-dialog" || e.type === "engine-decision") && e.askId === askId).map((e) => ({ type: e.type, source: e.source, choice: e.choice, fp: e.fingerprint?.length }));
+	/** A tool that waits for ever is a failure, not a stuck test: { results: ["timeout"] } after 15 s. */
+	const within = (p) => Promise.race([p, new Promise((r) => setTimeout(() => r({ results: ["timeout"] }), 15_000))]);
+	const answerOf = (askId) => flowEvents().find((e) => e.type === "confirm.answered" && e.id === askId);
+
+	// the dialog's yes (engine mode, a UI: the dialog answers first), the reference
+	put("shop", "kill-dialog");
+	const a = await run("solo", ROOT, [call("req_kill", { project: "shop", id: "kill-dialog", reason: "不要了" })], { answers: [true], terminal: "t1" });
+	const aAsk = flowEvents().find((e) => e.type === "confirm.asked" && e.subject?.req === "kill-dialog");
+	check("reference: the dialog's yes kills, by the person, its source ask-dialog", a.results[0].startsWith("已殺掉") && board("shop", "kill-dialog").status === "killed" && show(sourceOf(aAsk.id)) === show([{ type: "ask-dialog", choice: "approve" }]), show(a.results));
+
+	// a tool waiting on the store (engine mode, no UI): decide answers, the tool goes on and does what the dialog's yes does
+	put("shop", "kill-decide");
+	const waiting = run("solo", ROOT, [call("req_kill", { project: "shop", id: "kill-decide", reason: "不要了" })], { ui: false, terminal: "t1" });
+	const ask = await openAsk("kill", "shop", "kill-decide");
+	const noOpen = pcli(["decide", "verify", "shop/kill-decide", "--expect", askDigest(ask)]);
+	const wrongToken = pcli(["decide", "kill", "shop/kill-decide", "--expect", askDigest(ask)], `${OTHER}\n`);
+	const noToken = pcli(["answer", ask.id, "--choice", "approve", "--expect", askDigest(ask)], "");
+	const tokenAsExpect = pcli(["answer", ask.id, "--choice", "approve", "--expect", TOKEN]);
+	const mismatch = pcli(["answer", ask.id, "--choice", "approve", "--expect", "0".repeat(64)]);
+	const badChoice = pcli(["answer", ask.id, "--choice", "maybe", "--expect", askDigest(ask)]);
+	check("decide with no open ask of that kind: conflict 8, reason no_open_ask, no askId", noOpen.code === 8 && noOpen.err.kind === "conflict" && noOpen.err.reason === "no_open_ask" && !("askId" in noOpen.err), noOpen.stderr);
+	check(
+		"a wrong token, no token, or the token given as --expect: unauthorized 7, nothing answered",
+		wrongToken.code === 7 && wrongToken.err.kind === "unauthorized" && noToken.code === 7 && tokenAsExpect.code === 7 && !answerOf(ask.id),
+		show([wrongToken, noToken, tokenAsExpect]),
+	);
+	check("--expect that is not the ask's digest: conflict 8, reason digest_mismatch, with the askId; nothing answered", mismatch.code === 8 && mismatch.err.reason === "digest_mismatch" && mismatch.err.askId === ask.id && !answerOf(ask.id), mismatch.stderr);
+	check("a choice the ask does not have: refused 9 (the core's unknown_choice), nothing answered", badChoice.code === 9 && badChoice.err.kind === "refused" && badChoice.err.reason === "unknown_choice" && !answerOf(ask.id), badChoice.stderr);
+	check("...and none of these left a source in the ledger", !sourceOf(ask.id).length, show(sourceOf(ask.id)));
+	const decided = pcli(["decide", "kill", "shop/kill-decide", "--expect", askDigest(ask)]);
+	const w = await within(waiting);
+	await new Promise((r) => setTimeout(r, 300)); // hc send runs in the background
+	check(
+		"decide kill on the waiting tool's ask: exit 0, answered by the person, the tool goes on (not applied by the CLI)",
+		decided.code === 0 && decided.json.answered && decided.json.askId === ask.id && decided.json.applied === false && w.results[0].startsWith("已殺掉") && show(answerOf(ask.id)?.by) === show({ kind: "person" }),
+		show({ decided, w: w.results }),
+	);
+	check("decide's result is the dialog's: board, ledger and message the same", killed("kill-decide") === killed("kill-dialog") && hcLines("kill-dialog").length === 1, `${killed("kill-decide")}\n${killed("kill-dialog")}`);
+	check("...only the source differs: engine-decision from atrium with the token's fingerprint (8)", show(sourceOf(ask.id)) === show([{ type: "engine-decision", source: "atrium", choice: "approve", fp: 8 }]), show(sourceOf(ask.id)));
+	const again = pcli(["answer", ask.id, "--choice", "deny", "--expect", askDigest(ask)]);
+	const answered = answerOf(ask.id);
+	check(
+		"answering an ask answered already: conflict 8, reason answered, with answeredBy, choice and at",
+		again.code === 8 && again.err.reason === "answered" && again.err.askId === ask.id && again.err.answeredBy === "person" && again.err.choice === "approve" && again.err.at === answered.ts,
+		again.stderr,
+	);
+
+	// kill, opened by the front end: the first call opens and answers nothing; the second, with --expect, kills
+	put("shop", "kill-open");
+	const opened = pcli(["decide", "kill", "shop/kill-open", "--reason", "不要了"]);
+	const kAsk = await openAsk("kill", "shop", "kill-open");
+	check(
+		"decide kill with no kill ask open and no --expect: opens one (as req_kill would), returns askId and digest, answers nothing",
+		opened.code === 0 && opened.json.opened === true && opened.json.askId === kAsk.id && opened.json.digest === askDigest(kAsk) && !answerOf(kAsk.id) && board("shop", "kill-open").status === "implementing" &&
+			kAsk.title === aAsk.title.replace("kill-dialog", "kill-open") && kAsk.detail === aAsk.detail.replace("kill-dialog", "kill-open"),
+		show({ opened, kAsk }),
+	);
+	const noExpect = pcli(["decide", "kill", "shop/kill-open"]);
+	check("...a second call without --expect does not answer it (usage)", noExpect.code === 2 && !answerOf(kAsk.id), noExpect.stderr);
+	const second = pcli(["decide", "kill", "shop/kill-open", "--expect", opened.json.digest]);
+	await new Promise((r) => setTimeout(r, 300)); // hc send runs in the background
+	check(
+		"...the second, with --expect: answered by the person, and the kill done here, the same as the dialog's",
+		second.code === 0 && second.json.applied === true && show(answerOf(kAsk.id)?.by) === show({ kind: "person" }) && killed("kill-open") === killed("kill-dialog"),
+		show({ second, k: killed("kill-open"), ref: killed("kill-dialog") }),
+	);
+
+	// withdrawn: conflict with the reason
+	put("shop", "kill-gone");
+	const ac = new AbortController();
+	const gone = run("solo", ROOT, [call("req_kill", { project: "shop", id: "kill-gone", reason: "不要了" })], { ui: false, terminal: "t1" });
+	const gAsk = await openAsk("kill", "shop", "kill-gone");
+	await confirmVia({ hasUI: false, ui: { confirm: async () => false } }, gAsk.title, "另一個內容", { kind: "kill", subject: { project: "shop", req: "kill-gone" }, signal: (ac.abort(), ac.signal) });
+	const g = await within(gone);
+	const withdrawn = pcli(["answer", gAsk.id, "--choice", "approve", "--expect", askDigest(gAsk)]);
+	check("answering a withdrawn ask: conflict 8, reason withdrawn, with the askId; the tool did not kill", withdrawn.code === 8 && withdrawn.err.reason === "withdrawn" && withdrawn.err.askId === gAsk.id && board("shop", "kill-gone").status === "implementing", show({ withdrawn, g: g.results }));
+
+	// the flow store cannot be written: io 1, not answered, nothing killed
+	put("shop", "kill-io");
+	const io = pcli(["decide", "kill", "shop/kill-io", "--reason", "不要了"]);
+	chmodSync(`${FLOW}/events.jsonl`, 0o444);
+	const ioDecide = pcli(["decide", "kill", "shop/kill-io", "--expect", io.json.digest]);
+	chmodSync(`${FLOW}/events.jsonl`, 0o644);
+	check(
+		"the store cannot be written: io 1, the ask still open and unanswered, nothing killed, the failure in the ledger",
+		ioDecide.code === 1 && ioDecide.err.kind === "io" && !answerOf(io.json.askId) && (await openAsk("kill", "shop", "kill-io"))?.id === io.json.askId && board("shop", "kill-io").status === "implementing" &&
+			ledger().some((e) => e.type === "engine-decision-failed" && e.askId === io.json.askId),
+		ioDecide.stderr,
+	);
+	const denied = pcli(["answer", io.json.askId, "--choice", "deny", "--expect", io.json.digest]);
+	check("...once it can: a deny is a deny (recorded, not killed)", denied.code === 0 && board("shop", "kill-io").status === "implementing" && entries("shop", "kill-io", "kill").at(-1)?.decision === "denied", show(denied));
+
+	// accept: task_accept in engine mode waits for the front end; decide accept does what the person's word did
+	put("_tasks", "task-word", { type: "task", status: "delivered", owner: "a-task-word" });
+	put("_tasks", "task-decide", { type: "task", status: "delivered", owner: "a-task-decide" });
+	delete process.env.PI_ATRIUM_ENGINE;
+	await run("solo", ROOT, [call("task_accept", { id: "task-word" })], { terminal: "t1" });
+	process.env.PI_ATRIUM_ENGINE = "1";
+	const acc = run("solo", ROOT, [call("task_accept", { id: "task-decide" })], { ui: false, terminal: "t1" });
+	const tAsk = await openAsk("accept", "_tasks", "task-decide");
+	const accDecided = pcli(["decide", "accept", "_tasks/task-decide", "--expect", askDigest(tAsk)]);
+	await within(acc);
+	await new Promise((r) => setTimeout(r, 300));
+	const doneOf = (id) => {
+		const r = board("_tasks", id);
+		const last = r.history.at(-1);
+		return show({ status: r.status, note: last?.note, by: last?.by, ledger: ledger().filter((e) => e.type === "task" && e.id === id).map((e) => e.status), hc: hcLines(id) });
+	};
+	check("decide accept: the waiting task_accept goes on; the task is done as with the person's word", accDecided.code === 0 && doneOf("task-decide") === doneOf("task-word") && hcLines("task-word").length === 1 && board("_tasks", "task-decide").status === "done", `${doneOf("task-decide")}\n${doneOf("task-word")}`);
+
+	// every output and error above, against docs/engine.schema.json (TypeBox's 2020-12 checker)
+	const { Check } = await import("typebox/schema");
+	const SCHEMA = JSON.parse(readFileSync(`${REPO}/docs/engine.schema.json`, "utf8"));
+	const tb = (v, def) => Check({ $defs: SCHEMA.$defs, $ref: `#/$defs/${def}` }, v);
+	const errors = [noOpen, wrongToken, mismatch, badChoice, again, noExpect, withdrawn, ioDecide];
+	check(
+		"schema: answer and decide outputs (answered, opened) and every error above are valid; a conflict without its reason, or answered without at, is not",
+		tb(decided.json, "decideOutput") && tb(opened.json, "decideOutput") && tb(second.json, "decideOutput") && tb(denied.json, "answerOutput") && !tb(opened.json, "answerOutput") &&
+			errors.every((e) => tb(e.full, "error")) &&
+			!tb({ protocol: 1, error: { kind: "conflict", message: "m", askId: "a" } }, "error") &&
+			!tb({ protocol: 1, error: { kind: "conflict", message: "m", askId: "a", reason: "answered", answeredBy: "person", choice: "approve" } }, "error") &&
+			!tb({ protocol: 1, error: { kind: "conflict", message: "m", reason: "nope" } }, "error"),
+		show(errors.filter((e) => !tb(e.full, "error")).map((e) => e.stderr)),
+	);
+
+	// what bin/pi-atrium can send: ask.open (decide kill) and ask.answer by the person, never a policy's answer
+	const cliCode = ["extensions/lib/engine-cli.ts", "extensions/lib/engine-write.ts", "extensions/lib/engine-auth.ts"].map((f) => readFileSync(`${REPO}/${f}`, "utf8")).join("\n");
+	check("the engine interface's code never sends ask.autoAnswer", !cliCode.includes("autoAnswer"));
+	delete process.env.PI_ATRIUM_ENGINE;
+}
+
 process.exit(failures ? 1 : 0);

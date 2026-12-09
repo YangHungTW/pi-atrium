@@ -107,7 +107,9 @@ const d2 = await run(
 );
 check("confirmation dialog explains every change will be approved", d2.dialogs[0]?.title.includes("管理員") && d2.dialogs[0]?.message.includes("每一個寫入或指令都會再請你核准"), JSON.stringify(d2.dialogs[0]));
 check("denied: nothing created", d2.results[0].text.includes("沒有同意") && !existsSync(`${TASKS}/20261207-denied`), d2.results[0].text);
-check("approved: pi-admin started in herdr as admin-<id>", log().includes(`hc run --bg --outlive-parent --name admin-${ID} --cwd ${DIR} pi-admin`) && readFileSync(`${DIR}/TASK.md`, "utf8").includes("不改 pi-atrium 的程式"), log());
+// admin-<id> is 33 characters here: herdr takes 32, so the name is shortened (common.ts agentName)
+const ADMIN_NAME = "admin-20261207-global-r-08038858";
+check("approved: pi-admin started in herdr as admin-<id>, kept within herdr's 32 characters", ADMIN_NAME.length === 32 && `admin-${ID}`.length === 33 && log().includes(`hc run --bg --outlive-parent --name ${ADMIN_NAME} --cwd ${DIR} pi-admin`) && readFileSync(`${DIR}/TASK.md`, "utf8").includes("不改 pi-atrium 的程式"), log());
 
 // 2. the admin at work: every change waits for approval ---------------------------------------------
 const a1 = await run(

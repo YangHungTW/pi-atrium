@@ -18,13 +18,16 @@
  *
  * Shell: read-only commands run freely; anything else shows the command (with warnings from the
  * permission rules) and waits for approval. Without a UI everything that needs approval is blocked.
+ * Rules with severity "deny" (the engine's write commands and tokens) block first, read-only or not.
+ *
+ * Off in engine mode (PI_ATRIUM_ENGINE=1) and with PI_ATRIUM_ADMIN=0: every tool call is blocked.
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, expandHome, getRole, IMPOSSIBLE_FILE, isWithin, LEDGER_DIR, MEMORY_ROOT, PLUGINS_DIR, STATE_DIR, TASKS_ROOT } from "./lib/common.ts";
-import { config, configFile } from "./lib/config.ts";
+import { adminEnabled, config, configFile, engineAuthDir } from "./lib/config.ts";
 import { BASH_RULES, flowStoreDir, isSecretPath } from "./lib/rules.ts";
 
 export const BACKUP_DIR = join(STATE_DIR, "backups");
@@ -56,6 +59,7 @@ export function forbidden(abs: string): string | undefined {
 	if (isWithin(abs, STATE_DIR) || isWithin(abs, BOARD_DIR) || isWithin(abs, LEDGER_DIR) || isWithin(abs, flowStoreDir()) || abs === IMPOSSIBLE_FILE) {
 		return "核准紀錄、看板、成本紀錄、確認紀錄（flow）和 IMPOSSIBLE 只能透過各自的工具改";
 	}
+	if (isWithin(abs, engineAuthDir())) return "引擎的 token 雜湊檔（engine-auth）只由引擎自己寫";
 	if (isWithin(abs, MEMORY_ROOT)) return "專案記憶由各專案負責人用 memory_propose 提案";
 	if (abs === join(agentDir(), "auth.json") || isWithin(abs, join(agentDir(), "sessions"))) return "憑證和對話紀錄不能改";
 	if (isSecretPath(abs)) return "機密檔不能改";
@@ -140,6 +144,10 @@ export default function admin(pi: ExtensionAPI) {
 	if (getRole() !== "admin") return;
 
 	pi.on("tool_call", async (event, ctx) => {
+		if (!adminEnabled()) {
+			appendLedger({ type: "admin", kind: "admin-off", decision: "blocked", detail: event.toolName });
+			return { block: true, reason: "這個 office 關閉了管理員（引擎模式或 PI_ATRIUM_ADMIN=0）。" };
+		}
 		const input = event.input as { path?: unknown; command?: unknown; content?: unknown; edits?: unknown; oldText?: unknown; newText?: unknown };
 
 		if (event.toolName === "read" || event.toolName === "grep" || event.toolName === "find" || event.toolName === "ls") {
@@ -188,6 +196,11 @@ export default function admin(pi: ExtensionAPI) {
 
 		if (event.toolName === "bash") {
 			const command = String(input.command ?? "");
+			const denied = BASH_RULES.find((r) => r.severity === "deny" && r.pattern.test(command));
+			if (denied) {
+				appendLedger({ type: "admin", kind: denied.id, decision: "blocked", detail: command.slice(0, 300) });
+				return { block: true, reason: `不允許：${denied.label}。這類動作只能由使用者或引擎執行，不能核准。` };
+			}
 			if (isReadOnly(command)) return undefined;
 			const hits = BASH_RULES.filter((r) => r.pattern.test(command)).map((r) => `⚠ ${r.label}`);
 			const ok = await approve(ctx, "管理員要執行指令", `${hits.length ? `${hits.join("\n")}\n\n` : ""}$ ${command}`, "bash", command);

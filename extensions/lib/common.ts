@@ -2,9 +2,10 @@
  * pi-atrium shared helpers: role, paths, ledger, project key.
  * Not an extension (lives under lib/, which the package manifest does not load).
  */
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { config, dataPath } from "./config.ts";
 
 export type Role = "dispatcher" | "owner" | "worker" | "reviewer" | "assistant" | "admin" | "solo";
@@ -48,6 +49,28 @@ export const TASKS_ROOT = config().tasksRoot;
 export const TASKS_PROJECT = "_tasks";
 
 /** Folders that hold projects (each git repo directly inside is a project): `projectsRoot` in atrium.json. */
+/**
+ * The office this pi-atrium belongs to (PI_ATRIUM_OFFICE, set by the front end, e.g. atrium's office id): its
+ * agents' herdr names start with it, so two offices on one machine never share one. Unset or not a valid
+ * name: no prefix, the names as they always were (owner-<project>, a-<id>).
+ */
+export function officePrefix(): string {
+	const o = process.env.PI_ATRIUM_OFFICE;
+	return o && /^[a-z0-9][a-z0-9-]{0,15}$/.test(o) ? `${o}-` : "";
+}
+/**
+ * An agent's herdr name in this office: owner-shop, or office-7f3a-owner-shop. herdr takes at most
+ * HERDR_NAME_MAX characters: a longer name keeps its first 23 and adds 8 of its sha256, so it stays unique.
+ */
+export function agentName(name: string): string {
+	const full = `${officePrefix()}${name}`;
+	if (full.length <= HERDR_NAME_MAX) return full;
+	return `${full.slice(0, HERDR_NAME_MAX - 9).replace(/-+$/, "")}-${createHash("sha256").update(full).digest("hex").slice(0, 8)}`;
+}
+export const HERDR_NAME_MAX = 32;
+/** The herdr name of a project's owner. */
+export const ownerOf = (project: string) => agentName(`owner-${project}`);
+
 export function projectRoots(): string[] {
 	return config().projectsRoot;
 }
@@ -108,6 +131,33 @@ export function absPath(cwd: string, p: string): string {
 export function isWithin(child: string, parent: string): boolean {
 	const rel = relative(parent, child);
 	return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/**
+ * Where a path really is: symlinks followed (realpath). A path that does not exist yet is the realpath of
+ * its nearest existing parent with the rest put back, so `dd/engine-auth/new` through `ln -s <DATA> dd`
+ * is <DATA>/engine-auth/new.
+ */
+export function realPath(p: string): string {
+	const abs = resolve(p);
+	const rest: string[] = [];
+	for (let dir = abs; ; dir = dirname(dir)) {
+		try {
+			return join(realpathSync(dir), ...rest.reverse());
+		} catch {
+			if (dirname(dir) === dir) return abs;
+			rest.push(basename(dir));
+		}
+	}
+}
+
+/**
+ * isWithin for what agents must never touch: both paths through realPath, and letter case ignored (macOS
+ * and Windows file systems ignore it, so ENGINE-AUTH is engine-auth; elsewhere this only denies more).
+ */
+export function isReallyWithin(child: string, parent: string): boolean {
+	if (isWithin(child, parent)) return true;
+	return isWithin(realPath(child).toLowerCase(), realPath(parent).toLowerCase());
 }
 
 /** True when the path is inside some `.pi-task/` folder under cwd. */

@@ -16,9 +16,17 @@ if [ -n "${PI_ATRIUM_ENV:-}" ] && [ ! -f "$PI_ATRIUM_ENV" ]; then
   printf '{"protocol":1,"error":{"kind":"config_missing","message":"找不到 PI_ATRIUM_ENV 指定的設定檔：%s（不會改用 ~/.pi 的設定）"}}\n' "$esc" >&2
   exit 6
 fi
+# Engine mode (PI_ATRIUM_ENGINE=1) is whatever started this process said, never atrium.env: an agent
+# could edit that file. Keep the value from before reading it.
+engine_mode="${PI_ATRIUM_ENGINE-}"
 PI_ATRIUM_ENV="${PI_ATRIUM_ENV:-$HOME/.pi/atrium.env}"
 if [ -f "$PI_ATRIUM_ENV" ]; then
   # shellcheck disable=SC1090
   . "$PI_ATRIUM_ENV"
+fi
+if [ -n "$engine_mode" ]; then
+  export PI_ATRIUM_ENGINE="$engine_mode"
+else
+  unset PI_ATRIUM_ENGINE
 fi
 exec node --experimental-strip-types --no-warnings "$here/../extensions/lib/engine-cli.ts" "$@"
