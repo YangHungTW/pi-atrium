@@ -25,7 +25,7 @@ import { dirname, join, relative } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, expandHome, getRole, IMPOSSIBLE_FILE, isWithin, LEDGER_DIR, MEMORY_ROOT, PLUGINS_DIR, STATE_DIR, TASKS_ROOT } from "./lib/common.ts";
 import { config, configFile } from "./lib/config.ts";
-import { BASH_RULES, isSecretPath } from "./lib/rules.ts";
+import { BASH_RULES, flowStoreDir, isSecretPath } from "./lib/rules.ts";
 
 export const BACKUP_DIR = join(STATE_DIR, "backups");
 
@@ -53,8 +53,8 @@ export function adminZones(): string[] {
 /** Off limits even for the admin. Returns the reason, or undefined. */
 export function forbidden(abs: string): string | undefined {
 	if (isWithin(abs, ATRIUM_HOME)) return "pi-atrium 本身的程式要當成專案修改（有測試、review、PR），再由使用者執行 install.sh";
-	if (isWithin(abs, STATE_DIR) || isWithin(abs, BOARD_DIR) || isWithin(abs, LEDGER_DIR) || abs === IMPOSSIBLE_FILE) {
-		return "核准紀錄、看板、成本紀錄和 IMPOSSIBLE 只能透過各自的工具改";
+	if (isWithin(abs, STATE_DIR) || isWithin(abs, BOARD_DIR) || isWithin(abs, LEDGER_DIR) || isWithin(abs, flowStoreDir()) || abs === IMPOSSIBLE_FILE) {
+		return "核准紀錄、看板、成本紀錄、確認紀錄（flow）和 IMPOSSIBLE 只能透過各自的工具改";
 	}
 	if (isWithin(abs, MEMORY_ROOT)) return "專案記憶由各專案負責人用 memory_propose 提案";
 	if (abs === join(agentDir(), "auth.json") || isWithin(abs, join(agentDir(), "sessions"))) return "憑證和對話紀錄不能改";

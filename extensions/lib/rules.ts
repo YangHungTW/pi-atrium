@@ -2,20 +2,35 @@
  * The permission rules, shared by permission-gate (every role) and admin (its own stricter flow).
  */
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { isWithin } from "./common.ts";
 import { dataDir } from "./config.ts";
+import { flowDir } from "./flow-store.ts";
 
-/** Shell writes into one office's data root (PI_ATRIUM_DATA) are asked, like those into ~/.pi. */
+/**
+ * The flow store's directory (flow-store.ts flowDir): the asks and their answers. Agents never write it,
+ * not even with your approval: an answer written there would read as yours.
+ */
+export function flowStoreDir(): string {
+	return resolve(flowDir());
+}
+
+/**
+ * Shell writes into one office's data root (PI_ATRIUM_DATA) and into the flow store are asked, like
+ * those into ~/.pi. The flow store needs its own entry only where neither covers it (PI_ATRIUM_FLOW
+ * elsewhere): under ~/.pi it is protected-config's.
+ */
 function dataRules(): BashRule[] {
 	const data = dataDir();
-	if (!data) return [];
-	const dir = data.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const flow = flowStoreDir();
+	const dirs = [...(data ? [data] : []), ...((data && isWithin(flow, data)) || isWithin(flow, join(homedir(), ".pi")) ? [] : [flow])];
+	if (!dirs.length) return [];
+	const dir = `(${dirs.map((d) => d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`;
 	const write = String.raw`(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)`;
 	return [
 		{
 			id: "protected-data",
-			label: "用 shell 改這個 office 的 pi-atrium 資料（PI_ATRIUM_DATA）",
+			label: "用 shell 改這個 office 的 pi-atrium 資料（PI_ATRIUM_DATA）或確認紀錄（flow/）",
 			pattern: new RegExp(`${dir}(\\/|\\s|$)[^|;&]*${write}|${write}[^|;&]*${dir}(\\/|\\s|$)`),
 		},
 	];
@@ -24,12 +39,175 @@ function dataRules(): BashRule[] {
 export interface BashRule {
 	id: string;
 	label: string;
-	pattern: RegExp;
+	/** Whether a command hits the rule: a RegExp, or a check of its own (git-push). */
+	pattern: { test(command: string): boolean };
+}
+
+// ---- git push: split the command, then read each git invocation ------------------------------------
+
+/** git's global options that take the next word as their value (written without "="). */
+const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source", "--list-cmds"]);
+/** git subcommands that push. */
+const GIT_PUSH = new Set(["push", "send-pack", "push-to-checkout"]);
+const SUBTREE_COMMANDS = new Set(["add", "merge", "split", "pull", "push"]);
+/** Words that run the command after them: skipped to find the program. */
+const RUNNERS = new Set(["command", "env", "exec", "nohup", "time", "!", "{", "then", "do", "else", "if", "while", "until"]);
+/** env's options that take the next word as their value. */
+const ENV_VALUE_OPTIONS = new Set(["-u", "--unset", "-C", "--chdir"]);
+/**
+ * Programs, and git subcommands, whose arguments the reading below takes as text: "git push" in them alone is
+ * no push it can see (grep "git push" README.md, git commit -m "fix git push"). This only keeps the reading from
+ * adding asks: whatever the old rule matches is asked anyway (isGitPush), so nothing here lets a command through.
+ */
+const ARGS_AS_TEXT = new Set(["echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "ack", "cat", "less", "more", "head", "tail", "man", "wc", "sort", "uniq", "cut", "tr", "ls", "diff", "file", "stat", "which", "type", "test", "[", "[[", "true", "false", ":"]);
+const GIT_ARGS_AS_TEXT = new Set(["commit", "log", "grep", "show", "tag", "stash", "notes", "shortlog", "status", "diff"]);
+
+/**
+ * The simple commands in a shell command line, each as its words with the quotes taken off. It splits at
+ * ; & | and newlines, and at $( ) ( ) and backticks (also inside double quotes, where the shell runs
+ * them too), never inside quotes otherwise. Not a shell parser: variables, eval or a quote in the middle
+ * of a word are not followed (see README, the permission gate).
+ */
+export function simpleCommands(line: string): string[][] {
+	const out: string[][] = [];
+	const opened: { close: ")" | "`"; quote: '"' | null }[] = [];
+	let quote: "'" | '"' | null = null;
+	let words: string[] = [];
+	let word = "";
+	let inWord = false;
+	const endWord = () => {
+		if (inWord) words.push(word);
+		word = "";
+		inWord = false;
+	};
+	const endCommand = () => {
+		endWord();
+		if (words.length) out.push(words);
+		words = [];
+	};
+	for (let i = 0; i < line.length; i++) {
+		const c = line[i]!;
+		if (quote === "'") {
+			if (c === "'") quote = null;
+			else word += c;
+			continue;
+		}
+		if (c === "\\") {
+			word += line[i + 1] ?? "";
+			inWord = true;
+			i++;
+			continue;
+		}
+		if (c === "$" && line[i + 1] === "(") {
+			opened.push({ close: ")", quote });
+			quote = null;
+			endCommand();
+			i++;
+			continue;
+		}
+		if (c === "`") {
+			if (quote === null && opened.at(-1)?.close === "`") quote = opened.pop()!.quote;
+			else {
+				opened.push({ close: "`", quote });
+				quote = null;
+			}
+			endCommand();
+			continue;
+		}
+		if (quote === '"') {
+			if (c === '"') quote = null;
+			else word += c;
+			continue;
+		}
+		if (c === "'" || c === '"') {
+			quote = c;
+			inWord = true;
+		} else if (c === ")" && opened.at(-1)?.close === ")") {
+			quote = opened.pop()!.quote;
+			endCommand();
+		} else if (";&|\n()".includes(c)) endCommand();
+		else if (c === " " || c === "\t") endWord();
+		else {
+			word += c;
+			inWord = true;
+		}
+	}
+	endCommand();
+	return out;
+}
+
+/** Whether the git at words[at] pushes: its global options skipped, then its subcommand. */
+function gitPushesAt(words: string[], at: number): boolean {
+	let j = at + 1;
+	while (j < words.length && words[j]!.startsWith("-")) j += GIT_VALUE_OPTIONS.has(words[j]!) ? 2 : 1;
+	const sub = words[j];
+	if (sub && GIT_PUSH.has(sub)) return true;
+	return sub === "subtree" && words.slice(j + 1).find((w) => SUBTREE_COMMANDS.has(w)) === "push";
+}
+
+const isGit = (word: string) => word.split("/").at(-1) === "git";
+
+/** Where the program of a simple command is: after variable assignments and RUNNERS (env's own options too). */
+function programAt(words: string[]): number {
+	let i = 0;
+	for (let env = false; i < words.length; i++) {
+		const w = words[i]!;
+		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || RUNNERS.has(w)) env = w === "env" || (env && !RUNNERS.has(w));
+		else if (env && w.startsWith("-")) i += ENV_VALUE_OPTIONS.has(w) ? 1 : 0;
+		else break;
+	}
+	return i;
+}
+
+/** Whether words[from, to) hold a git that pushes, or a command line that does (read again with isGitPush). */
+function pushesAmong(words: string[], from: number, to: number): boolean {
+	for (let k = from; k < to; k++) {
+		const w = words[k]!;
+		if ((isGit(w) && gitPushesAt(words, k)) || (/\s/.test(w) && isGitPush(w.replace(/^[A-Za-z_][A-Za-z0-9_]*=/, "")))) return true;
+	}
+	return false;
+}
+
+/**
+ * Whether one simple command pushes with git: git with a subcommand that pushes, or a git that pushes or a
+ * command line that does among the values of variables set before it (GIT_PAGER="git push" git log), git's
+ * global options (-c core.pager=…, -c alias.x='!git push') or the arguments of the program (xargs, nice,
+ * bash -c, eval, ssh, git submodule foreach, git rebase -x…; not those of ARGS_AS_TEXT).
+ */
+function pushesWithGit(words: string[]): boolean {
+	const i = programAt(words);
+	if (i >= words.length) return false;
+	if (pushesAmong(words, 0, i)) return true;
+	const program = words[i]!;
+	if (isGit(program)) {
+		if (gitPushesAt(words, i)) return true;
+		let j = i + 1;
+		while (j < words.length && words[j]!.startsWith("-")) j += GIT_VALUE_OPTIONS.has(words[j]!) ? 2 : 1;
+		if (pushesAmong(words, i + 1, Math.min(j, words.length))) return true;
+		return !GIT_ARGS_AS_TEXT.has(words[j] ?? "") && pushesAmong(words, j + 1, words.length);
+	}
+	return !ARGS_AS_TEXT.has(program.split("/").at(-1)!) && pushesAmong(words, i + 1, words.length);
+}
+
+/** The old rule, a plain match on the words: whatever it asked is asked still. */
+export const OLD_GIT_PUSH = /\bgit\s+push(\s|$)/;
+
+/** The reading alone: any of its simple commands pushes with git, however git's options are written. */
+function isGitPushParsed(line: string): boolean {
+	return simpleCommands(line).some(pushesWithGit);
+}
+
+/**
+ * Whether a command line pushes with git: the old rule matches, or the reading above finds a push the old rule
+ * cannot see (git -C x push, xargs git push, bash -c "git push"…). Nothing the old rule matched is let through.
+ */
+export function isGitPush(line: string): boolean {
+	return OLD_GIT_PUSH.test(line) || isGitPushParsed(line);
 }
 
 export const BASH_RULES: BashRule[] = [
 	{ id: "rm-recursive", label: "遞迴刪除檔案", pattern: /\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b/ },
-	{ id: "git-push", label: "git push", pattern: /\bgit\s+push(\s|$)/ },
+	{ id: "git-push", label: "git push", pattern: { test: isGitPush } },
 	{
 		id: "git-destructive",
 		label: "會丟掉變更的 git 指令",

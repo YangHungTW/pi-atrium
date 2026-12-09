@@ -146,5 +146,55 @@ check("ledger: usage lines with role + model", ledger.some((r) => r.type === "us
 check("ledger: gate decisions recorded", ledger.filter((r) => r.type === "gate").length >= 4);
 check("ledger: no gate run happened without approval", !ledger.some((r) => r.type === "gate-run"));
 
+// --- the flow store (asks and answers) is never written by an agent ------------------
+// A fresh process per setting (the gate reads where the data lives when it loads): the gate's tool_call
+// handler, called with write and edit on paths in and around the flow store.
+const show = (x) => JSON.stringify(x);
+const GATE_TS = new URL("../extensions/permission-gate.ts", import.meta.url).pathname;
+function gateWith(env, calls) {
+	const script = `const gate = (await import(${JSON.stringify(GATE_TS)})).default;
+let onCall;
+gate({ on: (event, fn) => { if (event === "tool_call") onCall = fn; } });
+const asked = [];
+const ctx = { cwd: ${JSON.stringify(REPO)}, hasUI: true, ui: { confirm: async (title) => (asked.push(title), false) } };
+const out = [];
+for (const [toolName, path] of ${JSON.stringify(calls)}) out.push(await onCall({ toolName, input: { path, content: "{}", oldText: "a", newText: "b" } }, ctx) ?? null);
+console.log(JSON.stringify({ out, asked }));`;
+	const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PI_ATRIUM_")));
+	const res = execSync(`${JSON.stringify(process.execPath)} --experimental-strip-types --no-warnings --input-type=module`, {
+		input: script,
+		env: { ...clean, PI_ATRIUM_ROLE: "owner", PI_ATRIUM_CONFIG: `${HOME}/.pi/atrium.json`, ...env },
+		encoding: "utf8",
+	});
+	return JSON.parse(res);
+}
+const selfProtect = (ledgerDir) =>
+	existsSync(ledgerDir) ? readFileSync(`${ledgerDir}/${month}.jsonl`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((r) => r.type === "gate" && r.rule === "self-protect") : [];
+{
+	const DATA = `${TMP}/security-data`;
+	rmSync(DATA, { recursive: true, force: true });
+	const r = gateWith({ PI_ATRIUM_DATA: DATA }, [["write", `${DATA}/flow/state.json`], ["edit", `${DATA}/flow/events.jsonl`], ["write", `${DATA}/flow/new/x.json`], ["write", `${DATA}/flow-other/x.json`]]);
+	const blocked = r.out.slice(0, 3);
+	const logged = selfProtect(`${DATA}/ledger`);
+	check(
+		"PI_ATRIUM_DATA: write and edit into <DATA>/flow are blocked outright (no dialog), self-protect in the ledger",
+		blocked.every((b) => b?.block === true) && show(r.asked) === show(["需要確認：寫到目前專案以外的位置"]) && r.out[3]?.block === true &&
+			show(logged.map((l) => l.detail)) === show([`${DATA}/flow/state.json`, `${DATA}/flow/events.jsonl`, `${DATA}/flow/new/x.json`]),
+		show({ r, logged }),
+	);
+}
+{
+	const DATA = `${TMP}/security-data2`;
+	const FLOW = `${TMP}/security-flow-elsewhere`;
+	rmSync(DATA, { recursive: true, force: true });
+	const r = gateWith({ PI_ATRIUM_DATA: DATA, PI_ATRIUM_FLOW: FLOW }, [["write", `${FLOW}/state.json`], ["edit", `${FLOW}/events.jsonl`], ["write", `${DATA}/flow/state.json`]]);
+	check(
+		"PI_ATRIUM_FLOW: that directory is the one blocked (<DATA>/flow is then an ordinary folder: asked)",
+		r.out[0]?.block === true && r.out[1]?.block === true && show(r.asked) === show(["需要確認：寫到目前專案以外的位置"]) &&
+			show(selfProtect(`${DATA}/ledger`).map((l) => l.detail)) === show([`${FLOW}/state.json`, `${FLOW}/events.jsonl`]),
+		show(r),
+	);
+}
+
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
 process.exit(failures ? 1 : 0);

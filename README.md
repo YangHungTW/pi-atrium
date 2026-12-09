@@ -352,9 +352,23 @@
 | 其他機器 | `ssh`、`hc run/exec --on`、`hc machine add` |
 | production | `RAILS_ENV=production`、`kamal deploy`、破壞性資料庫指令 |
 | 代為核准 | `hc keys`、`hc send --force` |
-| 改安全機制本身 | 改 `~/.pi/atrium`、`~/.pi/agent`、核准紀錄、需求看板、herdr 設定、`pi install/remove`（全域設定只有管理員能改，而且每次都要你核准） |
+| 改安全機制本身 | 改 `~/.pi/atrium`、`~/.pi/agent`、核准紀錄、需求看板、確認紀錄（`flow/`）、herdr 設定、`pi install/remove`（全域設定只有管理員能改，而且每次都要你核准） |
 
-另外：read / grep / find 讀機密檔要確認；write / edit 不能改 pi-atrium 本身、核准紀錄和看板；寫到專案外要確認。沒有互動介面時一律擋下。
+另外：read / grep / find 讀機密檔要確認；write / edit 不能改 pi-atrium 本身、核准紀錄、看板和確認紀錄（`flow/`，位置跟著 `PI_ATRIUM_DATA` 或 `PI_ATRIUM_FLOW`；寫在那裡的回答會被當成你按的，所以直接擋，不跳確認）；寫到專案外要確認。沒有互動介面時一律擋下。
+
+`git push` 的判斷是**舊規則命中就問，另外用解析器多抓 `git -C`、包裝程式、`bash -c`、submodule foreach 等寫法，沒有任何放行清單**：
+
+1. 舊規則：整行字串符合 `\bgit\s+push(\s|$)` 就問，跟以前一樣。所以 `echo git push`、`git commit -m 'never git push from agents'` 這類只是提到 push 的也照舊會問；舊規則會問的，這裡一條都不放過。
+2. 解析器：把指令依 `;`、`&&`、`||`、`|`、`$(`、反引號、括號和換行拆開，略過前面的變數指派和 `command`、`env`、`exec`、`nohup`，再看執行的程式。
+   - 是 git 的話，跳過它的全域選項（`-C <dir>`、`-c <設定>`、`--git-dir`、`--no-pager`…），子指令是 `push`、`send-pack`、`push-to-checkout` 或 `subtree push` 就問。
+   - 變數的值、git 全域選項的值、程式的參數裡，有推送的 git，或本身是一行會推送的指令，也問。這可以抓到 `xargs git push`、`nice git push`、`bash -c "git push"`、`eval "git push"`、`ssh host 'git push'`、`git submodule foreach git push`、`git rebase -x 'git push'`、`git -c alias.x='!git push' x`、`GIT_PAGER="git push" git log`、`git -c core.pager="git push" log`。
+   - 解析器只會加問、不會減問。它把 `echo`、`grep`、`cat` 這類程式和 `git commit`、`git log` 這類子指令的參數當成文字，這只是讓解析器自己不要多問（例如 `grep "git push" README.md`、`git commit -m "fix git push"`，舊規則也不問），蓋不掉第 1 點的命中。
+
+`git status`、`git log --grep push`、`git stash push`、`git -C x status`、`git pull` 這些舊規則不問的一般指令，照舊不問。
+
+**已知會多問的寫法**（舊規則不問、解析器會問）：參數裡是一整行 `git push` 指令、但程式其實不會執行它，例如 `npm test -- --grep 'git push'`、`make release GIT='git push'`、`node scripts/release.js --dry-run 'git -C . push'`。這些程式這裡判斷不出會不會執行參數，寧可多問一次，也不要漏掉真的推送。
+
+**已知限制**：字面上沒有 `git push`、執行時才組出來的寫法，以及寫進檔案之後才觸發的寫法，字串規則看不到：`g=git; $g push`（變數）、`git -c alias.p=push p`（別名）、base64 解碼後執行、先寫成 script 再跑、寫進 `.git/hooks` 再觸發。這些都不會跳確認（字面上有 `git push` 的，例如 `echo 'git push origin' > .git/hooks/post-commit`，舊規則照樣會問）。另外，字面上有 `git push` 但舊規則比對不到（後面緊接引號）、又是交給上面當成文字的程式的寫法，例如 `man -P "git push" ls`，也不會問；main 上同樣不問，不是退步。S4b 會在引擎模式加第二層：用 git 設定（`pushurl`／`pushInsteadOf`）讓 agent 的推送一律失敗，只有 `open_pr` 推得出去。
 
 跳確認時 pi 會自動向 herdr 回報 `blocked (permission)`，負責人會收到通知並經由總管告訴你是哪個 terminal，你到該 pane 或用手機核准。總管和負責人都不能代你按（`hc keys`、`hc send --force` 會被攔）。規則在 `extensions/permission-gate.ts` 的 `BASH_RULES`。
 
@@ -410,7 +424,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 835 項：provenflow 95 項，加上 test/run.sh 的 740 項（權限規則 107 項、設定檔 67 項、引擎介面 121 項、行為 445 項）
+npm test           # 988 項：provenflow 95 項，加上 test/run.sh 的 893 項（權限規則 258 項、設定檔 67 項、引擎介面 121 項、行為 447 項）
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
 ```
@@ -419,10 +433,10 @@ npm run lint:sh    # 需要 shellcheck
 
 | 測試 | 涵蓋 |
 | --- | --- |
-| `rules` | 64 條危險指令會被攔、43 條一般開發指令不會被誤攔 |
+| `rules` | 64 條危險指令會被攔、43 條一般開發指令不會被誤攔；`git push` 的 74 種寫法（`git -C x push`、`xargs git push`、`bash -c "git push"`、`echo git push \| sh`、`git submodule foreach git push`、`git rebase -x 'git push'`、`git -c core.pager="git push" log`、`GIT_EDITOR="git push origin" git commit`…）會跳確認；只是提到 push 的，舊規則命中的（`echo git push`）照舊問，舊規則不命中的 51 條（`git status`、`git stash push`、`git log --grep push`、`git commit -m "fix git push"`…）不問；4 種已知會多問的寫法確實會問；舊規則會問的新規則都會問，沒有例外（365 條語料，含 Leo 三次驗收的所有寫法）；34 種包裝模板 × 50 個程式名的組合，舊規則命中的都會問；確認紀錄 `flow/` 在 `PI_ATRIUM_DATA`、`PI_ATRIUM_FLOW` 和兩者都設定時，用 shell 寫入（`rm`、`mv`、`cp`、`tee`、`>`）會跳確認，讀取不會 |
 | `config` | 設定檔：預設值、環境變數 > 設定檔 > 預設、寫錯或不認得的欄位會報錯、`confirm` 的三個設定和它們的舊值、各處的資料夾從設定檔取值；`PI_ATRIUM_DATA` 推出的資料位置、個別環境變數優先、沒設定時照舊；測試時鐘 `PI_ATRIUM_TEST_CLOCK` 沒設定時用真正的時間 |
 | `engine` | 引擎介面 `pi-atrium`：engine info、status、board、req get、events 的輸出符合 `docs/engine.schema.json`，錯誤的 exit code 與 JSON，`/status` 與 CLI 用同一份邏輯；每次狀態、關卡、PR 變化剛好一筆事件；`seq` 連續不重複（多個行程同時寫入也一樣），`--since-seq` 續接、同一毫秒的事件不漏、`--follow` 斷線後接回；schema 本身通過 2020-12 meta-schema（TypeBox）；engine info 的 commit、stageKinds、pi.version，需求的 stages、index、total（目前關卡已不在流程裡時 index 是 null）；install.sh 只從 checkout 寫 COMMIT；`PI_ATRIUM_DATA` 的檔案只在該資料夾、`PI_ATRIUM_ENV` 缺檔回 `config_missing`、啟動腳本的 `--session-dir` 與 `PI_ATRIUM_PI_BIN` |
-| `security` | 角色的工具限制、機密檔、自我保護、記憶、紀錄 |
+| `security` | 角色的工具限制、機密檔、自我保護（包括 write / edit 寫進確認紀錄 `flow/` 直接擋下，位置跟著 `PI_ATRIUM_DATA` 或 `PI_ATRIUM_FLOW`）、記憶、紀錄 |
 | `approvals` | 確認視窗的核准與拒絕、閘門核准、worker 回報改成 follow-up |
 | `multi-project` | 總管、負責人、worktree、PR 環境順序、PR 大小、驗證、完成 |
 | `verification` | 合約、需求檢查與證據、驗證背壓（預設無上限、提醒等待數量、設了上限才擋）、回退次數、實驗與殺掉、指標、IMPOSSIBLE、選配的 herdr layout 切換 |
