@@ -34,6 +34,11 @@ const check = (name, cond, extra = "") => {
 	if (!cond) failures++;
 };
 const log = () => (existsSync(HCLOG) ? readFileSync(HCLOG, "utf8") : "");
+/** hcSend does not wait for hc (fire and forget): wait until the fake hc has logged `text`, at most 5 s. */
+const logged = async (text) => {
+	for (const end = Date.now() + 5000; !log().includes(text) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
+	return log().includes(text);
+};
 const task = (id) => JSON.parse(readFileSync(`${HOME}/.pi/board/_tasks/${id}.json`, "utf8"));
 const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
 
@@ -123,7 +128,7 @@ check("assistant: role prompt, no project memory", a1.sys.includes("你的角色
 check("delivery needs RESULT.md", a1.results[0].text.includes("RESULT.md"), a1.results[0].text);
 check("writing outside the task folder needs approval (blocked without UI)", a1.results[1].isError && !existsSync(`${T}/outside.txt`), a1.results[1].text);
 check("ssh needs approval (blocked without UI)", a1.results[2].isError, a1.results[2].text);
-check("delivered: board updated, dispatcher told where RESULT.md is", task(ID).status === "delivered" && log().includes(`hc send t1 [任務] ${ID}「NAS 硬碟健康報告」：已交付`) && log().includes(`成果在 ${DIR}`), log());
+check("delivered: board updated, dispatcher told where RESULT.md is", task(ID).status === "delivered" && (await logged(`hc send t1 [任務] ${ID}「NAS 硬碟健康報告」：已交付`)) && log().includes(`成果在 ${DIR}`), log());
 check("assistant cannot update another task", a1.results[5].text.includes("只能更新自己資料夾"), a1.results[5].text);
 check("assistant cannot open PRs", a1.results[6].isError, a1.results[6].text);
 
@@ -133,10 +138,10 @@ check("attention lists the delivered task with RESULT.md", d2.results[0].text.in
 await run("assistant", DIR, [call("task_update", { status: "implementing", note: "補上溫度" }), call("task_update", { status: "delivered", note: "已補上溫度" })], { terminal: "t5" });
 check("going back after delivery counts as rework", task(ID).rework === 1, JSON.stringify(task(ID).rework));
 const d3 = await run("dispatcher", ROOT, [call("task_accept", { id: ID }), call("board", { view: "all" }), call("metrics", {}), call("req_kill", { project: "_tasks", id: autoId, reason: "不用了" })], { answers: [true], terminal: "t1" });
-check("accept: done, assistant told it can stop", task(ID).status === "done" && log().includes(`hc send a-${ID} 使用者已經收下`), d3.results[0].text);
+check("accept: done, assistant told it can stop", task(ID).status === "done" && (await logged(`hc send a-${ID} 使用者已經收下`)), d3.results[0].text);
 check("board shows tasks with their folder", d3.results[1].text.includes(`[任務] ${ID}`) && d3.results[1].text.includes(`資料夾：${DIR}`), d3.results[1].text);
 check("metrics include delivery-to-acceptance time and task rework", d3.results[2].text.includes("任務交付到收下") && d3.results[2].text.includes("100%（1/1）"), d3.results[2].text);
-check("killing a task tells its assistant, not a project owner", task(autoId).status === "killed" && log().includes(`hc send a-${autoId} 使用者決定停止這個任務`) && !log().includes("owner-_tasks"), log());
+check("killing a task tells its assistant, not a project owner", task(autoId).status === "killed" && (await logged(`hc send a-${autoId} 使用者決定停止這個任務`)) && !log().includes("owner-_tasks"), log());
 
 // 4. outside herdr ----------------------------------------------------------------------------------
 const d4 = await run("dispatcher", ROOT, [call("task_start", { title: "local", brief: "b", id: "20261207-local-only" })]);

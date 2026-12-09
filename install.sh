@@ -12,6 +12,12 @@
 #                                AWS_PROFILE, AWS_REGION (Bedrock only), PI_ATRIUM_PROJECTS_ROOT,
 #                                PI_OWNER_MODEL, PI_DISPATCHER_MODEL, PI_WORKER_MODEL,
 #                                PI_FAST_MODEL, PI_REVIEW_MODEL from env
+#   ./install.sh --global-pi     without pi, install it globally (npm install -g) without asking
+#
+# pi: PI_ATRIUM_PI_BIN, else pi on PATH, else this checkout's node_modules/.bin/pi (npm ci). Without
+# any, it asks before a global install; --yes never installs globally unless --global-pi is given.
+# PI_ATRIUM_DATA: memory, ledger, board, atrium-state and atrium.json go under it (each one's own
+# variable wins), as extensions/lib/config.ts dataPath places them; without it, under ~/.pi as always.
 #
 # Safe to run again: it updates the package and keeps your atrium.env, AGENTS.md and memory.
 set -euo pipefail
@@ -24,14 +30,15 @@ HC_TEMPLATES="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates"
 PI_AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 NODE_MIN="22.19.0"
 
-YES=0; WITH_APP=0; SKIP_HERDR=0; RECONFIGURE=0
+YES=0; WITH_APP=0; SKIP_HERDR=0; RECONFIGURE=0; GLOBAL_PI=0
 for arg in "$@"; do
   case "$arg" in
     --yes|-y) YES=1 ;;
     --with-app) WITH_APP=1 ;;
     --skip-herdr) SKIP_HERDR=1 ;;
     --reconfigure) RECONFIGURE=1 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    --global-pi) GLOBAL_PI=1 ;;
+    -h|--help) sed -n '2,/^# Safe to run again/p' "$0"; exit 0 ;;
     *) echo "未知參數：$arg" >&2; exit 2 ;;
   esac
 done
@@ -41,17 +48,23 @@ ok()   { printf '\033[1;32m ok\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m  !\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m  x\033[0m %s\n' "$*" >&2; exit 1; }
 
-# ask "question" "default" -> echoes answer (reads from the terminal even when piped)
+# Answers come from the terminal even when piped, opened once as fd 3. PI_ATRIUM_TTY names a file to
+# read them from instead, one per line (for tests). Without either, every question takes its default.
+if [ "$YES" = 0 ]; then { exec 3<"${PI_ATRIUM_TTY:-/dev/tty}"; } 2>/dev/null || true; fi
+# ask "question" "default" -> echoes answer
 ask() {
   local q="$1" def="${2:-}" ans=""
   if [ "$YES" = 1 ]; then printf '%s' "$def"; return; fi
   if [ -n "$def" ]; then q="$q [$def]"; fi
-  read -r -p "$q: " ans </dev/tty || true
+  printf '%s: ' "$q" >&2
+  read -r ans <&3 2>/dev/null || true
   printf '%s' "${ans:-$def}"
 }
 confirm() { # confirm "question" -> 0 if yes
   [ "$YES" = 1 ] && return 0
-  local ans; read -r -p "$1 [y/N]: " ans </dev/tty || true
+  local ans=""
+  printf '%s [y/N]: ' "$1" >&2
+  read -r ans <&3 2>/dev/null || true
   [[ "$ans" =~ ^[Yy] ]]
 }
 # version_ge A B: A >= B, compared numerically by dot-separated parts (no sort -V, which older macOS lacks)
@@ -59,6 +72,27 @@ version_ge() {
   node -e 'const [a, b] = process.argv.slice(1).map((v) => v.split(".").map(Number));
     for (let i = 0; i < 3; i++) { const x = a[i] || 0, y = b[i] || 0; if (x !== y) process.exit(x > y ? 0 : 1); }' "$1" "$2"
 }
+
+# Where pi-atrium's data goes, as extensions/lib/config.ts dataDir / dataPath place it:
+# data_path OWN NAME DEFAULT -> OWN if set, else <PI_ATRIUM_DATA>/NAME, else DEFAULT.
+# shellcheck disable=SC2088 # the quoted ~ is on purpose: it matches a literal ~ in a value, then expands it
+expand_home() { case "$1" in "~") printf '%s' "$HOME" ;; "~/"*) printf '%s' "$HOME/${1#"~/"}" ;; *) printf '%s' "$1" ;; esac; }
+DATA_DIR="$(printf '%s' "${PI_ATRIUM_DATA:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+if [ -n "$DATA_DIR" ]; then
+  DATA_DIR="$(expand_home "$DATA_DIR")"
+  case "$DATA_DIR" in /*) ;; *) DATA_DIR="$PWD/$DATA_DIR" ;; esac
+fi
+data_path() {
+  if [ -n "$1" ]; then expand_home "$1"
+  elif [ -n "$DATA_DIR" ]; then printf '%s' "$DATA_DIR/$2"
+  else printf '%s' "$3"; fi
+}
+MEMORY_DIR="$(data_path "${PI_ATRIUM_MEMORY:-}" memory "$HOME/.pi/memory")"
+LEDGER_DIR="$(data_path "${PI_ATRIUM_LEDGER:-}" ledger "$HOME/.pi/ledger")"
+BOARD_DIR="$(data_path "${PI_ATRIUM_BOARD:-}" board "$HOME/.pi/board")"
+STATE_DIR="$(data_path "${PI_ATRIUM_STATE:-}" atrium-state "$HOME/.pi/atrium-state")"
+TASKS_DIR="$(data_path "${PI_ATRIUM_TASKS_ROOT:-}" tasks "$HOME/pi-tasks")"
+ATRIUM_CONFIG="$(data_path "${PI_ATRIUM_CONFIG:-}" atrium.json "$HOME/.pi/atrium.json")"
 
 ORIG_PATH="$PATH"
 export PATH="$BIN_DIR:$HOME/.local/bin:$PATH"
@@ -80,13 +114,47 @@ version_ge "$node_v" "$NODE_MIN" || die "pi 需要 Node $NODE_MIN 以上，目�
 ok "git、node ${node_v}、npm"
 
 # 2. pi ------------------------------------------------------------------------
-if command -v pi >/dev/null; then
-  ok "pi 已安裝（$(pi --version 2>/dev/null | head -n1)）"
+# PI is the pi this install uses: PI_ATRIUM_PI_BIN, else pi on PATH, else this checkout's own. A pi that
+# is not the one on PATH is written to atrium.env as PI_ATRIUM_PI_BIN, so the launchers run it too.
+LOCAL_PI="$SRC/node_modules/.bin/pi"
+PI_BIN_FOR_ENV=""
+if [ -n "${PI_ATRIUM_PI_BIN:-}" ]; then
+  [ -x "$PI_ATRIUM_PI_BIN" ] || die "PI_ATRIUM_PI_BIN=$PI_ATRIUM_PI_BIN 不存在或不能執行"
+  PI="$PI_ATRIUM_PI_BIN"; PI_BIN_FOR_ENV="$PI"
+elif command -v pi >/dev/null; then
+  PI="pi"
+elif [ -x "$LOCAL_PI" ]; then
+  PI="$LOCAL_PI"; PI_BIN_FOR_ENV="$PI"
+  ok "用這個 repo 的 pi：${LOCAL_PI}（不全域安裝）"
 else
-  say "安裝 pi"
+  global=0
+  if [ "$GLOBAL_PI" = 1 ]; then
+    global=1
+  elif [ "$YES" = 0 ]; then
+    echo "    找不到 pi。可以用 npm install -g 全域安裝，或在這個 repo 執行 npm ci，改用 node_modules/.bin/pi。"
+    confirm "    要全域安裝 pi（npm install -g @earendil-works/pi-coding-agent）嗎？" && global=1
+  fi
+  if [ "$global" = 0 ]; then
+    die "沒有 pi，也沒有全域安裝。請擇一：
+      - 用 repo 本地的 pi：cd $SRC && npm ci，再重跑 ./install.sh
+      - 指定已有的 pi：PI_ATRIUM_PI_BIN=<pi 的路徑> ./install.sh
+      - 全域安裝：./install.sh --global-pi"
+  fi
+  say "全域安裝 pi"
   npm install -g --ignore-scripts @earendil-works/pi-coding-agent
   command -v pi >/dev/null || die "pi 安裝後找不到，請確認 npm 全域 bin 在 PATH 裡"
-  ok "pi $(pi --version 2>/dev/null | head -n1)"
+  PI="pi"
+fi
+pi_v="$("$PI" --version 2>/dev/null | head -n1 || true)"
+ok "pi ${pi_v:-（看不出版本）}：$(command -v "$PI")"
+# the version this repo is tested with (package.json devDependencies), e.g. ^1.8.0 -> 1.8.0
+pi_want="$(node -p 'require(process.argv[1]).devDependencies?.["@earendil-works/pi-coding-agent"] ?? ""' "$SRC/package.json" 2>/dev/null || true)"
+pi_min="$(printf '%s' "$pi_want" | sed 's/^[^0-9]*//')"
+if [ -n "$pi_min" ] && ! { [[ "$pi_v" =~ ^[0-9]+(\.[0-9]+)*$ ]] && version_ge "$pi_v" "$pi_min"; }; then
+  warn "pi ${pi_v:-（看不出版本）}（$(command -v "$PI")）低於這個 repo 要求的 ${pi_want}，可能有功能不能用。改用 repo 本地的 pi：
+      cd $SRC && npm ci
+      PI_ATRIUM_PI_BIN=$LOCAL_PI ./install.sh   （啟動指令也會用它）
+    或更新全域的 pi：npm install -g @earendil-works/pi-coding-agent"
 fi
 
 # 3. herdr ---------------------------------------------------------------------
@@ -121,7 +189,7 @@ fi
 
 # 4. moving from pi-kit (the old name) ----------------------------------------------
 OLD_HOME="$HOME/.pi/kit"; OLD_ENV="$HOME/.pi/kit.env"; OLD_STATE="$HOME/.pi/kit-state"
-NEW_STATE="${PI_ATRIUM_STATE:-$HOME/.pi/atrium-state}"
+NEW_STATE="$STATE_DIR"
 if [ -f "$OLD_ENV" ] || [ -d "$OLD_STATE" ] || [ -d "$OLD_HOME" ]; then
   say "從 pi-kit 搬到 pi-atrium"
   if [ -f "$OLD_ENV" ] && [ ! -f "$ATRIUM_ENV" ]; then
@@ -136,11 +204,11 @@ if [ -f "$OLD_ENV" ] || [ -d "$OLD_STATE" ] || [ -d "$OLD_HOME" ]; then
     ok "核准紀錄：$OLD_STATE → $NEW_STATE"
   fi
   if [ -d "$OLD_HOME" ] && [ "$OLD_HOME" != "$SRC" ]; then
-    if command -v pi >/dev/null; then pi remove "$OLD_HOME" >/dev/null 2>&1 || true; fi
+    "$PI" remove "$OLD_HOME" >/dev/null 2>&1 || true
     rm -rf "$OLD_HOME"
     ok "已移除舊的 pi-kit 套件（${OLD_HOME}）"
   fi
-  ok "看板、記憶、紀錄和 ~/pi-tasks 位置不變"
+  ok "看板、記憶、紀錄和無專案任務的位置不變"
 fi
 
 # 5. copy the package ----------------------------------------------------------
@@ -188,6 +256,10 @@ if [ -f "$ATRIUM_ENV" ] && [ "$RECONFIGURE" = 0 ]; then
     printf "export PI_ATRIUM_PROJECTS_ROOT='%s'\n" "$projects" >>"$ATRIUM_ENV"
     ok "已加入 PI_ATRIUM_PROJECTS_ROOT=$projects"
   fi
+  if [ -n "$PI_BIN_FOR_ENV" ] && ! grep -q "^export PI_ATRIUM_PI_BIN='$PI_BIN_FOR_ENV'$" "$ATRIUM_ENV"; then
+    printf "# The pi the launchers run (not the one on PATH).\nexport PI_ATRIUM_PI_BIN='%s'\n" "$PI_BIN_FOR_ENV" >>"$ATRIUM_ENV"
+    ok "已加入 PI_ATRIUM_PI_BIN=$PI_BIN_FOR_ENV"
+  fi
 else
   say "設定模型來源"
   echo "    常見的 provider：amazon-bedrock、anthropic（Claude 訂閱或 API key）、openai、openrouter"
@@ -226,7 +298,7 @@ else
   else
     if [ "$YES" = 0 ]; then
       say "${provider} 上可用的模型"
-      AWS_PROFILE="$profile" AWS_REGION="$region" pi --list-models "$provider" 2>/dev/null | head -40 \
+      AWS_PROFILE="$profile" AWS_REGION="$region" "$PI" --list-models "$provider" 2>/dev/null | head -40 \
         || warn "列不出模型。可能還沒登入（執行 pi 後輸入 /login ${provider}，或設定 API key 環境變數），可以先填，之後再確認。"
       echo "    請填模型 ID，或 pi 能比對到唯一模型的關鍵字。留空就用 pi 的預設模型。"
     fi
@@ -265,13 +337,16 @@ else
     echo "# How many PRs may wait for your verification before owners stop opening new ones."
     echo "# Empty: no limit (you are reminded of the count instead). Also settable in atrium.json."
     echo "export PI_ATRIUM_MAX_AWAITING='${max_awaiting}'"
+    if [ -n "$PI_BIN_FOR_ENV" ]; then
+      echo "# The pi the launchers run (not the one on PATH)."
+      echo "export PI_ATRIUM_PI_BIN='$PI_BIN_FOR_ENV'"
+    fi
   } >"$ATRIUM_ENV"
   umask 022
   ok "已寫入 $ATRIUM_ENV"
 fi
 
 # settings file: created once with the defaults, never overwritten
-ATRIUM_CONFIG="${PI_ATRIUM_CONFIG:-$HOME/.pi/atrium.json}"
 if [ -e "$ATRIUM_CONFIG" ]; then
   ok "沿用既有設定檔 ${ATRIUM_CONFIG}"
 else
@@ -287,10 +362,10 @@ fi
 
 # 7. register the pi package ---------------------------------------------------
 say "註冊 pi package"
-if pi list 2>/dev/null | grep -qF "$ATRIUM_HOME"; then
+if grep -qF "$ATRIUM_HOME" <<<"$("$PI" list 2>/dev/null || true)"; then
   ok "已註冊（檔案已更新，執行中的 pi 用 /reload 套用）"
 else
-  pi install "$ATRIUM_HOME"
+  "$PI" install "$ATRIUM_HOME"
   ok "pi install $ATRIUM_HOME"
 fi
 
@@ -313,8 +388,8 @@ fi
 
 # 9. global AGENTS.md, memory, ledger, safer pi settings ---------------------------
 mkdir -p "$PI_AGENT_DIR"
-mkdir -p "$HOME/.pi/memory" "$HOME/.pi/ledger" "$HOME/.pi/atrium-state" "$HOME/.pi/board" "${PI_ATRIUM_TASKS_ROOT:-$HOME/pi-tasks}"
-chmod 700 "$HOME/.pi/memory" "$HOME/.pi/ledger" "$HOME/.pi/atrium-state" "$HOME/.pi/board"
+mkdir -p "$MEMORY_DIR" "$LEDGER_DIR" "$STATE_DIR" "$BOARD_DIR" "$TASKS_DIR"
+chmod 700 "$MEMORY_DIR" "$LEDGER_DIR" "$STATE_DIR" "$BOARD_DIR"
 CREDS="${PI_ATRIUM_CREDENTIALS:-$HOME/.pi/atrium-credentials.env}"
 if [ ! -f "$CREDS" ]; then
   (umask 077; cat >"$CREDS" <<'CREDS_EOF'
@@ -333,14 +408,15 @@ chmod 600 "$CREDS"
 # /share uploads the whole session (client code, command output) without asking.
 # Pointing it at "radius" (which needs a separate login and never falls back to a gist)
 # turns it off unless you deliberately sign in. Only changed when still on the default.
-SETTINGS="$PI_AGENT_DIR/settings.json" node -e '
+share="$(SETTINGS="$PI_AGENT_DIR/settings.json" node -e '
   const fs = require("fs"); const f = process.env.SETTINGS;
   let s = {}; try { s = JSON.parse(fs.readFileSync(f, "utf8")); } catch {}
   if (s.sessionShareDestination === undefined || s.sessionShareDestination === "auto") {
     s.sessionShareDestination = "radius";
     fs.writeFileSync(f, JSON.stringify(s, null, 2) + "\n");
     console.log("changed");
-  }' | grep -q changed && ok "已停用 /share 自動上傳成 gist（sessionShareDestination=radius）" || true
+  }' || true)"
+if [ "$share" = changed ]; then ok "已停用 /share 自動上傳成 gist（sessionShareDestination=radius）"; fi
 if [ ! -f "$PI_AGENT_DIR/AGENTS.md" ]; then
   cp "$ATRIUM_HOME/agents/AGENTS.md" "$PI_AGENT_DIR/AGENTS.md"
   ok "已建立 $PI_AGENT_DIR/AGENTS.md"
@@ -348,18 +424,18 @@ elif ! cmp -s "$ATRIUM_HOME/agents/AGENTS.md" "$PI_AGENT_DIR/AGENTS.md"; then
   cp "$ATRIUM_HOME/agents/AGENTS.md" "$PI_AGENT_DIR/AGENTS.pi-atrium.md"
   warn "你已經有 AGENTS.md，沒有覆蓋。pi-atrium 版本放在 AGENTS.pi-atrium.md，需要的話自己合併。"
 fi
-ok "記憶：~/.pi/memory　看板：~/.pi/board　紀錄：~/.pi/ledger"
+ok "記憶：${MEMORY_DIR}　看板：${BOARD_DIR}　紀錄：${LEDGER_DIR}　狀態：${STATE_DIR}　無專案任務：${TASKS_DIR}"
 
 # 10. verify ----------------------------------------------------------------------
 say "驗證"
 # shellcheck disable=SC1090
 . "$ATRIUM_ENV"
 if [ -n "${PI_ATRIUM_PROVIDER:-}" ]; then
-  models="$(pi --list-models "$PI_ATRIUM_PROVIDER" 2>/dev/null || true)"
+  models="$("$PI" --list-models "$PI_ATRIUM_PROVIDER" 2>/dev/null || true)"
   for var in PI_OWNER_MODEL PI_DISPATCHER_MODEL PI_WORKER_MODEL PI_FAST_MODEL PI_REVIEW_MODEL PI_ASSISTANT_MODEL PI_ADMIN_MODEL; do
     val="${!var:-}"
     [ -z "$val" ] && continue
-    if printf '%s' "$models" | grep -qiF "$val"; then ok "$var=$val"
+    if grep -qiF "$val" <<<"$models"; then ok "$var=$val"
     else warn "$var=$val 沒出現在 pi --list-models ${PI_ATRIUM_PROVIDER}，請確認模型 ID、登入狀態和存取權限"; fi
   done
 else
@@ -395,7 +471,7 @@ cat <<DONE
   1. 在 Herdr App 開一個分頁執行 pi-dispatcher（總管）
      （或在終端機：hc run --name dispatcher pi-dispatcher，再用 hc attach dispatcher 接上）
   2. 直接跟總管說需求。專案的事交給該專案的負責人（owner-<專案>）；
-     不屬於任何專案的事（查資料、整理檔案、腳本、維運）由助理在 ~/pi-tasks/ 裡直接做；
+     不屬於任何專案的事（查資料、整理檔案、腳本、維運）由助理在 ${TASKS_DIR}/ 裡直接做；
      全域設定與 skills 由管理員處理，每個變更都要你核准
   3. 負責人每次切換階段、卡住或需要你決定時，都會經由總管回報
   4. staging 驗證沒問題時告訴總管，它會請你確認，之後才會開 prod PR

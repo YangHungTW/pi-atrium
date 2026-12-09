@@ -108,6 +108,297 @@ for (let i = 0; i < 10; i++) {
 	check("a lock left by a process that died is taken over", r.ok && !existsSync(`${s.dir}/.lock`), show(r));
 }
 
+// ---- a lock holder that is killed, taking over its lock, leftovers ----------------------------------
+/** A pi process that takes the lock and keeps it `ms` milliseconds (forever when omitted); resolves once it holds it. */
+function holder(dir, ms) {
+	const code = `
+const { mkdirSync } = await import("node:fs");
+const { FileStore } = await import(${show(STORE_TS)});
+mkdirSync(${show(dir)}, { recursive: true });
+await new FileStore(${show(dir)}).withLock(() => {
+	process.stdout.write("held\\n");
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0${ms === undefined ? "" : `, ${ms}`});
+});`;
+	const p = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "inherit"] });
+	const exited = new Promise((r) => p.on("exit", (c, sig) => r(sig ?? c)));
+	const held = new Promise((r) => p.stdout.on("data", (d) => String(d).includes("held") && r()));
+	return { p, held, exited };
+}
+/** The pid of a process that has exited. */
+const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid;
+
+{
+	const dir = `${T}/killed`;
+	const h = holder(dir);
+	await h.held;
+	h.p.kill("SIGKILL");
+	const sig = await h.exited;
+	const lockBefore = JSON.parse(readFileSync(`${dir}/.lock`, "utf8"));
+	const t0 = performance.now();
+	const r = await new FileStore(dir).commit({ state: { v: 1 }, events: [{ type: "after" }], at: "2026-12-09T09:00:00.000Z" });
+	const ms = performance.now() - t0;
+	check(
+		"the lock holder is killed (SIGKILL): the next commit takes its lock over in under a second",
+		sig === "SIGKILL" && lockBefore.pid === h.p.pid && r.ok && ms < 1000 && !existsSync(`${dir}/.lock`) && !existsSync(`${dir}/.lock.break`),
+		show({ sig, lockBefore, r, ms }),
+	);
+}
+{
+	// another process holds the lock for 300 ms: waiting for it does not stop this process's event loop
+	const dir = `${T}/busy`;
+	const h = holder(dir, 300);
+	await h.held;
+	let ticks = 0;
+	const tick = setInterval(() => ticks++, 10);
+	const t0 = performance.now();
+	const r = await new FileStore(dir).commit({ state: {}, events: [], at: "2026-12-09T09:00:00.000Z" });
+	const ms = performance.now() - t0;
+	clearInterval(tick);
+	await h.exited;
+	check("waiting for a live holder: the commit waits for it, and timers keep running meanwhile", r.ok && ms >= 150 && ticks >= 10, show({ r, ms, ticks }));
+}
+{
+	// several processes find the same dead owner's lock at once: one takes it over, and no two commit together.
+	// beforeBreak widens the moment between finding the dead lock and removing it.
+	const rounds = [];
+	for (let round = 0; round < 3; round++) {
+		const dir = `${T}/takeover-${round}`;
+		const h = holder(dir);
+		await h.held;
+		h.p.kill("SIGKILL");
+		await h.exited;
+		const startAt = Date.now() + 400;
+		const worker = `
+const { FileStore } = await import(${show(STORE_TS)});
+const s = new FileStore(${show(dir)}, { beforeBreak: () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30) });
+while (Date.now() < ${startAt}) {}
+for (let i = 0; i < 5; i++) await s.commit({ state: { last: process.pid }, events: [{ type: "w", pid: process.pid }], at: new Date().toISOString() });`;
+		const runs = Array.from({ length: 6 }, () => spawn(process.execPath, ["--input-type=module", "-e", worker], { stdio: "inherit" }));
+		const codes = await Promise.all(runs.map((p) => new Promise((r) => p.on("exit", r))));
+		const s = new FileStore(dir);
+		const seqs = (await s.readEvents(0)).map((e) => e.seq);
+		const perPid = Object.values(Object.groupBy(await s.readEvents(0), (e) => e.pid)).map((l) => l.length);
+		rounds.push({ codes, seqs, perPid, rev: (await s.load()).rev, last: await s.lastSeq(), left: readdirSync(dir).filter((f) => f.startsWith(".lock")) });
+	}
+	check(
+		"six processes take over a dead owner's lock at once, three times: 30 commits each time, seq 1..30, none lost or doubled",
+		rounds.every(
+			(x) =>
+				x.codes.every((c) => c === 0) &&
+				show(x.seqs) === show(Array.from({ length: 30 }, (_, i) => i + 1)) &&
+				x.perPid.length === 6 &&
+				x.perPid.every((n) => n === 5) &&
+				x.rev === 30 &&
+				x.last === 30 &&
+				x.left.length === 0,
+		),
+		show(rounds),
+	);
+}
+{
+	// an empty .lock: only an older version leaves one (killed between creating it and writing its owner)
+	const s = fresh();
+	mkdirSync(s.dir, { recursive: true });
+	writeFileSync(`${s.dir}/.lock`, "");
+	const t0 = performance.now();
+	const r = await s.commit({ state: {}, events: [{ type: "x" }], at: "2026-12-10T09:00:00.000Z" });
+	const ms = performance.now() - t0;
+	check("an empty .lock, just made: the next commit takes it over in under a second", r.ok && ms < 1000 && !existsSync(`${s.dir}/.lock`), show({ r, ms }));
+}
+{
+	// a lock file is written whole, then linked into place: a process killed before the link leaves only its
+	// .lock.<pid>.tmp, which neither blocks nor stays
+	const s = fresh();
+	mkdirSync(s.dir, { recursive: true });
+	const dead = deadPid();
+	writeFileSync(`${s.dir}/.lock.${dead}.tmp`, JSON.stringify({ pid: dead, host: "h", token: "t" }));
+	writeFileSync(`${s.dir}/.lock.break.${dead}.tmp`, JSON.stringify({ pid: dead, host: "h", token: "t" }));
+	const t0 = performance.now();
+	const r = await s.commit({ state: {}, events: [{ type: "x" }], at: "2026-12-10T09:00:00.000Z" });
+	const ms = performance.now() - t0;
+	const left = readdirSync(s.dir).filter((f) => f.startsWith(".lock"));
+	check("a lock's tmp file left by a dead process: the commit does not wait, and removes it", r.ok && ms < 1000 && left.length === 0, show({ r, ms, left }));
+}
+{
+	// while four processes commit 150 times each, the .lock this process reads is never empty
+	const dir = `${T}/never-empty`;
+	mkdirSync(dir, { recursive: true });
+	const worker = `
+const { FileStore } = await import(${show(STORE_TS)});
+const s = new FileStore(${show(dir)});
+for (let i = 0; i < 150; i++) await s.commit({ state: {}, events: [{ type: "w" }], at: "2026-12-10T09:00:00.000Z" });`;
+	const runs = Array.from({ length: 4 }, () => spawn(process.execPath, ["--input-type=module", "-e", worker], { stdio: "inherit" }));
+	let done = 0;
+	const codes = runs.map(
+		(p) =>
+			new Promise((r) =>
+				p.on("exit", (c) => {
+					done++;
+					r(c);
+				}),
+			),
+	);
+	const seen = { reads: 0, empty: 0 };
+	while (done < runs.length) {
+		try {
+			if (readFileSync(`${dir}/.lock`, "utf8") === "") seen.empty++;
+			seen.reads++;
+		} catch {
+			// no lock right now
+		}
+		await new Promise((r) => setImmediate(r));
+	}
+	const c = await Promise.all(codes);
+	check("four processes commit 600 times: the .lock is never seen empty", c.every((x) => x === 0) && seen.reads > 0 && seen.empty === 0, show({ c, seen }));
+}
+{
+	// .lock.break: two processes find the same dead owner's lock. Both are held in beforeBreak, the moment
+	// just before removing it, for up to 500 ms, waiting for the other; the later one waits until the
+	// earlier one holds the new lock. With .lock.break only one of them ever gets there, so nobody waits for
+	// it and no two hold the lock at once. Without it both get there and the later one removes the new lock.
+	const rounds = [];
+	for (let round = 0; round < 3; round++) {
+		const dir = `${T}/break-${round}`;
+		const sync = `${dir}-sync`;
+		mkdirSync(sync, { recursive: true });
+		const h = holder(dir);
+		await h.held;
+		h.p.kill("SIGKILL");
+		await h.exited;
+		const startAt = Date.now() + 400;
+		const worker = `
+const { openSync, closeSync, readdirSync, readFileSync, unlinkSync, writeFileSync } = await import("node:fs");
+const { FileStore } = await import(${show(STORE_TS)});
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const dead = ${h.p.pid};
+const beforeBreak = () => {
+	writeFileSync(${show(sync)} + "/at-" + process.pid, "");
+	const end = Date.now() + 500;
+	let other;
+	while (!other && Date.now() < end) {
+		other = readdirSync(${show(sync)}).map((f) => Number(f.slice(3))).find((p) => p !== process.pid);
+		if (!other) pause(2);
+	}
+	if (other && process.pid > other) {
+		// the later one: wait until the earlier one holds the lock again
+		while (Date.now() < end) {
+			try {
+				if (JSON.parse(readFileSync(${show(dir)} + "/.lock", "utf8")).pid !== dead) break;
+			} catch {}
+			pause(2);
+		}
+	}
+};
+const s = new FileStore(${show(dir)}, { beforeBreak });
+while (Date.now() < ${startAt}) {}
+await s.withLock(() => {
+	try {
+		closeSync(openSync(${show(sync)} + "/held", "wx"));
+	} catch {
+		process.stdout.write("both\\n");
+		return;
+	}
+	pause(150);
+	unlinkSync(${show(sync)} + "/held");
+});`;
+		const runs = Array.from({ length: 2 }, () => spawn(process.execPath, ["--input-type=module", "-e", worker], { stdio: ["ignore", "pipe", "inherit"] }));
+		let out = "";
+		for (const p of runs) p.stdout.on("data", (d) => (out += d));
+		const codes = await Promise.all(runs.map((p) => new Promise((r) => p.on("exit", r))));
+		rounds.push({ codes, both: out.includes("both"), arrived: readdirSync(sync).filter((f) => f.startsWith("at-")).length });
+	}
+	check(
+		".lock.break: two processes held at the moment of removing the same dead lock, three times: only one ever gets there, never both hold it",
+		rounds.every((x) => x.codes.every((c) => c === 0) && !x.both && x.arrived === 1),
+		show(rounds),
+	);
+}
+{
+	// state.json.<pid>.tmp left by commits that were killed
+	const s = fresh();
+	await s.commit({ state: { v: 1 }, events: [], at: "2026-12-09T09:00:00.000Z" });
+	const dead = deadPid();
+	const alive = holder(`${T}/alive-${n}`);
+	await alive.held;
+	const tmp = (pid) => `${s.dir}/state.json.${pid}.tmp`;
+	for (const pid of [dead, process.pid, alive.p.pid]) writeFileSync(tmp(pid), "{ half");
+	await s.load();
+	const afterLoad = [dead, process.pid, alive.p.pid].map((pid) => existsSync(tmp(pid)));
+	writeFileSync(tmp(dead), "{ half");
+	await s.commit({ state: { v: 2 }, events: [], at: "2026-12-09T09:00:01.000Z" });
+	const afterCommit = readdirSync(s.dir).filter((f) => f.endsWith(".tmp"));
+	alive.p.kill("SIGKILL");
+	await alive.exited;
+	check(
+		"leftover .tmp files: load removes those of dead processes (not of one that is alive), commit removes them all",
+		show(afterLoad) === show([false, false, true]) && afterCommit.length === 0 && (await s.load()).state.v === 2,
+		show({ afterLoad, afterCommit }),
+	);
+}
+
+// ---- readEvents a chunk at a time -------------------------------------------------------------------------
+{
+	const small = new FileStore(`${T}/chunks`, { chunkBytes: 16 });
+	const lines = [];
+	for (let i = 1; i <= 60; i++) {
+		const r = await small.commit({ state: { i }, events: [{ type: "e", text: "字".repeat(i % 7) + "x".repeat((i * 13) % 50) }], at: "2026-12-09T09:00:00.000Z" });
+		lines.push(JSON.stringify(r.events[0]));
+	}
+	const longest = Math.max(...lines.map((l) => Buffer.byteLength(l) + 1));
+	const whole = readFileSync(`${small.dir}/events.jsonl`, "utf8");
+	const all = await small.readEvents(0);
+	const held = small.readStats.held;
+	check(
+		"readEvents with 16-byte chunks: the same events, lines split across chunks put back together, never more than a line and a chunk held",
+		show(all) === show(whole.split("\n").filter(Boolean).map((l) => JSON.parse(l))) && all.length === 60 && held <= longest + 16 && held < whole.length / 10,
+		show({ held, longest, size: whole.length }),
+	);
+	const firstTen = await small.readEvents(0, 10);
+	const nextTen = await small.readEvents(10, 10);
+	const read = small.readStats.bytes;
+	const tenBytes = lines.slice(10, 20).reduce((a, l) => a + Buffer.byteLength(l) + 1, 0);
+	check(
+		"readEvents goes on from where the last call stopped: the next ten read only their own bytes",
+		show(firstTen.map((e) => e.seq)) === show([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) && show(nextTen.map((e) => e.seq)) === show([11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) && read >= tenBytes && read < tenBytes + 16,
+		show({ read, tenBytes }),
+	);
+	await small.readEvents(0);
+	await small.commit({ state: {}, events: [{ type: "new1" }, { type: "new2" }], at: "2026-12-09T09:00:01.000Z" });
+	const fresh2 = await small.readEvents(60);
+	check(
+		"after new commits, readEvents(last seen) reads only the new events",
+		show(fresh2.map((e) => e.type)) === show(["new1", "new2"]) && small.readStats.bytes === Buffer.byteLength(readFileSync(`${small.dir}/events.jsonl`, "utf8")) - Buffer.byteLength(whole),
+		show({ bytes: small.readStats.bytes }),
+	);
+	const other = new FileStore(small.dir);
+	check(
+		"another store on the same files (no cursor yet) reads the same, and an earlier seq starts over",
+		show((await other.readEvents(58)).map((e) => e.seq)) === show([59, 60, 61, 62]) && show((await small.readEvents(3, 2)).map((e) => e.seq)) === show([4, 5]),
+	);
+}
+{
+	// a 40 MB events.jsonl: read with the default chunk size, never held whole
+	const dir = `${T}/big`;
+	mkdirSync(dir, { recursive: true });
+	const pad = "p".repeat(1000);
+	const count = 40_000;
+	const parts = [];
+	for (let i = 1; i <= count; i++) parts.push(`${JSON.stringify({ seq: i, ts: "2026-12-09T09:00:00.000Z", type: "big", pad })}\n`);
+	const text = parts.join("");
+	writeFileSync(`${dir}/events.jsonl`, text);
+	writeFileSync(`${dir}/state.json`, JSON.stringify({ rev: 1, seq: count, bytes: Buffer.byteLength(text), state: {} }));
+	const big = new FileStore(dir);
+	const tail = await big.readEvents(count - 2);
+	const held = big.readStats.held;
+	const read = big.readStats.bytes;
+	const allCount = (await big.readEvents(0)).length;
+	check(
+		"a 40 MB event file: readEvents reads it in 64 KiB chunks, holding at most a chunk and a line",
+		show(tail.map((e) => e.seq)) === show([count - 1, count]) && read === Buffer.byteLength(text) && held <= 64 * 1024 + 1100 && big.readStats.held <= 64 * 1024 + 1100 && allCount === count,
+		show({ held, read, allCount }),
+	);
+}
+
 // ---- confirmVia ----------------------------------------------------------------------------------------
 /** A pi ctx whose confirm answers `answer` and remembers what it showed (and the open asks at that moment). */
 function fakeCtx(answer, store, hasUI = true) {

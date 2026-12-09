@@ -40,6 +40,11 @@ const check = (name, cond, extra = "") => {
 	if (!cond) failures++;
 };
 const log = () => (existsSync(HCLOG) ? readFileSync(HCLOG, "utf8") : "");
+/** hcSend does not wait for hc (fire and forget): wait until the fake hc has logged `text`, at most 5 s. */
+const logged = async (text) => {
+	for (const end = Date.now() + 5000; !log().includes(text) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
+	return log().includes(text);
+};
 const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
 
 async function run(role, cwd, steps, { answers = [], ui = answers.length > 0, terminal } = {}) {
@@ -145,7 +150,7 @@ check("non-read-only command asks first", titles.includes("管理員要執行指
 check("dangerous command shows the rule's warning; denied", a1.dialogs[5]?.message.includes("⚠ 遞迴刪除檔案") && a1.results[10].isError, JSON.stringify(a1.dialogs[5]));
 check("reading credentials is refused", a1.results[11].isError, a1.results[11].text);
 check("own task folder needs no approval", existsSync(`${DIR}/RESULT.md`) && a1.dialogs.length === 6, String(a1.dialogs.length));
-check("delivered and reported to the dispatcher", log().includes(`hc send t1 [任務] ${ID}`) && log().includes("已交付"), log());
+check("delivered and reported to the dispatcher", (await logged(`hc send t1 [任務] ${ID}`)) && log().includes("已交付"), log());
 
 // 3. without a UI nothing changes -------------------------------------------------------------------
 const a2 = await run("admin", DIR, [call("write", { path: `${AGENT}/APPEND_SYSTEM.md`, content: "x" }), call("bash", { command: "touch ~/.pi/agent/x" })]);

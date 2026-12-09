@@ -47,6 +47,8 @@
 
 需求：Node 22.19 以上、git、GitHub CLI（`gh auth login`）。重複執行沒關係，會更新程式，保留你的設定、看板和記憶。
 
+**在另一台機器使用**：從 git clone 開始的完整步驟（前置需求、安裝、設定、確認、移除，以及不想全域安裝 pi 時怎麼做）見 [docs/install-elsewhere.md](docs/install-elsewhere.md)。`scripts/verify-fresh-install.sh` 會在暫存的 HOME 裡照著跑一次，`npm test` 也會跑。
+
 安裝時會先問模型來源（provider）：
 - **直接按 Enter（skip）**：不設定，所有角色都用 pi 自己的預設。第一次打開 pi 時用 `/login` 登入（例如 Claude 訂閱或 API key）、`/model` 選模型。
 - **`amazon-bedrock`**：會再問 AWS profile 和 region。
@@ -375,7 +377,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 668 項：provenflow 84 項，加上 test/run.sh 的 584 項（權限規則 107 項、設定檔 59 項、引擎介面 121 項、行為 297 項）
+npm test           # 720 項：provenflow 95 項，加上 test/run.sh 的 625 項（權限規則 107 項、設定檔 59 項、引擎介面 121 項、行為 338 項）
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
 ```
@@ -393,6 +395,7 @@ npm run lint:sh    # 需要 shellcheck
 | `verification` | 合約、需求檢查與證據、驗證背壓（預設無上限、提醒等待數量、設了上限才擋）、回退次數、實驗與殺掉、指標、IMPOSSIBLE、選配的 herdr layout 切換 |
 | `tasks` | 無專案任務：開任務、助理交付、收下、要求修改、殺掉，以及助理的權限範圍 |
 | `admin` | 管理員：啟動前確認、每個寫入的 diff 與核准、備份、不能碰的位置、唯讀指令判斷、沒有 UI 時全部擋下 |
+| `install-elsewhere` | `scripts/verify-fresh-install.sh`：在暫存的 HOME 裡從 git clone 照 [docs/install-elsewhere.md](docs/install-elsewhere.md) 安裝，`engine info` 有沒有 pi 都是 exit 0、protocol 1，缺 atrium.env 時 exit 6，uninstall，沒有寫到暫存資料夾以外，你的 `~/.pi` 前後相同 |
 | `baseline` | 現有行為的對照（給 provenflow 搬移時比對）：完整流程到 prod PR、殺掉、hook 被拒、背壓、無專案任務、多專案，六個情境各自比對事件序列、`engine status`、`engine board`、`engine req get`、看板 JSON 與工具回應，跟 `test/fixtures/baseline/` 逐位元組相同。時間用 `PI_ATRIUM_TEST_CLOCK` 固定；行為刻意改變時用 `BASELINE_UPDATE=1 npm test` 重新產生，再看 diff |
 
 `npm test` 會先用 `node --test` 跑 `packages/provenflow/test/`（流程核心的單元測試、儲存層一致性、golden 情境、邊界和 vendor 模擬），再跑上面這些。`npm run typecheck` 也涵蓋 `packages/provenflow`。

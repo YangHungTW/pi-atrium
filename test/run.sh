@@ -108,8 +108,12 @@ fi
 # macOS /bin/bash 3.2 reads non-ASCII bytes as part of a variable name: a variable written right
 # before a CJK character (e.g. "$var" then "、") turns into an unknown name and breaks under
 # set -u. Every variable right before non-ASCII text must be written ${var}.
+# perl, not grep -P: macOS grep has no -P, and an error there would read as "nothing found".
 printf '%-16s ' "shell-vars"
-if bad="$(grep -nP '\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]' install.sh uninstall.sh bin/* test/run.sh)"; then
+if ! bad="$(perl -ne 'print "$ARGV:$.: $_" if /\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]/; close ARGV if eof' install.sh uninstall.sh bin/* test/run.sh scripts/*.sh)"; then
+  echo "FAILED：perl 無法執行"
+  fail=1
+elif [ -n "$bad" ]; then
   echo "FAILED"
   echo "$bad" >&2
   fail=1
@@ -140,7 +144,7 @@ else
 fi
 
 # each test runs with HOME and the settings file in the test HOME
-for t in rules config engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store baseline; do
+for t in rules config engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store install-elsewhere baseline; do
   printf '%-16s ' "$t"
   if out="$(HOME="$PIKIT_TEST_HOME" PI_ATRIUM_CONFIG="$PIKIT_TEST_HOME/.pi/atrium.json" "$NODE_BIN" --experimental-strip-types --no-warnings "test/$t.test.mjs" 2>&1)"; then
     n="$(grep -c '^PASS' <<<"$out" || true)"
