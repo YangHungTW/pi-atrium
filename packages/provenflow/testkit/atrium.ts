@@ -10,7 +10,7 @@
  *
  * Time: atrium fixes the clock at 2026-01-01T00:00:00Z and moves it 10 s at each `do`.
  */
-import type { Actor } from "../src/types.ts";
+import type { Actor, FlowState } from "../src/types.ts";
 import type { GoldenScenario, GoldenStep } from "./golden.ts";
 
 /** Who is who in atrium's fixtures, as provenflow Actors. */
@@ -125,4 +125,35 @@ export function fromAtrium(fixture: unknown): GoldenScenario {
 /** The command types atrium's fixtures need that the core does not handle yet (given its COMMAND_TYPES). */
 export function missingCommands(known: readonly string[]): string[] {
 	return [...new Set(Object.values(ATRIUM_COMMANDS).map((c) => c.type))].filter((t) => !known.includes(t));
+}
+
+/**
+ * atrium's project(before, after), for what the core keeps so far: the rows atrium's recorder
+ * writes when a plan changes (test/flow-golden.test.ts, stateOf and rowOf), as a projector for
+ * runGolden. atrium's fixtures follow one plan, so the rows do not name it.
+ *
+ * - `plan`: the status, from null when the plan is new.
+ * - `landed`: whether it went into the checkout (Plan.landed), from null when the plan is new.
+ * - `land`: a land that did not go in, from the host's report (state.results): result, files and
+ *   checkoutUnchanged as the host reported them in data; result defaults to the outcome.
+ *
+ * Items, verify, gate and pr.* rows come with the rules that keep them (S5).
+ */
+export function projectAtrium(before: FlowState, after: FlowState): Record<string, unknown>[] {
+	const rows: Record<string, unknown>[] = [];
+	for (const [id, p] of Object.entries(after.plans)) {
+		const was = Object.hasOwn(before.plans, id) ? before.plans[id] : undefined;
+		if (was?.status !== p.status) rows.push({ on: "plan", from: was?.status ?? null, to: p.status });
+		const landed = Boolean(p.landed);
+		const wasLanded = was ? Boolean(was.landed) : null;
+		if (wasLanded !== landed) rows.push({ on: "landed", from: wasLanded, to: landed });
+	}
+	const known = new Set(before.results.map((r) => r.effectId));
+	for (const r of after.results) {
+		if (known.has(r.effectId) || r.kind !== "git.land" || r.outcome === "ok") continue;
+		const row: Record<string, unknown> = { on: "land", result: typeof r.data?.result === "string" ? r.data.result : r.outcome };
+		for (const k of ["files", "checkoutUnchanged"]) if (r.data && Object.hasOwn(r.data, k)) row[k] = r.data[k];
+		rows.push(row);
+	}
+	return rows;
 }

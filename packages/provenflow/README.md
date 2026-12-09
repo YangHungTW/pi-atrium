@@ -15,7 +15,7 @@ step(state, command, env: { now, newId }) → { state, events, effects, reply }
 
 ## 目前的範圍（骨架）
 
-已實作：確認（ask）的開、答、撤回，以及宿主依政策自動核准；effect 結果的回報；等你處理的事（attention）；等待數量（awaiting）；需求流程（`src/flow/`，見〈需求流程〉）。計畫（Plan，DAG）的規則之後再搬進來，型別已經先定好。
+已實作：確認（ask）的開、答、撤回，以及宿主依政策自動核准；effect 結果的回報，連同宿主帶的 data 一起記進 state；計畫的 land 結果（`landed` 欄位）；等你處理的事（attention）；等待數量（awaiting）；需求流程（`src/flow/`，見〈需求流程〉）。計畫（Plan，DAG）的其他規則（送出、核准、排程、gate）之後再搬進來（S5）。
 
 ## 規則（`test/boundary.test.ts` 會檢查）
 
@@ -42,7 +42,7 @@ step(state, command, env: { now, newId }) → { state, events, effects, reply }
 | awaiting | 等使用者的數量：等驗證的 PR，加上還沒回答的確認 |
 
 狀態值：
-- Plan：`proposed`、`running`、`gating`、`done`、`blocked`、`rejected`、`cancelled`、`landed`
+- Plan：`proposed`、`running`、`gating`、`done`、`blocked`、`rejected`、`cancelled`。**「已 land」不是狀態**，是 Plan 的 `landed` 欄位：land 成功或被拒之後，status 都仍然是 `done`（跟 atrium 的 `Plan.landed` 一樣）。
 - Item：`planned`、`queued`、`running`、`done`、`failed`、`blocked`、`cancelled`
 
 ## Command
@@ -72,11 +72,11 @@ step(state, command, env: { now, newId }) → { state, events, effects, reply }
 
 | type | 誰能送 | 說明 |
 |---|---|---|
-| `ask.open` | host | 開一個確認。`kind` 可以是 approve_plan、approve_gate_cmds、merge、kill、choice、free_text；另外帶 `title`、`detail`、`choices[{id, label, risk?, default?}]`、`allowNote?`、`subject?`、`autoPolicies?`、`deadlineMs?` |
+| `ask.open` | host | 開一個確認。`kind` 是 `CONFIRM_KINDS` 之一（見〈確認種類〉）；另外帶 `title`、`detail`、`choices[{id, label, risk?, default?}]`、`allowNote?`、`subject?`、`autoPolicies?`、`deadlineMs?` |
 | `ask.answer` | **只有 person** | 帶 `{ id, choice }`。free_text 改帶 `{ id, note }`，`allowNote` 的確認也可以附 `note` |
 | `ask.autoAnswer` | **只有 host** | 宿主依政策自己核准：帶 `{ id, choice, policy }`。只有確認在開啟時的 `autoPolicies` 列了這個 `policy` 才接受，否則回 `policy_not_allowed`。free_text 的確認不能自動回答 |
 | `ask.withdraw` | host | `reason` 只能是 `superseded`、`expired`、`cancelled` |
-| `effect.report` | host | 帶 `{ effectId, outcome: ok \| failed \| cancelled \| guard_denied, data?, reason? }` |
+| `effect.report` | host | 帶 `{ effectId, outcome: ok \| failed \| cancelled \| guard_denied, data?, reason? }`。`data` 要是物件，否則回 `bad_payload`；回報的內容會記進 `state.results`（見〈Effect〉） |
 | `attention.dismiss` | person | 清掉一筆通知（例如 guard_denied）。確認本身不能清，只能回答 |
 
 規則：
@@ -101,6 +101,7 @@ pi-atrium 協定 1 既有的事件（`docs/engine-protocol.md`），名稱和欄
 - `confirm.answered{ id, choice, by, note?, policy? }`：使用者回答時 `by` 是 person；宿主依政策自動核准時 `by` 是 host，並帶 `policy`
 - `dispatch.requested{ effectId, item, role, project, brief, readOnly }`：不帶路徑
 - `land.requested`
+- `plan.landed{ plan, effectId }`：宿主回報 `git.land` 成功；計畫的 status 不變
 - `plan.status`
 - `item.status`
 - `finding{ severity: info | warning | error, what, … }`
@@ -124,6 +125,13 @@ pi-atrium 協定 1 既有的事件（`docs/engine-protocol.md`），名稱和欄
 - 還沒回報的 effect 留在 `state.pending`。
 - `ask.person` 只能靠回答或撤回來關閉，不能用 `effect.report` 回報。
 - `failed` 會產生一筆 `finding`；`ok` 和 `cancelled` 只把它從 pending 移除，後續怎麼處理由發出這個 effect 的那部分規則決定。
+- **回報的內容記進 state**：每次被接受的 `effect.report`，都在 `state.results` 加一筆 `EffectResult{ effectId, kind, outcome, at, by, data?, reason?, plan?, subject? }`，`data` 是複本，跟宿主說的一樣。只留最近 `RESULTS_LIMIT`（200）筆，舊的在前。這樣宿主才知道的結果（land 被拒時擋住的檔案和 checkout 有沒有變、proof 的 exit、合併進去的 commit）也是 state 的一部分，projector 可以像其他變化一樣，用 `project(before, after)` 產生列（跟 atrium 的做法一致）。
+- **`git.land` 的結果記在計畫上**（計畫要在 `state.plans` 裡）：
+  - 不管成功或失敗，都記成計畫的 `lastLand`；
+  - `ok`：計畫多了 `landed{ at, by, effectId, commits }`（`commits` 取自 `data.commits` 裡的字串值），並送出 `plan.landed`；
+  - `failed`、`guard_denied`、`cancelled`：沒有 `landed`；
+  - 兩種情況計畫的 status 都不變，done 的計畫仍是 done。
+  - 宿主回報 land 被拒時，`data` 寫 `{ result: "refused", files, checkoutUnchanged }`，跟 atrium i 情境的那一列一樣。
 
 ## 儲存：`FlowStore`
 
@@ -171,7 +179,7 @@ lastSeq()
 - **宿主回報**：宿主才知道的結果（verify 和 gate 的 exit、合併衝突、land 被拒、GitHub 的回覆）寫成 `report` step。`effect` 寫 effect 的種類時，當下必須正好有一個那種 effect 在等，否則情境失敗；不確定時用 `effectId`。
 - id 由 runner 產生：`<prefix>-<n>`，每個 prefix 各自從 1 開始數，所以每次跑的結果都一樣。
 - 測試會逐一改動每個預期的事件、effect、reply 和 final，確認 runner 一定會失敗。
-- 目前有 4 個情境：`confirm-answered`、`confirm-auto-approved`、`confirm-withdrawn`、`guard-denied`。
+- 目前有 5 個情境：`confirm-answered`、`confirm-auto-approved`、`confirm-withdrawn`、`effect-data`、`guard-denied`。`effect-data`：回報的 data 記進 `state.results`，land 被拒和 land 成功之後計畫都仍是 done，成功時多了 `landed`。
 
 ### 對照 atrium 的 fixture
 
@@ -208,8 +216,38 @@ atrium 的 10 個 fixture（atrium main `c2627d0` 的 `test/fixtures/flow-golden
 
 另外還要：
 - 每組補上宿主的 `report` step，例如 verify、gate、合併、land 的結果。
-- atrium 提供 `project(before, after)`，產生 `plan`、`item`、`verify`、`land`、`pr.*` 這些列。
-- i 的 `{"on":"land","result":"refused",…}` 由宿主的守門決定，用 `report` 回報 `git.land` 失敗，再由 projector 從核心記下的結果產生。
+- atrium 的 `project(before, after)`，產生 `plan`、`item`、`verify`、`land`、`pr.*` 這些列。`testkit/atrium.ts` 的 `projectAtrium` 是它目前能做的部分：`plan`、`landed`，以及從 `state.results` 產生的 `land`。`item`、`verify`、`gate`、`pr.*` 等 S5 有了對應的規則再加。
+- i 的 `{"on":"land","result":"refused",…}` 由宿主的守門決定，用 `report` 回報 `git.land` 失敗（`data: { result: "refused", files, checkoutUnchanged }`），再由 projector 從核心記下的結果產生。`test/atrium.test.ts` 已經這樣跑 i 和 a 的 land 那一組：從一個 done 的計畫和等著的 `git.land` 開始，宿主回報後，`projectAtrium` 算出的列必須正好是 fixture 的那幾列（i：`land` refused；a：`landed` false → true），計畫仍是 done。`plan.land` 本身（使用者的 `do`）還要等 S5。
+
+## 確認種類（`CONFIRM_KINDS`）
+
+`ask.open` 的 `kind`。宿主用它決定怎麼顯示，atrium 也靠它把 pi-atrium 的確認畫成卡片。對照的是 pi-atrium main（`a75b4d2`）的 12 處 `ctx.ui.confirm`，以及 atrium 的卡片。
+
+| kind | 用途 | atrium | pi-atrium 的確認處 |
+|---|---|---|---|
+| `approve_plan` | 核准計畫（可以順便改 gate） | 核准計畫卡 | — |
+| `approve_gate_cmds` | 核准要執行的 gate 或檢查指令（第一次跑，或內容變了） | 核准計畫卡上改 gate | `extensions/lib/gate-core.ts:46` `approved()`：專案閘門指令和需求的檢查 |
+| `merge` | 合併 PR | 合併 PR 卡 | —（pi-atrium 不 merge，使用者在平台上 merge） |
+| `kill` | 殺掉需求或實驗 | 引擎協定的 `decide kill` | `extensions/board.ts:574` `req_kill` |
+| `open_pr` | push 並開某個環境的 PR | 合併計畫卡的 open pr | `extensions/board.ts:473` `open_pr` |
+| `verify_env` | 使用者說某個環境驗證過了，下一個環境的 PR 才解鎖 | 引擎協定的 `decide verify` | `extensions/board.ts:535` `req_verify` |
+| `approve_stage` | 核准流程裡的 `approve` 關卡（例如計畫） | 引擎協定的 `decide approve` | `extensions/board.ts:711` `stage_approve` |
+| `approve_flow` | 核准專案自己寫的 flow（第一次使用，或內容變了） | — | `extensions/lib/flow.ts:117` `approveFlow()` |
+| `run_hook` | 執行流程裡有風險的 hook 指令 | — | `extensions/board.ts:653` `stage_done` 的 hook 關卡 |
+| `choice` | 一般的選擇 | ask_user（有選項時） | — |
+| `free_text` | 自由回答，沒有選項 | ask_user | — |
+
+所以 pi-atrium 要改走核心的是 7 處（S3）：board.ts 的 473、535、574、653、711，lib/flow.ts:117，lib/gate-core.ts:46。
+
+**留在 pi-atrium、不走核心的 5 處**（這是推薦的做法，land 前可以改）：
+
+| 確認處 | 理由 |
+|---|---|
+| `extensions/permission-gate.ts:22` `ask()`：危險的 bash 或寫入 | 守的是 agent 這一次的工具呼叫，不是流程的決定。它在 `tool_call` 裡同步擋下，回答完就結束，沒有需求或計畫可以掛。atrium 同類的權限也是在終端機裡回答，不經過 hub。走核心會讓每次工具呼叫都進事件流。 |
+| `extensions/admin.ts:134` `approve()`：管理員的每個寫入和指令 | 理由同上：是管理員每次工具呼叫的守門。 |
+| `extensions/lib/providers.ts:102` `approvePlugin()`：自訂 PR 外掛第一次執行或內容變了 | 核准的是「要不要信任這個檔案（依 sha256）、讓它用使用者的憑證執行」，是宿主自己的信任設定，跟需求走到哪一步無關；atrium 沒有 PR 外掛（直接用 `gh`）。所以不另外加 `approve_plugin`。之後如果要讓 atrium 顯示，用 `choice` 就夠。 |
+| `extensions/memory.ts:141` `memory_propose`：寫進專案記憶 | pi-atrium 自己的記憶功能，不改變需求或計畫的狀態；atrium 的 `remember` 不需要確認。 |
+| `extensions/tasks.ts:96` `task_start`（kind=admin）：交給管理員 | 沒有專案的任務，不在需求流程裡；之後管理員的每個動作還會經過 `admin.ts` 的確認。 |
 
 ## 需求流程（`src/flow/`）：核心只回傳代碼
 
@@ -264,6 +302,45 @@ atrium 的 10 個 fixture（atrium main `c2627d0` 的 `test/fixtures/flow-golden
 `test/vendor.test.ts` 會模擬這個流程：把 `src/` 複製到沒有 node_modules 的暫存資料夾，分別在有 `type: module` 的 package.json 和完全沒有 package.json 兩種情況下，直接 import 並跑一次 step 和 commit。
 
 注意：Node 不會對 `node_modules` 裡的 `.ts` 做型別剝除（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`），所以要用複製的方式，不能當成 npm 套件安裝。
+
+## 對 atrium 的變更紀錄
+
+共用的型別和 export 有變更時記在這裡，atrium 更新 vendor 時照這份調整。新的在前。
+
+### S5a：land 結果記進核心、「已 land」改成另外的欄位、補齊確認種類
+
+- `PLAN_STATUSES`、`PlanStatus`：**拿掉 `landed`**。「已 land」改成 `Plan.landed`，land 之後 status 仍是 `done`（跟 atrium 的 `Plan.status` 和 `Plan.landed` 一致）。
+- 新增型別：
+  - `Plan{ id, status, landed?, lastLand? }`：目前只有 land 會動到它，其他欄位等 S5；
+  - `Landed{ at, by, effectId, commits }`；
+  - `EffectResult{ effectId, kind, outcome, at, by, data?, reason?, plan?, subject? }`。
+- `FlowState` 新增兩個必填欄位：`plans`（以 id 為 key）、`results`（最近的回報）。`initialState()` 給 `{}` 和 `[]`；`version` 仍是 1，之前存下來的 state 要補上這兩個欄位。
+- 新 export：`RESULTS_LIMIT`（200）。
+- `effect.report`：
+  - `data` 不是物件時回 `bad_payload`（`problem: "data must be an object"`），之前會照收；
+  - 每次被接受的回報都記進 `state.results`；
+  - `git.land` 的結果記在計畫的 `lastLand`，`ok` 時設 `landed`。
+- `FlowEvent` 新增 `plan.landed{ plan, effectId }`。
+- `CONFIRM_KINDS`、`ConfirmKind`：新增 `open_pr`、`verify_env`、`approve_stage`、`approve_flow`、`run_hook`（見〈確認種類〉）。原有的不變。
+- testkit：`testkit/atrium.ts` 新增 `projectAtrium(before, after)`。
+- golden：新增 `golden/effect-data.json`。
+
+### 去中文化（pi-atrium `58434d8`）：`src/flow/` 只回傳代碼
+
+`src/flow/` 從套件入口以 `flow` 匯出，所以以下都是 `flow.` 底下的名稱：
+
+- 拿掉：`STATUS_LABEL`（requirement.ts）、`renderFlow`（stages.ts，搬到 pi-atrium 的殼）、`daysUntil`（board.ts）。
+- 新增（`messages.ts`）：`FlowMessage`、`FlowMessageCode`、`StageNameMessage`、`FlowErrorMessage`、`BlockedMessage`、`Say`、`FLOW_MESSAGE_CODES`；board.ts 新增 `DaysLeft`。
+- 回傳值改成代碼：
+  - `stageName(s)`：`string` → `StageNameMessage`；
+  - `parseFlow(raw)` 的 `{ error }`：`string` → `FlowErrorMessage`；
+  - `blockedBy(r, stages, target)`：`string | undefined` → `BlockedMessage | undefined`。
+- 多了 `say` 參數，或時間改由宿主給：
+  - `pointTo(r, stages, say)`；
+  - `completeStage(r, stages, s, by, at, say, note?)`；
+  - `toEngineRequirement(r, projectFlow, say)`；
+  - `attention(reqs, daysLeft, say)`：原本是 `(reqs, now)`；
+  - `overdueExperiment(r, daysLeft)`：原本是 `(r, now)`。
 
 ## 開發
 

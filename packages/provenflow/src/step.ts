@@ -23,9 +23,11 @@ import {
 	type Command,
 	type Effect,
 	type EffectReportPayload,
+	type EffectResult,
 	type FlowEvent,
 	type FlowState,
 	OUTCOMES,
+	type Plan,
 	type Reply,
 	type StepEnv,
 	type StepResult,
@@ -35,6 +37,9 @@ import {
 
 /** How many cmdIds the state remembers for the noop rule. */
 export const SEEN_LIMIT = 500;
+
+/** How many of the host's reports on effects the state keeps (state.results). */
+export const RESULTS_LIMIT = 200;
 
 export function initialState(config: Partial<FlowState["config"]> = {}): FlowState {
 	return {
@@ -47,6 +52,8 @@ export function initialState(config: Partial<FlowState["config"]> = {}): FlowSta
 		awaitingPrs: [],
 		awaitingSent: 0,
 		seen: [],
+		plans: {},
+		results: [],
 	};
 }
 
@@ -236,13 +243,34 @@ function effectReport(state: FlowState, cmd: Command, env: StepEnv): Applied | R
 	if (!(OUTCOMES as readonly unknown[]).includes(p.outcome)) return { refused: "bad_outcome", detail: { outcome: p.outcome ?? null, outcomes: [...OUTCOMES] } };
 	if (typeof p.effectId !== "string" || !Object.hasOwn(state.pending, p.effectId)) return { refused: "unknown_effect", detail: { effectId: p.effectId } };
 	if (p.reason !== undefined && typeof p.reason !== "string") return { refused: "bad_payload", detail: { problem: "reason must be a string" } };
+	if (p.data !== undefined && !isObject(p.data)) return { refused: "bad_payload", detail: { problem: "data must be an object" } };
 	const effect = state.pending[p.effectId]!;
 	// An ask closes when the person answers or the host withdraws it, never by a report.
 	if (effect.kind === "ask.person") return { refused: "ask_effect", detail: { askId: effect.askId } };
 	const { [effect.effectId]: _done, ...pending } = state.pending;
-	const next: FlowState = { ...state, pending };
 	const data = { effectId: effect.effectId, outcome: p.outcome };
 	const subject = "subject" in effect ? (effect.subject as Subject) : undefined;
+	const plan = "plan" in effect ? effect.plan : undefined;
+	// What the host said is kept as it was said (a copy: the state shares nothing with the command).
+	const result: EffectResult = {
+		effectId: effect.effectId,
+		kind: effect.kind,
+		outcome: p.outcome,
+		at: env.now,
+		by: cmd.by,
+		...(p.data !== undefined ? { data: JSON.parse(JSON.stringify(p.data)) as Record<string, unknown> } : {}),
+		...(p.reason !== undefined ? { reason: p.reason } : {}),
+		...(plan !== undefined ? { plan } : {}),
+		...(subject ? { subject } : {}),
+	};
+	const landing = effect.kind === "git.land" && plan !== undefined && Object.hasOwn(state.plans, plan) ? landed(state.plans[plan]!, result) : undefined;
+	const next: FlowState = {
+		...state,
+		pending,
+		results: [...state.results, result].slice(-RESULTS_LIMIT),
+		...(landing && plan !== undefined ? { plans: { ...state.plans, [plan]: landing.plan } } : {}),
+	};
+	const landedEvents: FlowEvent[] = landing?.event ? [landing.event] : [];
 	switch (p.outcome) {
 		case "guard_denied": {
 			// Refused by the host's guard: the person decides what happens next. No retry.
@@ -268,8 +296,23 @@ function effectReport(state: FlowState, cmd: Command, env: StepEnv): Applied | R
 			};
 		default:
 			// ok, cancelled: what follows belongs to the part of the core that asked for the effect.
-			return { state: next, events: [], effects: [], data };
+			return { state: next, events: landedEvents, effects: [], data };
 	}
+}
+
+/**
+ * A report on a land of `plan`: kept as its last land; when it went in (ok), the plan is landed.
+ * Landing is a field, never a status: the plan stays done whether the land went in or was refused.
+ */
+function landed(plan: Plan, result: EffectResult): { plan: Plan; event?: FlowEvent } {
+	if (result.outcome !== "ok") return { plan: { ...plan, lastLand: result } };
+	const raw = result.data?.commits;
+	const commits: Record<string, string> = {};
+	if (isObject(raw)) for (const [repo, sha] of Object.entries(raw)) if (typeof sha === "string") commits[repo] = sha;
+	return {
+		plan: { ...plan, lastLand: result, landed: { at: result.at, by: result.by, effectId: result.effectId, commits } },
+		event: { type: "plan.landed", plan: plan.id, effectId: result.effectId },
+	};
 }
 
 function attentionDismiss(state: FlowState, cmd: Command, _env: StepEnv): Applied | Refused {

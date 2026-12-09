@@ -51,7 +51,24 @@ export interface Command<T extends string = string, P = unknown> {
 	payload: P;
 }
 
-export const CONFIRM_KINDS = ["approve_plan", "approve_gate_cmds", "merge", "kill", "choice", "free_text"] as const;
+/**
+ * What an ask is about (README, "Confirm kinds", says which confirm of each host uses which).
+ * atrium: approve_plan, approve_gate_cmds, merge. pi-atrium: open_pr, verify_env, kill, run_hook,
+ * approve_stage, approve_flow, approve_gate_cmds. Either host: choice, free_text.
+ */
+export const CONFIRM_KINDS = [
+	"approve_plan",
+	"approve_gate_cmds",
+	"merge",
+	"kill",
+	"open_pr",
+	"verify_env",
+	"approve_stage",
+	"approve_flow",
+	"run_hook",
+	"choice",
+	"free_text",
+] as const;
 export type ConfirmKind = (typeof CONFIRM_KINDS)[number];
 
 export interface Choice {
@@ -247,6 +264,8 @@ export type FlowEvent =
 	| { type: "usage"; model: string; tokens: number; cost: number; subject?: Subject }
 	| { type: "dispatch.requested"; effectId: string; item: string; role: string; project: string | null; brief: string; readOnly: boolean }
 	| { type: "land.requested"; effectId: string; plan: string }
+	/** The host reported its git.land ok: the plan's work is in the person's checkout. Its status stays done. */
+	| { type: "plan.landed"; plan: string; effectId: string }
 	| { type: "plan.status"; plan: string; from: PlanStatus | null; to: PlanStatus }
 	| { type: "item.status"; plan: string; item: string; from: ItemStatus | null; to: ItemStatus }
 	| { type: "finding"; severity: Severity; what: string; subject?: Subject; effectId?: string; note?: string };
@@ -257,7 +276,8 @@ export type StoredEvent = FlowEvent & { seq: number; ts: string };
 
 // ---- state -----------------------------------------------------------------------------------
 
-export const PLAN_STATUSES = ["proposed", "running", "gating", "done", "blocked", "rejected", "cancelled", "landed"] as const;
+/** Landed is not a status: a done plan stays done, landed or not (atrium: Plan.landed). */
+export const PLAN_STATUSES = ["proposed", "running", "gating", "done", "blocked", "rejected", "cancelled"] as const;
 export type PlanStatus = (typeof PLAN_STATUSES)[number];
 export const ITEM_STATUSES = ["planned", "queued", "running", "done", "failed", "blocked", "cancelled"] as const;
 export type ItemStatus = (typeof ITEM_STATUSES)[number];
@@ -274,6 +294,47 @@ export interface Ask {
 	/** Policies the host may answer it under; absent: the person only. */
 	autoPolicies?: string[];
 	askedAt: string;
+}
+
+/**
+ * What the host reported on an effect (effect.report), kept as it was said: what only the host
+ * knows (a land refused and the files in the way, an exit code, the commits that went in) is
+ * part of the state, so a projector can show it from (before, after) like any other change.
+ */
+export interface EffectResult {
+	effectId: string;
+	kind: EffectKind;
+	outcome: Outcome;
+	at: string;
+	by: Actor;
+	/** The report's data, as sent. */
+	data?: Record<string, unknown>;
+	reason?: string;
+	/** The plan the effect was for (git.integrate, git.land, gate.run). */
+	plan?: string;
+	subject?: Subject;
+}
+
+/** When and by which report a plan's work went into the person's checkout. */
+export interface Landed {
+	at: string;
+	by: Actor;
+	effectId: string;
+	/** The commit per repository, when the host reported them (data.commits). */
+	commits: Record<string, string>;
+}
+
+/**
+ * A plan, as far as the core keeps it so far. Its items and the rules that move it (submit,
+ * approve, schedule, gate) come with S5; until then hosts and tests place plans in the state.
+ */
+export interface Plan {
+	id: string;
+	status: PlanStatus;
+	/** Present once a land went in. Landing never changes the status. */
+	landed?: Landed;
+	/** The last report on a land of this plan, whatever its outcome. */
+	lastLand?: EffectResult;
 }
 
 /** A PR waiting on the person (one per requirement and environment). */
@@ -302,6 +363,10 @@ export interface FlowState {
 	awaitingSent: number;
 	/** Recent cmdIds that took effect, oldest first (bounded). */
 	seen: string[];
+	/** Plans, by id. */
+	plans: Record<string, Plan>;
+	/** The host's recent reports on effects, oldest first (bounded, RESULTS_LIMIT). */
+	results: EffectResult[];
 }
 
 // ---- step ------------------------------------------------------------------------------------

@@ -1,7 +1,8 @@
 // The rules of step() one by one; the golden scenarios cover the same ground as whole sequences.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { type Command, type FlowState, initialState, SEEN_LIMIT, type StepEnv, step } from "../src/index.ts";
+import { CONFIRM_KINDS, type Command, type FlowState, initialState, PLAN_STATUSES, RESULTS_LIMIT, SEEN_LIMIT, type StepEnv, step } from "../src/index.ts";
 
 const AT = "2026-12-08T09:00:00.000Z";
 function env(): StepEnv {
@@ -276,6 +277,71 @@ test("effect.report: failed is a finding, ok and cancelled just close it; an ask
 	const asked = withAsk();
 	const r = step(asked.state, cmd("effect.report", host, { effectId: "eff-1", outcome: "ok" }), asked.e);
 	assert.deepEqual(r.reply, { ok: false, code: "ask_effect", detail: { askId: "ask-1" } });
+});
+
+test("landed is not a plan status: a land, refused or gone in, leaves the plan done", () => {
+	assert.ok(!(PLAN_STATUSES as readonly string[]).includes("landed"));
+	const pending: FlowState["pending"] = { l1: { effectId: "l1", kind: "git.land", plan: "p" }, l2: { effectId: "l2", kind: "git.land", plan: "p" } };
+	const state = deepFreeze({ ...initialState(), plans: { p: { id: "p", status: "done" as const } }, pending });
+	const data = { result: "refused", files: ["README.md"], checkoutUnchanged: true };
+	const refused = step(state, cmd("effect.report", { kind: "host", name: "hub" }, { effectId: "l1", outcome: "failed", data, reason: "land_refused" }), env());
+	assert.equal(refused.reply.ok, true);
+	const p1 = refused.state.plans.p!;
+	assert.equal(p1.status, "done");
+	assert.equal(p1.landed, undefined);
+	assert.deepEqual(p1.lastLand, { effectId: "l1", kind: "git.land", outcome: "failed", at: AT, by: { kind: "host", name: "hub" }, data, reason: "land_refused", plan: "p" });
+	assert.ok(!refused.events.some((e) => e.type === "plan.landed"));
+	// the same plan landed later
+	const went = step(refused.state, cmd("effect.report", { kind: "host", name: "hub" }, { effectId: "l2", outcome: "ok", data: { commits: { "/r": "abc", bad: 7 } } }), env());
+	const p2 = went.state.plans.p!;
+	assert.equal(p2.status, "done");
+	assert.deepEqual(p2.landed, { at: AT, by: { kind: "host", name: "hub" }, effectId: "l2", commits: { "/r": "abc" } });
+	assert.deepEqual(went.events, [{ type: "plan.landed", plan: "p", effectId: "l2" }]);
+	// a land of a plan the core does not keep is recorded, and moves no plan
+	const stray = step({ ...initialState(), pending: { l3: { effectId: "l3", kind: "git.land", plan: "other" } } }, cmd("effect.report", host, { effectId: "l3", outcome: "ok" }), env());
+	assert.deepEqual([stray.state.plans, stray.events, stray.state.results.map((r) => r.effectId)], [{}, [], ["l3"]]);
+});
+
+test("effect.report: data is kept in state.results as a copy, bounded; data that is not an object is refused", () => {
+	const pending: FlowState["pending"] = { a: { effectId: "a", kind: "proof.run", subject: { project: "shop" }, command: "npm test" } };
+	const state = deepFreeze({ ...initialState(), pending });
+	for (const data of [[1], "x", 3, null]) {
+		const r = step(state, cmd("effect.report", host, { effectId: "a", outcome: "ok", data }), env());
+		assert.deepEqual(r.reply, { ok: false, code: "bad_payload", detail: { problem: "data must be an object" } }, JSON.stringify(data));
+		assert.equal(r.state, state);
+	}
+	const data = { exit: 0, out: { lines: ["ok"] } };
+	const r = step(state, cmd("effect.report", host, { effectId: "a", outcome: "ok", data }), env());
+	assert.deepEqual(r.state.results, [{ effectId: "a", kind: "proof.run", outcome: "ok", at: AT, by: host, data, subject: { project: "shop" } }]);
+	data.out.lines.push("changed by the host afterwards");
+	assert.deepEqual(r.state.results[0]!.data, { exit: 0, out: { lines: ["ok"] } });
+	// without data or reason: neither key
+	const bare = step(state, cmd("effect.report", host, { effectId: "a", outcome: "cancelled" }), env());
+	assert.deepEqual(Object.keys(bare.state.results[0]!).sort(), ["at", "by", "effectId", "kind", "outcome", "subject"]);
+	// only the last RESULTS_LIMIT are kept, oldest first
+	let s: FlowState = initialState();
+	for (let i = 0; i < RESULTS_LIMIT + 3; i++) {
+		s = { ...s, pending: { [`e${i}`]: { effectId: `e${i}`, kind: "notify", to: "owner", code: "x" } } };
+		s = step(s, cmd("effect.report", host, { effectId: `e${i}`, outcome: "ok" }), env()).state;
+	}
+	assert.equal(s.results.length, RESULTS_LIMIT);
+	assert.deepEqual([s.results[0]!.effectId, s.results.at(-1)!.effectId], ["e3", `e${RESULTS_LIMIT + 2}`]);
+});
+
+test("the confirm kinds pi-atrium needs are accepted by ask.open", () => {
+	for (const kind of ["open_pr", "verify_env", "kill", "run_hook", "approve_stage", "approve_flow", "approve_gate_cmds"]) {
+		assert.ok((CONFIRM_KINDS as readonly string[]).includes(kind), kind);
+		const r = step(initialState(), open({ kind }), env());
+		assert.equal(r.reply.ok, true, kind);
+		assert.equal(r.state.asks["ask-1"]!.kind, kind);
+	}
+	assert.deepEqual(step(initialState(), open({ kind: "approve_plugin" }), env()).reply, { ok: false, code: "bad_payload", detail: { problem: "kind" } });
+});
+
+test("the README gives every confirm kind its row: what it is for and which confirm uses it", () => {
+	const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+	const section = readme.slice(readme.indexOf("## 確認種類"), readme.indexOf("## 需求流程"));
+	for (const kind of CONFIRM_KINDS) assert.match(section, new RegExp(`^\\| \`${kind}\` \\| [^|]+ \\| [^|]+ \\| [^|]+ \\|$`, "m"), kind);
 });
 
 test("attention is the full list with a rising rev, sent only when it changes", () => {

@@ -15,7 +15,7 @@ const core: GoldenCore = { step, initialState, makeStore: () => new MemoryStore(
 const fails = async (s: GoldenScenario, core2: GoldenCore = core) => assert.rejects(runGolden(s, core2), assert.AssertionError);
 
 test("the scenarios are there", () => {
-	assert.deepEqual(files, ["confirm-answered.json", "confirm-auto-approved.json", "confirm-withdrawn.json", "guard-denied.json"]);
+	assert.deepEqual(files, ["confirm-answered.json", "confirm-auto-approved.json", "confirm-withdrawn.json", "effect-data.json", "guard-denied.json"]);
 });
 
 for (const f of files) {

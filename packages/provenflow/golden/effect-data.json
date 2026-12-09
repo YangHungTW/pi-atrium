@@ -1,0 +1,81 @@
+{
+  "format": 2,
+  "name": "effect-data",
+  "description": "宿主用 effect.report 回報的結果（含 data）記進 state.results。land 被拒時，計畫仍是 done、沒有 landed，被拒的檔案和 checkout 沒變都記下來；land 成功時，計畫多了 landed 欄位（status 仍是 done）並送出 plan.landed。data 不是物件就拒絕，什麼都不記。",
+  "given": {
+    "config": { "maxAwaiting": null },
+    "state": {
+      "plans": { "plan-1": { "id": "plan-1", "status": "done" } },
+      "pending": {
+        "eff-1": { "effectId": "eff-1", "kind": "git.land", "plan": "plan-1" },
+        "eff-2": { "effectId": "eff-2", "kind": "git.land", "plan": "plan-1" },
+        "eff-3": { "effectId": "eff-3", "kind": "proof.run", "subject": { "plan": "plan-1", "item": "w1" }, "command": "npm test" }
+      }
+    }
+  },
+  "steps": [
+    {
+      "at": "2026-12-09T10:00:00.000Z",
+      "note": "land refused by the host: the checkout moved on the same lines",
+      "cmd": {
+        "type": "effect.report", "cmdId": "d1", "by": { "kind": "host", "name": "hub" },
+        "payload": { "effectId": "eff-1", "outcome": "failed", "data": { "result": "refused", "files": ["README.md"], "checkoutUnchanged": true }, "reason": "land_refused" }
+      },
+      "reply": { "ok": true, "data": { "effectId": "eff-1", "outcome": "failed" } },
+      "events": [{ "seq": 1, "type": "finding", "severity": "error", "what": "effect_failed", "effectId": "eff-1", "note": "land_refused" }],
+      "effects": []
+    },
+    {
+      "at": "2026-12-09T10:00:05.000Z",
+      "note": "data must be an object: refused, nothing recorded",
+      "cmd": {
+        "type": "effect.report", "cmdId": "d2", "by": { "kind": "host", "name": "hub" },
+        "payload": { "effectId": "eff-2", "outcome": "ok", "data": ["not", "an", "object"] }
+      },
+      "reply": { "ok": false, "code": "bad_payload" },
+      "events": [],
+      "effects": []
+    },
+    {
+      "at": "2026-12-09T10:01:00.000Z",
+      "note": "land again, now it goes in: landed is a field of the plan, its status stays done",
+      "cmd": {
+        "type": "effect.report", "cmdId": "d3", "by": { "kind": "host", "name": "hub" },
+        "payload": { "effectId": "eff-2", "outcome": "ok", "data": { "commits": { "/work/shop": "4b8e1f2" } } }
+      },
+      "reply": { "ok": true, "data": { "effectId": "eff-2", "outcome": "ok" } },
+      "events": [{ "seq": 2, "type": "plan.landed", "plan": "plan-1", "effectId": "eff-2" }],
+      "effects": []
+    },
+    {
+      "at": "2026-12-09T10:02:00.000Z",
+      "note": "any effect's data is kept, e.g. a proof's exit code",
+      "cmd": {
+        "type": "effect.report", "cmdId": "d4", "by": { "kind": "host", "name": "hub:verify" },
+        "payload": { "effectId": "eff-3", "outcome": "ok", "data": { "exit": 0 } }
+      },
+      "reply": { "ok": true, "data": { "effectId": "eff-3", "outcome": "ok" } },
+      "events": [],
+      "effects": []
+    }
+  ],
+  "final": {
+    "state": {
+      "pending": {},
+      "plans": {
+        "plan-1": {
+          "id": "plan-1",
+          "status": "done",
+          "landed": { "at": "2026-12-09T10:01:00.000Z", "by": { "kind": "host", "name": "hub" }, "effectId": "eff-2", "commits": { "/work/shop": "4b8e1f2" } },
+          "lastLand": { "effectId": "eff-2", "kind": "git.land", "outcome": "ok", "at": "2026-12-09T10:01:00.000Z", "by": { "kind": "host", "name": "hub" }, "data": { "commits": { "/work/shop": "4b8e1f2" } }, "plan": "plan-1" }
+        }
+      },
+      "results": [
+        { "effectId": "eff-1", "kind": "git.land", "outcome": "failed", "at": "2026-12-09T10:00:00.000Z", "by": { "kind": "host", "name": "hub" }, "data": { "result": "refused", "files": ["README.md"], "checkoutUnchanged": true }, "reason": "land_refused", "plan": "plan-1" },
+        { "effectId": "eff-2", "kind": "git.land", "outcome": "ok", "at": "2026-12-09T10:01:00.000Z", "by": { "kind": "host", "name": "hub" }, "data": { "commits": { "/work/shop": "4b8e1f2" } }, "plan": "plan-1" },
+        { "effectId": "eff-3", "kind": "proof.run", "outcome": "ok", "at": "2026-12-09T10:02:00.000Z", "by": { "kind": "host", "name": "hub:verify" }, "data": { "exit": 0 }, "subject": { "plan": "plan-1", "item": "w1" } }
+      ]
+    },
+    "lastSeq": 2
+  }
+}

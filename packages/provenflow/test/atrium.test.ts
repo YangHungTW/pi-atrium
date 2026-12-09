@@ -4,9 +4,9 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { COMMAND_TYPES } from "../src/index.ts";
-import { ATRIUM_ACTORS, ATRIUM_COMMANDS, fromAtrium, missingCommands } from "../testkit/atrium.ts";
-import { validateScenario } from "../testkit/golden.ts";
+import { COMMAND_TYPES, type FlowState, initialState, MemoryStore, step } from "../src/index.ts";
+import { ATRIUM_ACTORS, ATRIUM_COMMANDS, fromAtrium, missingCommands, projectAtrium } from "../testkit/atrium.ts";
+import { type GoldenReport, type GoldenScenario, type GoldenStep, runGolden, validateScenario } from "../testkit/golden.ts";
 
 const DIR = new URL("./fixtures/atrium/", import.meta.url);
 const files = readdirSync(DIR).filter((f) => f.endsWith(".json")).sort();
@@ -96,4 +96,54 @@ test("what the core still lacks to run them: these command types", () => {
 	assert.deepEqual(missingCommands(COMMAND_TYPES), STILL_MISSING);
 	const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
 	for (const t of STILL_MISSING) assert.ok(readme.includes(`\`${t}\``), `README lists ${t}`);
+});
+
+// ---- the land group, with atrium's projector ---------------------------------------------------------
+// plan.land (the user's `do`) comes with S5; what the core keeps already is the host's report on the
+// git.land it asks for. So the group runs from a done plan with that effect pending: the host reports,
+// and projectAtrium must give exactly the group's rows from atrium's fixture.
+
+const withAtrium = { step, initialState, makeStore: () => new MemoryStore(), project: projectAtrium };
+const landGroup = (f: string): GoldenStep => {
+	const s = fromAtrium(raw(f)).steps.find((x) => x.group?.endsWith(":land"));
+	assert.ok(s, `${f} has a land group`);
+	return s;
+};
+const landScenario = (f: string, report: GoldenReport, changes = landGroup(f).changes): GoldenScenario => {
+	const g = landGroup(f);
+	return {
+		format: 2,
+		name: `${f}, land group`,
+		given: { state: { plans: { plan: { id: "plan", status: "done" } }, pending: { "eff-1": { effectId: "eff-1", kind: "git.land", plan: "plan" } } } },
+		steps: [{ at: g.at, group: g.group, report, ...(changes ? { changes } : {}) }],
+		final: { state: { plans: { plan: { id: "plan", status: "done" } } } },
+	};
+};
+const refused = { effect: "git.land", outcome: "failed", reason: "land_refused", data: { result: "refused", files: ["README.md"], checkoutUnchanged: true } };
+
+test("i: the land group's row comes from the host's report: result refused, its files, the checkout unchanged; the plan stays done", async () => {
+	assert.deepEqual(landGroup("i-land-conflict.json").changes, [{ on: "land", result: "refused", files: ["README.md"], checkoutUnchanged: true }]);
+	await runGolden(landScenario("i-land-conflict.json", refused), withAtrium);
+	// what the host said is what the row shows: other files, or a moved checkout, do not pass
+	for (const data of [{ ...refused.data, files: ["A.md"] }, { ...refused.data, checkoutUnchanged: false }]) {
+		await assert.rejects(runGolden(landScenario("i-land-conflict.json", { ...refused, data }), withAtrium), assert.AssertionError);
+	}
+	// and a land that went in is no refusal
+	await assert.rejects(runGolden(landScenario("i-land-conflict.json", { effect: "git.land", outcome: "ok" }), withAtrium), assert.AssertionError);
+});
+
+test("a: a land that goes in is the row landed false -> true, and nothing else; the plan stays done", async () => {
+	assert.deepEqual(landGroup("a-happy.json").changes, [{ on: "landed", from: false, to: true }]);
+	await runGolden(landScenario("a-happy.json", { effect: "git.land", outcome: "ok", data: { commits: { "/work/demo": "1a2b3c4" } } }), withAtrium);
+	await assert.rejects(runGolden(landScenario("a-happy.json", refused), withAtrium), assert.AssertionError);
+});
+
+test("projectAtrium: a new plan starts from null, as atrium's recorder writes it", () => {
+	const before = initialState();
+	const after: FlowState = { ...before, plans: { plan: { id: "plan", status: "proposed" } } };
+	assert.deepEqual(projectAtrium(before, after), [
+		{ on: "plan", from: null, to: "proposed" },
+		{ on: "landed", from: null, to: false },
+	]);
+	assert.deepEqual(projectAtrium(after, after), []);
 });
