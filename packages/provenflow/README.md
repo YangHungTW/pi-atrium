@@ -221,33 +221,33 @@ atrium 的 10 個 fixture（atrium main `c2627d0` 的 `test/fixtures/flow-golden
 
 ## 確認種類（`CONFIRM_KINDS`）
 
-`ask.open` 的 `kind`。宿主用它決定怎麼顯示，atrium 也靠它把 pi-atrium 的確認畫成卡片。對照的是 pi-atrium main（`a75b4d2`）的 12 處 `ctx.ui.confirm`，以及 atrium 的卡片。
+`ask.open` 的 `kind`。宿主用它決定怎麼顯示，atrium 也靠它把 pi-atrium 的確認畫成卡片。對照的是 pi-atrium main（`a75b4d2`）的 12 處 `ctx.ui.confirm`，以及 atrium 的卡片。S3 之後表裡的 7 處都經過 `extensions/lib/ask-bridge.ts` 的 `confirmVia`。
 
 | kind | 用途 | atrium | pi-atrium 的確認處 |
 |---|---|---|---|
 | `approve_plan` | 核准計畫（可以順便改 gate） | 核准計畫卡 | — |
-| `approve_gate_cmds` | 核准要執行的 gate 或檢查指令（第一次跑，或內容變了） | 核准計畫卡上改 gate | `extensions/lib/gate-core.ts:46` `approved()`：專案閘門指令和需求的檢查 |
+| `approve_gate_cmds` | 核准要執行的 gate 或檢查指令（第一次跑，或內容變了） | 核准計畫卡上改 gate | `extensions/lib/gate-core.ts` `approved()`：專案閘門指令和需求的檢查 |
 | `merge` | 合併 PR | 合併 PR 卡 | —（pi-atrium 不 merge，使用者在平台上 merge） |
-| `kill` | 殺掉需求或實驗 | 引擎協定的 `decide kill` | `extensions/board.ts:574` `req_kill` |
-| `open_pr` | push 並開某個環境的 PR | 合併計畫卡的 open pr | `extensions/board.ts:473` `open_pr` |
-| `verify_env` | 使用者說某個環境驗證過了，下一個環境的 PR 才解鎖 | 引擎協定的 `decide verify` | `extensions/board.ts:535` `req_verify` |
-| `approve_stage` | 核准流程裡的 `approve` 關卡（例如計畫） | 引擎協定的 `decide approve` | `extensions/board.ts:711` `stage_approve` |
-| `approve_flow` | 核准專案自己寫的 flow（第一次使用，或內容變了） | — | `extensions/lib/flow.ts:117` `approveFlow()` |
-| `run_hook` | 執行流程裡有風險的 hook 指令 | — | `extensions/board.ts:653` `stage_done` 的 hook 關卡 |
+| `kill` | 殺掉需求或實驗 | 引擎協定的 `decide kill` | `extensions/board.ts` `req_kill` |
+| `open_pr` | push 並開某個環境的 PR | 合併計畫卡的 open pr | `extensions/board.ts` `open_pr` |
+| `verify_env` | 使用者說某個環境驗證過了，下一個環境的 PR 才解鎖 | 引擎協定的 `decide verify` | `extensions/board.ts` `req_verify` |
+| `approve_stage` | 核准流程裡的 `approve` 關卡（例如計畫） | 引擎協定的 `decide approve` | `extensions/board.ts` `stage_approve` |
+| `approve_flow` | 核准專案自己寫的 flow（第一次使用，或內容變了） | — | `extensions/lib/flow.ts` `approveFlow()` |
+| `run_hook` | 執行流程裡有風險的 hook 指令 | — | `extensions/board.ts` `stage_done` 的 hook 關卡 |
 | `choice` | 一般的選擇 | ask_user（有選項時） | — |
 | `free_text` | 自由回答，沒有選項 | ask_user | — |
 
-所以 pi-atrium 要改走核心的是 7 處（S3）：board.ts 的 473、535、574、653、711，lib/flow.ts:117，lib/gate-core.ts:46。
+pi-atrium 走核心的是這 7 處（S3 已完成）：board.ts 的 `open_pr`、`req_verify`、`req_kill`、`stage_done` 的 hook、`stage_approve`，`lib/flow.ts` 的 `approveFlow()`，`lib/gate-core.ts` 的 `approved()`。每一處都先 `ask.open`（帶 `kind`、`subject`；有政策的帶 `autoPolicies`：`open_pr` 是 `auto-staging-pr`，`approve_stage` 和 `verify_env` 是 `single-confirm`，`approve_gate_cmds` 是 `gate-cmds-with-plan`）。政策成立時由宿主送 `ask.autoAnswer`，否則跳 pi 的視窗，再用 `ask.answer` 記下使用者的回答。政策的回答要核心接受、而且寫進 store 才算數；store 寫不進去或核心拒絕時，改成問使用者。
 
-**留在 pi-atrium、不走核心的 5 處**（這是推薦的做法，land 前可以改）：
+**留在 pi-atrium、不走核心的 5 處**（S3 照這樣做了）：它們是 pi 本身的權限和管理確認，不是流程裡的決定，沒有需求或計畫可以掛，所以仍然直接用 `ctx.ui.confirm`。
 
 | 確認處 | 理由 |
 |---|---|
-| `extensions/permission-gate.ts:22` `ask()`：危險的 bash 或寫入 | 守的是 agent 這一次的工具呼叫，不是流程的決定。它在 `tool_call` 裡同步擋下，回答完就結束，沒有需求或計畫可以掛。atrium 同類的權限也是在終端機裡回答，不經過 hub。走核心會讓每次工具呼叫都進事件流。 |
-| `extensions/admin.ts:134` `approve()`：管理員的每個寫入和指令 | 理由同上：是管理員每次工具呼叫的守門。 |
-| `extensions/lib/providers.ts:102` `approvePlugin()`：自訂 PR 外掛第一次執行或內容變了 | 核准的是「要不要信任這個檔案（依 sha256）、讓它用使用者的憑證執行」，是宿主自己的信任設定，跟需求走到哪一步無關；atrium 沒有 PR 外掛（直接用 `gh`）。所以不另外加 `approve_plugin`。之後如果要讓 atrium 顯示，用 `choice` 就夠。 |
-| `extensions/memory.ts:141` `memory_propose`：寫進專案記憶 | pi-atrium 自己的記憶功能，不改變需求或計畫的狀態；atrium 的 `remember` 不需要確認。 |
-| `extensions/tasks.ts:96` `task_start`（kind=admin）：交給管理員 | 沒有專案的任務，不在需求流程裡；之後管理員的每個動作還會經過 `admin.ts` 的確認。 |
+| `extensions/permission-gate.ts` `ask()`：危險的 bash 或寫入 | 守的是 agent 這一次的工具呼叫，不是流程的決定。它在 `tool_call` 裡同步擋下，回答完就結束，沒有需求或計畫可以掛。atrium 同類的權限也是在終端機裡回答，不經過 hub。走核心會讓每次工具呼叫都進事件流。 |
+| `extensions/admin.ts` `approve()`：管理員的每個寫入和指令 | 理由同上：是管理員每次工具呼叫的守門。 |
+| `extensions/lib/providers.ts` `approvePlugin()`：自訂 PR 外掛第一次執行或內容變了 | 核准的是「要不要信任這個檔案（依 sha256）、讓它用使用者的憑證執行」，是宿主自己的信任設定，跟需求走到哪一步無關；atrium 沒有 PR 外掛（直接用 `gh`）。所以不另外加 `approve_plugin`。之後如果要讓 atrium 顯示，用 `choice` 就夠。 |
+| `extensions/memory.ts` `memory_propose`：寫進專案記憶 | pi-atrium 自己的記憶功能，不改變需求或計畫的狀態；atrium 的 `remember` 不需要確認。 |
+| `extensions/tasks.ts` `task_start`（kind=admin）：交給管理員 | 沒有專案的任務，不在需求流程裡；之後管理員的每個動作還會經過 `admin.ts` 的確認。 |
 
 ## 需求流程（`src/flow/`）：核心只回傳代碼
 
@@ -306,6 +306,11 @@ atrium 的 10 個 fixture（atrium main `c2627d0` 的 `test/fixtures/flow-golden
 ## 對 atrium 的變更紀錄
 
 共用的型別和 export 有變更時記在這裡，atrium 更新 vendor 時照這份調整。新的在前。
+
+### S3：pi-atrium 的 7 處確認改走核心
+
+- 型別、export 和行為都沒有變，atrium 不用調整。pi-atrium 只用了已有的 `ask.open`（`autoPolicies`）、`ask.answer`、`ask.autoAnswer`（見〈確認種類〉）。
+- `src/flow/stages.ts` 開頭註解的 flow 範例，`"label": "計畫"` 改成 `"label": "Plan"`：`src/` 連註解也不留中文，`grep -rnP '[\x{4e00}-\x{9fff}]' src` 沒有輸出。
 
 ### S5a：land 結果記進核心、「已 land」改成另外的欄位、補齊確認種類
 

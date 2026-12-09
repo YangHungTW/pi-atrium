@@ -68,6 +68,9 @@ export interface ConfirmViaResult {
 
 type ConfirmCtx = { hasUI: boolean; ui: Pick<ExtensionContext["ui"], "confirm"> };
 
+/** For a caller with no pi ctx at all: like a session without a UI, the ask is recorded and waits. */
+export const NO_UI: ConfirmCtx = { hasUI: false, ui: { confirm: async () => false } };
+
 /** A new FileStore each time: it reads where the data directory is now (the constructor touches no file). */
 const storeOf = (o?: { store?: FlowStore }) => o?.store ?? new FileStore();
 

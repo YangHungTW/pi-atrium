@@ -1,5 +1,5 @@
-// board.ts's 5 confirms go through provenflow (lib/ask-bridge.ts confirmVia): open_pr, verify_env, kill,
-// run_hook, approve_stage. Each one is in the flow store as confirm.asked (its kind) and confirm.answered:
+// The 7 confirms that go through provenflow (lib/ask-bridge.ts confirmVia): board.ts's open_pr, verify_env,
+// kill, run_hook, approve_stage, lib/flow.ts's approve_flow and lib/gate-core.ts's approve_gate_cmds. Each one is in the flow store as confirm.asked (its kind) and confirm.answered:
 // by the person from the dialog, or by the host under a policy the ask declared (autoPolicies). A policy
 // passes only once the core took its answer: when the flow store cannot be written, or the core refuses,
 // the person is asked as before, and nothing passes without their yes.
@@ -127,9 +127,12 @@ const flowEvents = () => {
 		return [];
 	}
 };
+/** The two confirms a board tool may run into on the way (the flow's approval, the gate's commands). */
+const ON_THE_WAY = ["approve_flow", "approve_gate_cmds"];
 /**
  * Run `fn`, then the confirms it left in the flow store: one per confirm.asked, in order, with its answer
- * (undefined while it waits): { kind, title, subject, autoPolicies, choice, by, policy }.
+ * (undefined while it waits): { kind, title, subject, autoPolicies, choice, by, policy }. confirms: those
+ * of the tool's own (not ON_THE_WAY); all: every one.
  */
 async function confirmsOf(fn) {
 	const before = flowEvents().length;
@@ -141,9 +144,10 @@ async function confirmsOf(fn) {
 			const ans = evs.find((e) => e.type === "confirm.answered" && e.id === a.id);
 			return { kind: a.kind, title: a.title, subject: a.subject, autoPolicies: a.autoPolicies, choice: ans?.choice, by: ans?.by, policy: ans?.policy };
 		});
-	return { ...out, confirms };
+	return { ...out, confirms: confirms.filter((c) => !ON_THE_WAY.includes(c.kind)), all: confirms };
 }
 const byPerson = (c, kind, choice) => c?.kind === kind && c.choice === choice && show(c.by) === show({ kind: "person" }) && c.policy === undefined;
+const gateApproved = () => (existsSync(`${DATA}/atrium-state/gate-approvals.json`) ? readFileSync(`${DATA}/atrium-state/gate-approvals.json`, "utf8") : "");
 const byPolicy = (c, kind, policy) => c?.kind === kind && c.choice === APPROVE && show(c.by) === show({ kind: "host", name: "pi-atrium" }) && c.policy === policy && show(c.autoPolicies) === show([policy]);
 /** The flow store cannot be written: its directory is a file. */
 function breakStore() {
@@ -176,7 +180,14 @@ const pr = (id, env) => call("open_pr", { id, env, title: id, body: "b" });
 // 1. the defaults: each kind agreed, refused, and passed under its policy --------------------------------
 await run("dispatcher", ROOT, [call("board", {})], { terminal: "t1" });
 const A = "20261210-cart";
-await run("owner", SHOP, plan(A, "購物車"), { answers: [true], terminal: "t2" });
+const f1 = await confirmsOf(() => run("owner", SHOP, plan(A, "購物車"), { answers: [true], terminal: "t2" }));
+check(
+	"approve_flow agreed: the dialog as before, answered approve by the person, no policy declared",
+	show(f1.titles) === show(["第一次使用這個專案的流程，要允許嗎？"]) && show(f1.asked[0].opts) === show({ blockedKind: "permission" }) && f1.all.length === 1 &&
+		byPerson(f1.all[0], "approve_flow", APPROVE) && f1.all[0].autoPolicies === undefined && show(f1.all[0].subject) === show({ project: "shop" }) &&
+		ledger().some((e) => e.type === "flow-approval" && e.decision === "approved"),
+	show(f1),
+);
 
 const a1 = await confirmsOf(() => run("dispatcher", ROOT, [call("stage_approve", { project: "shop", id: A })], { terminal: "t1" }));
 check(
@@ -221,6 +232,13 @@ check(
 check("run_hook: the ledger as before (denied, then approved)", entries("shop", A, "hook-approval").map((e) => e.decision).join() === "denied,approved", show(entries("shop", A, "hook-approval")));
 
 const a4 = await confirmsOf(() => run("owner", SHOP, [pr(A, "staging")], { terminal: "t2" }));
+const gateA4 = a4.all.filter((c) => c.kind === "approve_gate_cmds");
+check(
+	"approve_gate_cmds under gate-cmds-with-plan: the plan's commands, answered by the host under the policy, about the requirement",
+	gateA4.length === 1 && byPolicy(gateA4[0], "approve_gate_cmds", "gate-cmds-with-plan") && show(gateA4[0].subject) === show({ project: "shop", req: A }) &&
+		ledger().some((e) => e.type === "gate-approval" && e.req === `req:shop/${A}` && e.decision === "auto-approved" && e.policy === "gate-cmds-with-plan"),
+	show(a4.all),
+);
 check(
 	"open_pr under auto-staging-pr: no dialog, answered by the host under the policy, the PR opened",
 	a4.asked.length === 0 && a4.confirms.length === 1 && byPolicy(a4.confirms[0], "open_pr", "auto-staging-pr") && a4.results[0].includes("已自動開 staging PR（計畫已核准，政策 auto-staging-pr）"),
@@ -293,13 +311,39 @@ const c2 = await confirmsOf(() => run("dispatcher", ROOT, [call("req_kill", { pr
 check("kill agreed: answered approve by the person, killed", c2.confirms.length === 1 && byPerson(c2.confirms[0], "kill", APPROVE) && board("tiny", C).status === "killed", show(c2));
 check("kill: the ledger as before (denied, then approved, with the reason)", entries("tiny", C, "kill").map((e) => `${e.decision}:${e.reason}`).join() === "denied:沒人用,approved:沒人用", show(entries("tiny", C, "kill")));
 
+// approve_flow refused, and approve_gate_cmds agreed and refused, outside any plan (run_gate)
+const FARM = project("farm", { flow: [{ type: "implement" }, { type: "pr", name: "prod", base: "main" }] });
+const f2 = await confirmsOf(() => run("owner", FARM, [call("req_update", { id: "20261210-seed", status: "planning", title: "種子", note: "開始規劃" })], { answers: [false], terminal: "t4" }));
+check(
+	"approve_flow refused: answered deny by the person, the flow does not run",
+	show(f2.titles) === show(["第一次使用這個專案的流程，要允許嗎？"]) && f2.all.length === 1 && byPerson(f2.all[0], "approve_flow", DENY) && f2.results[0].includes("使用者沒有核准這個專案的流程"),
+	show(f2),
+);
+const LAB = project("lab", { gate: { commands: ["test -f README.md", `echo gate >> ${T}/lab-gate.out`] } });
+const g1 = await confirmsOf(() => run("owner", LAB, [call("run_gate", {})], { answers: [false], terminal: "t5" }));
+check(
+	"approve_gate_cmds refused: the dialog as before, answered deny by the person, the commands did not run",
+	show(g1.titles) === show(["第一次執行這組閘門指令，要允許嗎？"]) && show(g1.asked[0].opts) === show({ blockedKind: "permission" }) && g1.all.length === 1 &&
+		byPerson(g1.all[0], "approve_gate_cmds", DENY) && show(g1.all[0].autoPolicies) === show(["gate-cmds-with-plan"]) && g1.all[0].subject === undefined &&
+		g1.results[0].includes("使用者未核准閘門指令") && !existsSync(`${T}/lab-gate.out`),
+	show(g1),
+);
+const g2 = await confirmsOf(() => run("owner", LAB, [call("run_gate", {})], { answers: [true], terminal: "t5" }));
+check(
+	"approve_gate_cmds agreed: answered approve by the person, the commands ran and are remembered",
+	g2.all.length === 1 && byPerson(g2.all[0], "approve_gate_cmds", APPROVE) && g2.results[0].startsWith("全部通過") && existsSync(`${T}/lab-gate.out`) && gateApproved().includes("/lab/.pi-task/project.json"),
+	show(g2),
+);
+
 // every confirm above is in the flow store once asked and once answered, none left waiting
 const all = flowEvents();
 const askedIds = all.filter((e) => e.type === "confirm.asked").map((e) => e.id);
 const answeredIds = all.filter((e) => e.type === "confirm.answered").map((e) => e.id);
+const kindsAsked = all.filter((e) => e.type === "confirm.asked").map((e) => e.kind);
 check(
-	"the flow store: every ask answered exactly once, none left open",
-	askedIds.length === 14 && show([...askedIds].sort()) === show([...answeredIds].sort()) && Object.keys(JSON.parse(readFileSync(`${FLOW}/state.json`, "utf8")).state.asks).length === 0,
+	"the flow store: every ask answered exactly once, none left open (14 of board's, plus the flows' and the gates')",
+	kindsAsked.filter((k) => !ON_THE_WAY.includes(k)).length === 14 && kindsAsked.filter((k) => k === "approve_flow").length === 3 &&
+		kindsAsked.filter((k) => k === "approve_gate_cmds").length === 6 && show([...askedIds].sort()) === show([...answeredIds].sort()) && Object.keys(JSON.parse(readFileSync(`${FLOW}/state.json`, "utf8")).state.asks).length === 0,
 	show({ askedIds, answeredIds }),
 );
 
@@ -337,10 +381,18 @@ const d3 = await run(
 );
 check("store broken, run_hook: still asked; refused, the hook did not run", show(d3.titles) === show(["流程要執行有風險的指令"]) && hookRuns() === 1 && d3.results[2].includes("使用者沒有核准這個指令"), show(d3));
 await run("owner", SHOP, [call("stage_done", { id: D })], { answers: [true], terminal: "t2" });
-const d4 = await run("owner", SHOP, [pr(D, "staging")], { answers: [false], terminal: "t2" });
+const gateRuns = () => ledger().filter((e) => e.type === "gate-run" && e.dir.endsWith(`req-${D}`)).length;
+const d4g = await run("owner", SHOP, [pr(D, "staging")], { answers: [false], terminal: "t2" });
 check(
-	"store broken, open_pr that auto-staging-pr would pass: the person is asked instead; refused, no PR",
-	d4.titles.length === 1 && d4.titles[0].startsWith("開 staging PR") && !board("shop", D).prs.staging && d4.results[0] === "使用者沒有核准開 PR。" &&
+	"store broken, approve_gate_cmds that gate-cmds-with-plan would pass: the person is asked instead; refused, the gate did not run",
+	show(d4g.titles) === show(["第一次執行這組閘門指令，要允許嗎？"]) && d4g.results[0].includes("使用者未核准閘門指令") && gateRuns() === 0 &&
+		!ledger().some((e) => e.type === "gate-approval" && e.req === `req:shop/${D}`) && !gateApproved().includes("/shop/.pi-task/project.json"),
+	show(d4g),
+);
+const d4 = await run("owner", SHOP, [pr(D, "staging")], { answers: [true, false], terminal: "t2" });
+check(
+	"store broken, open_pr that auto-staging-pr would pass: the person is asked instead (after the gate, agreed); refused, no PR",
+	d4.titles.length === 2 && d4.titles[0] === "第一次執行這組閘門指令，要允許嗎？" && d4.titles[1].startsWith("開 staging PR") && !board("shop", D).prs.staging && d4.results[0] === "使用者沒有核准開 PR。" &&
 		entries("shop", D, "pr-approval").map((e) => e.decision).join() === "denied",
 	show(d4),
 );
@@ -358,10 +410,18 @@ check(
 );
 const d7 = await run("dispatcher", ROOT, [call("req_kill", { project: "shop", id: D, reason: "改做別的" })], { answers: [false], terminal: "t1" });
 check("store broken, kill: still asked; refused, not killed", d7.titles.length === 1 && board("shop", D).status !== "killed", show(d7));
+const BARN = project("barn", { flow: [{ type: "implement" }, { type: "pr", name: "prod", base: "main" }] });
+const d8 = await run("owner", BARN, [call("req_update", { id: "20261210-hay", status: "planning", title: "乾草", note: "開始規劃" })], { answers: [false], terminal: "t6" });
+const d9 = await run("owner", BARN, [call("req_update", { id: "20261210-hay", status: "planning", title: "乾草", note: "開始規劃" })], { answers: [true], terminal: "t6" });
+check(
+	"store broken, approve_flow: still asked; refused, the flow does not run; agreed, it does",
+	show(d8.titles) === show(["第一次使用這個專案的流程，要允許嗎？"]) && d8.results[0].includes("使用者沒有核准這個專案的流程") && d9.titles.length === 1 && !d9.results[0].includes("沒有核准"),
+	show({ d8, d9 }),
+);
 const errs = ledger().filter((e) => e.type === "flow-ask-error").slice(errsBefore);
 check(
 	"store broken: every confirm left its failure in the ledger, and no policy passed",
-	errs.length >= 8 && errs.every((e) => e.command === "ask.open") && !ledger().some((e) => e.id === D && e.decision === "auto-approved"),
+	errs.length >= 12 && errs.every((e) => e.command === "ask.open") && !ledger().some((e) => e.id === D && e.decision === "auto-approved"),
 	show(errs),
 );
 

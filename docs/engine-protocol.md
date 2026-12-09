@@ -146,7 +146,7 @@ pi-atrium <子指令> [參數...]
 
     pi-atrium 目前只會給 `verify`。之後可能出現其他值，呼叫端遇到不認得的值時，直接顯示 `title`。
   - `item.reqKind`：那個需求的種類（`requirement` 或 `task`，同 Requirement 的 `kind`）。`item.title` 是需求的標題。
-  - 預留的選用欄位：`askId`（等的是哪一個提問）和 `choices`（`[{ id, label, risk?, default? }]`，對應 provenflow 的 `Ask.choices`）。確認框統一之後，**未回答的提問將以 `kind: "question"` 列入**，帶上這兩個欄位，`count` 也會是「等驗證的 PR 加上未回答的提問」，跟 `items` 對得上。
+  - 預留的選用欄位：`askId`（等的是哪一個提問）和 `choices`（`[{ id, label, risk?, default? }]`，對應 provenflow 的 `Ask.choices`）。流程裡的 7 處確認已經記在 provenflow 的 flow store（資料夾的 `flow/`，見 README〈確認次數〉），但 `engine status` 和 `attention` 還沒讀它：目前不列提問，`count` 也不算它們。之後**未回答的提問將以 `kind: "question"` 列入**，帶上這兩個欄位，`count` 也會是「等驗證的 PR 加上未回答的提問」，跟 `items` 對得上。
   - **意思變更**：`item.kind` 原本是需求的種類，現在改成等待原因，需求的種類移到 `reqKind`。這是 protocol 1 中已公開欄位的意思變更，不是向後相容的新增；原因是對齊 atrium 的 `attention[].kind`，而且改的時候還沒有任何呼叫端讀這個欄位，所以沒有升 protocol 版本。
 - `attention`：等使用者處理的事，依急迫程度排序（跟 `/status` 一樣），只列出有項目的類別。
 
@@ -276,7 +276,7 @@ pi-atrium <子指令> [參數...]
 
 輸出：`{ "protocol": 1, "ok": true, "requirement": { "project": "shop", "id": "add-cart", "…": "Requirement 物件" } }`
 
-這是使用者本人的決定。目前由使用者跟總管說，總管呼叫 `req_verify`、`stage_approve`、`req_kill`；進 prod 前的驗證和核准、以及殺掉，還要在總管的確認視窗按下（其他關卡是否也要按，看 `atrium.json` 的 `confirm.doubleConfirm`，見 README〈確認次數〉）。
+這是使用者本人的決定。目前由使用者跟總管說，總管呼叫 `req_verify`、`stage_approve`、`req_kill`；進 prod 前的驗證和核准、以及殺掉，還要在總管的確認視窗按下（其他關卡是否也要按，看 `atrium.json` 的 `confirm.doubleConfirm`，見 README〈確認次數〉）。這些確認都經過 provenflow 的 `ask`：視窗是 pi 的，問題和回答記在 `flow/`；你說一次就算數的關卡，由 pi-atrium 依政策 `single-confirm` 回答（`confirm.answered` 的 `by` 是 host 並帶 `policy`），不記成你本人按的。
 
 **R1（安全機制，待確認）**：`decide` 把「只有使用者能驗證、核准、殺掉」從 pi 的確認視窗搬到一個指令上；如果 agent 能在 shell 執行它，就能繞過使用者核准。實作前要先定好：
 

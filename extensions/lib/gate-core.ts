@@ -12,14 +12,20 @@
  * With confirm.gateCmdsWithPlan (lib/confirm-policy.ts), approving a requirement's plan approves both
  * lists at once: the plan keeps their hashes (planHashes), and a run of that requirement whose commands
  * still hash the same passes under the policy "gate-cmds-with-plan" (ledger) instead of asking.
+ *
+ * The confirm goes through provenflow (lib/ask-bridge.ts confirmVia, kind approve_gate_cmds): the ask
+ * declares gate-cmds-with-plan, and a run with the plan's hash is answered under it by the core. When
+ * that answer cannot be recorded, the person is asked as before.
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Subject } from "../../packages/provenflow/src/types.ts";
+import { confirmVia, NO_UI } from "./ask-bridge.ts";
 import { appendLedger, STATE_DIR } from "./common.ts";
 import { config } from "./config.ts";
-import { autoApproved, type PlanApproval, POLICY } from "./confirm-policy.ts";
+import { autoApproved, type PlanApproval, POLICY, SITE_POLICIES } from "./confirm-policy.ts";
 import { type GateConfig, type LoadedProject, loadProject } from "./project.ts";
 
 const APPROVALS = join(STATE_DIR, "gate-approvals.json");
@@ -54,6 +60,12 @@ export function planHashes(project: LoadedProject, checks: string[]): { gate?: s
 	};
 }
 
+/** The requirement a "req:<project>/<id>" key names, as the flow store's subject. */
+function reqSubject(key: string): Subject | undefined {
+	const m = /^req:([^/]+)\/(.+)$/.exec(key);
+	return m ? { project: m[1], req: m[2] } : undefined;
+}
+
 /**
  * `key` names where the commands came from: a gate file path, or "req:<project>/<id>".
  * `planned`: the hash approved with the requirement's plan, and that requirement.
@@ -64,20 +76,30 @@ async function approved(
 	ctx: ExtensionContext | undefined,
 	what = "閘門",
 	planned?: { hash: string | undefined; req: string },
+	subject?: Subject,
 ): Promise<true | string> {
 	const approvals = loadApprovals();
 	const fp = fingerprint(cfg);
 	if (approvals[key] === fp) return true;
-	if (planned && planned.hash === fp && config().confirm.gateCmdsWithPlan) {
-		autoApproved({ type: "gate-approval", file: key, req: planned.req, commands: cfg.commands }, POLICY.gateCmdsWithPlan);
-		return true;
-	}
-	if (!ctx?.hasUI) return `${what}指令（${key}）還沒經過使用者核准，或內容有變。請在互動模式執行，讓使用者核准。`;
-	const ok = await ctx.ui.confirm(
+	const asked = await confirmVia(
+		ctx ?? NO_UI,
 		approvals[key] ? `${what}指令有變更，要允許執行嗎？` : `第一次執行這組${what}指令，要允許嗎？`,
 		`${key}\n\n${cfg.commands.map((c) => `$ ${c}`).join("\n")}`,
-		{ blockedKind: "permission" },
+		{
+			kind: "approve_gate_cmds",
+			...(subject ? { subject } : {}),
+			dialog: { blockedKind: "permission" },
+			autoPolicies: SITE_POLICIES.approve_gate_cmds,
+			// the commands hash as the ones approved with the plan (listed in its report): no dialog
+			...(planned && planned.hash === fp && config().confirm.gateCmdsWithPlan ? { auto: POLICY.gateCmdsWithPlan } : {}),
+		},
 	);
+	if (asked.policy !== undefined) {
+		autoApproved({ type: "gate-approval", file: key, req: planned!.req, commands: cfg.commands }, POLICY.gateCmdsWithPlan);
+		return true;
+	}
+	if (!asked.shown) return `${what}指令（${key}）還沒經過使用者核准，或內容有變。請在互動模式執行，讓使用者核准。`;
+	const ok = asked.ok;
 	appendLedger({ type: "gate-approval", file: key, decision: ok ? "approved" : "denied", commands: cfg.commands });
 	if (!ok) return `使用者未核准${what}指令：${key}`;
 	approvals[key] = fp;
@@ -160,7 +182,8 @@ export async function runGate(
 			commit,
 		};
 	}
-	const ok = await approved(project.gateFile, cfg, ctx, "閘門", req?.plan && { hash: req.plan.gate, req: req.key });
+	const subject = req ? reqSubject(req.key) : undefined;
+	const ok = await approved(project.gateFile, cfg, ctx, "閘門", req?.plan && { hash: req.plan.gate, req: req.key }, subject);
 	if (ok !== true) return { pass: false, gatePass: false, report: ok, steps: [], commit };
 
 	const timeoutSec = cfg.timeoutSec ?? 900;
@@ -176,7 +199,7 @@ export async function runGate(
 			reqPass = false;
 			reqChecks = { passed: 0, total: req.commands.length };
 		} else {
-			const okReq = await approved(req.key, { commands: req.commands, timeoutSec }, ctx, "需求檢查", req.plan && { hash: req.plan.checks, req: req.key });
+			const okReq = await approved(req.key, { commands: req.commands, timeoutSec }, ctx, "需求檢查", req.plan && { hash: req.plan.checks, req: req.key }, subject);
 			if (okReq !== true) {
 				lines.push(okReq);
 				reqPass = false;

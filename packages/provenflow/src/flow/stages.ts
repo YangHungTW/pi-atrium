@@ -10,7 +10,7 @@
  * A project can write its own (pi-atrium: `.pi/project.json` or .pi-task/project.json):
  *
  *   "flow": [
- *     { "type": "approve", "label": "計畫" },          you approve (through the dispatcher)
+ *     { "type": "approve", "label": "Plan" },          you approve (through the dispatcher)
  *     { "type": "implement" },                          the owner says the work is done; work starts once the stages before it are done
  *     { "type": "gate" },                               project gate + the requirement's checks pass
  *     { "type": "hook", "run": "bin/notify qa" },       a command, run by the host in the worktree

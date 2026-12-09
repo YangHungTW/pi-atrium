@@ -24,7 +24,7 @@
  * The permission gate, PR push approval and your verify/kill decisions stay on whatever the flow says.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	blockedBy as blockedByCore,
@@ -38,13 +38,14 @@ import {
 	WHO,
 } from "../../packages/provenflow/src/flow/stages.ts";
 import type { Requirement as CoreRequirement } from "../../packages/provenflow/src/flow/requirement.ts";
+import { confirmVia, NO_UI } from "./ask-bridge.ts";
 import type { Requirement } from "./board-store.ts";
 import { appendLedger, clock, STATE_DIR } from "./common.ts";
 import { say } from "./flow-text.ts";
 
 // The flow rules live in the shared core (packages/provenflow/src/flow/stages.ts), which answers in codes;
 // the host adds the words (lib/flow-text.ts) and the clock, and keeps the approval of written flows
-// (a file of fingerprints, and asking the person).
+// (a file of fingerprints, and asking the person through provenflow: lib/ask-bridge.ts, kind approve_flow).
 export {
 	currentStage,
 	defaultFlow,
@@ -112,13 +113,15 @@ export async function approveFlow(key: string, stages: Stage[], source: string, 
 	const approvals = loadApprovals();
 	const fp = flowFingerprint(stages);
 	if (approvals[key] === fp) return true;
-	if (!ctx?.hasUI) return `這個專案的流程（${source}）還沒經過使用者核准，或內容有變。請在互動模式執行，讓使用者核准。`;
 	const hooks = stages.filter((s) => s.type === "hook").map((s) => `$ ${s.run}`);
-	const ok = await ctx.ui.confirm(
+	// through provenflow (lib/ask-bridge.ts); no policy: only the person approves a flow
+	const { ok, shown } = await confirmVia(
+		ctx ?? NO_UI,
 		approvals[key] ? "這個專案的流程有變更，要允許嗎？" : "第一次使用這個專案的流程，要允許嗎？",
 		`${source}\n\n${renderFlow(stages)}${hooks.length ? `\n\n會執行的指令：\n${hooks.join("\n")}` : ""}`,
-		{ blockedKind: "permission" },
+		{ kind: "approve_flow", subject: { project: basename(key) }, dialog: { blockedKind: "permission" } },
 	);
+	if (!shown) return `這個專案的流程（${source}）還沒經過使用者核准，或內容有變。請在互動模式執行，讓使用者核准。`;
 	appendLedger({ type: "flow-approval", project: key, decision: ok ? "approved" : "denied", stages: stages.map((s) => s.id) });
 	if (!ok) return `使用者沒有核准這個專案的流程（${source}）。`;
 	approvals[key] = fp;
