@@ -566,8 +566,11 @@ function follow(...args) {
 	const f = { out: "", exited: new Promise((resolve) => child.on("exit", (code) => resolve(code))), child };
 	child.stdout.on("data", (d) => (f.out += d));
 	f.list = () => f.out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+	let ended = false;
+	f.exited.then(() => (ended = true));
+	/** Until it has printed n events or ended (no fixed time: on a busy Mac starting it can take long; 120 s only if it hangs). */
 	f.waitFor = async (n) => {
-		for (let i = 0; i < 80 && f.list().length < n; i++) await new Promise((r) => setTimeout(r, 100));
+		for (const end = Date.now() + 120_000; f.list().length < n && !ended && Date.now() < end; ) await new Promise((r) => setTimeout(r, 100));
 		return f.list();
 	};
 	return f;
