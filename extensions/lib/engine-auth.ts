@@ -20,7 +20,7 @@
  * (README, "引擎模式"): that waits for the sandbox.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, type Stats, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, type Stats, writeSync } from "node:fs";
 import { join } from "node:path";
 import { appendLedger } from "./common.ts";
 import { engineAuthDir } from "./config.ts";
@@ -114,6 +114,39 @@ export function insecure(): string | undefined {
 	if (uid !== undefined && (file.mode & 0o777) !== 0o600) return "file_mode";
 	if (uid !== undefined && file.uid !== uid) return "file_owner";
 	return undefined;
+}
+
+/**
+ * For engine info: the fingerprint of the hash on file (its first 8 hex: the first 8 hex of sha256(token), as
+ * the ledger has it), for atrium to compare with the one of its own token. null when there is no hash (not
+ * paired), and when the file or its folder is not as store() leaves it (insecure()), cannot be read, or does
+ * not hold a sha256: then `problem` says why, and no fingerprint that looks fine is given.
+ * Detection, not a guarantee: an agent that changes pi-atrium's code can make this report anything.
+ */
+export function storedFingerprint(): { fingerprint: string | null; problem: string | null } {
+	let reason: string | undefined;
+	try {
+		reason = insecure();
+	} catch {
+		reason = "unreadable";
+	}
+	if (reason) return { fingerprint: null, problem: reason };
+	let stored: string;
+	try {
+		// O_NOFOLLOW: a link put in since insecure() looked is not followed either
+		const fd = openSync(tokenFile(), constants.O_RDONLY | constants.O_NOFOLLOW);
+		try {
+			stored = readFileSync(fd, "utf8").trim();
+		} finally {
+			closeSync(fd);
+		}
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") return { fingerprint: null, problem: null };
+		return { fingerprint: null, problem: code === "ELOOP" ? "file_symlink" : "unreadable" };
+	}
+	if (!/^[0-9a-f]{64}$/.test(stored)) return { fingerprint: null, problem: "file_malformed" };
+	return { fingerprint: stored.slice(0, 8), problem: null };
 }
 
 /** insecure() as an AuthError (unauthorized: exit 7), with the reason in the ledger. */

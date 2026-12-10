@@ -166,6 +166,15 @@ const head = spawnSync("git", ["-C", REPO, "rev-parse", "HEAD"], { encoding: "ut
 check("engine info: commit from git in a checkout", info.json?.commit === head && /^[0-9a-f]{40}$/.test(head), `${info.json?.commit} vs ${head}`);
 check("engine info: stageKinds are STAGE_TYPES", show(info.json?.stageKinds) === show(STAGE_TYPES), show(info.json?.stageKinds));
 check("engine info: TypeBox agrees", tbValid(info.json, "engineInfoOutput"));
+{
+	const doc = readFileSync(join(REPO, "docs/engine-protocol.md"), "utf8");
+	const example = JSON.parse(doc.split("### `engine info`")[1].split("```json")[1].split("```")[0]);
+	check(
+		"engine-protocol.md's engine info example: the same fields in the same order as the output, valid, fingerprint and fingerprintProblem as an unpaired office gives them",
+		show(Object.keys(example)) === show(Object.keys(info.json)) && valid(example, "engineInfoOutput").length === 0 && example.fingerprint === info.json.fingerprint && example.fingerprintProblem === info.json.fingerprintProblem,
+		show({ doc: Object.keys(example), out: Object.keys(info.json ?? {}) }),
+	);
+}
 const FAKE_PI = `${T}/fake-pi`;
 writeFileSync(FAKE_PI, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "pi 9.8.7"; exit 0; fi\necho "$@" >> ${T}/fake-pi.args\n`);
 chmodSync(FAKE_PI, 0o755);
@@ -613,8 +622,10 @@ await f2.exited;
 	const [A, B, C] = [token(1), token(2), token(3)];
 	const infoPaired = () => JSON.parse(spawnSync(join(REPO, "bin/pi-atrium"), ["engine", "info"], { encoding: "utf8", env }).stdout);
 
+	const fp = (t) => createHash("sha256").update(t).digest("hex").slice(0, 8);
 	const before = infoPaired();
 	check("engine info before pairing: paired false, schema; no write subcommand in capabilities", before.paired === false && valid(before, "engineInfoOutput").length === 0 && show(before.capabilities) === show(["status", "board", "req", "events"]), show(before));
+	check("engine info before pairing: fingerprint null, fingerprintProblem null", before.fingerprint === null && before.fingerprintProblem === null && tbValid(before, "engineInfoOutput"), show(before));
 	const argvToken = pairCli("", A);
 	check("engine pair with the token in argv: unauthorized, exit 7, nothing stored", unauthorized(argvToken) && !existsSync(`${AUTH}/token.sha256`), show(argvToken));
 	const envToken = spawnSync(join(REPO, "bin/pi-atrium"), ["engine", "pair"], { encoding: "utf8", env: { ...env, PI_ATRIUM_ENGINE_TOKEN: A }, input: "" });
@@ -626,6 +637,18 @@ await f2.exited;
 	const first = pairCli(`${A}\n`);
 	check("engine pair the first time: exit 0, paired, the token's fingerprint (8 hex)", first.code === 0 && first.json?.paired === true && first.json.fingerprint === createHash("sha256").update(A).digest("hex").slice(0, 8), show(first));
 	check("engine info after pairing: paired true, the write subcommands listed (S4b b6, b7)", infoPaired().paired === true && show(infoPaired().capabilities) === show(["status", "board", "req", "events", "answer", "decide", "dispatch"]), show(infoPaired()));
+	const afterPair = infoPaired();
+	check(
+		"engine info after pairing: fingerprint = sha256(token)'s first 8 hex = engine pair's = the hash file's first 8; no problem; schema (both checkers)",
+		afterPair.fingerprint === fp(A) && afterPair.fingerprint === first.json.fingerprint && afterPair.fingerprint === readFileSync(`${AUTH}/token.sha256`, "utf8").slice(0, 8) &&
+			afterPair.fingerprintProblem === null && valid(afterPair, "engineInfoOutput").length === 0 && tbValid(afterPair, "engineInfoOutput"),
+		show(afterPair),
+	);
+	check(
+		"engineInfoOutput: refuses a fingerprint that is not 8 lowercase hex, or without fingerprint / fingerprintProblem",
+		!tbValid({ ...afterPair, fingerprint: "ABCDEF12" }, "engineInfoOutput") && valid({ ...afterPair, fingerprint: "abc" }, "engineInfoOutput").length > 0 &&
+			valid({ ...afterPair, fingerprint: undefined }, "engineInfoOutput").length > 0 && valid({ ...afterPair, fingerprintProblem: undefined }, "engineInfoOutput").length > 0,
+	);
 	check("engine pair's output: pairOutput (both checkers)", valid(first.json, "pairOutput").length === 0 && tbValid(first.json, "pairOutput"), show(valid(first.json, "pairOutput")));
 	check("pairOutput: refuses a fingerprint that is not 8 lowercase hex, or paired false", !tbValid({ ...first.json, fingerprint: "ABCDEF12" }, "pairOutput") && valid({ ...first.json, paired: false }, "pairOutput").length > 0);
 	const second = pairCli(`${A}\n`);
@@ -641,6 +664,7 @@ await f2.exited;
 	check("engine pair --rotate with a wrong token in use: unauthorized, exit 7, the hash unchanged", unauthorized(wrongOld) && readFileSync(`${AUTH}/token.sha256`, "utf8").trim() === createHash("sha256").update(A).digest("hex"), show(wrongOld));
 	const rotated = pairCli(`${A}\n${B}\n`, "--rotate");
 	check("engine pair --rotate with the token in use: exit 0, the new token's fingerprint", rotated.code === 0 && rotated.json?.fingerprint === createHash("sha256").update(B).digest("hex").slice(0, 8), show(rotated));
+	check("engine info after --rotate: the new token's fingerprint", infoPaired().fingerprint === fp(B) && infoPaired().fingerprintProblem === null, show(infoPaired()));
 	check("engine pair --rotate's output: pairOutput (both checkers)", valid(rotated.json, "pairOutput").length === 0 && tbValid(rotated.json, "pairOutput"), show(valid(rotated.json, "pairOutput")));
 	const oldAgain = pairCli(`${A}\n${C}\n`, "--rotate");
 	check("after rotating, the old token no longer works (unauthorized, exit 7)", unauthorized(oldAgain), show(oldAgain));
@@ -648,6 +672,27 @@ await f2.exited;
 	check("after rotating, the new token works", newWorks.code === 0 && mode(AUTH) === "700" && mode(`${AUTH}/token.sha256`) === "600", show(newWorks));
 	const argvRotate = pairCli(`${C}\n${A}\n`, "--rotate", C);
 	check("engine pair --rotate with a token in argv: unauthorized, exit 7", unauthorized(argvRotate), show(argvRotate));
+
+	// the hash file replaced (as an agent could: its own token's hash, in place, still 0600): the fingerprint follows it
+	const HASHFILE = `${AUTH}/token.sha256`;
+	const kept = readFileSync(HASHFILE, "utf8");
+	const D = token(4);
+	writeFileSync(HASHFILE, `${createHash("sha256").update(D).digest("hex")}\n`);
+	const swapped = infoPaired();
+	check(
+		"hash file replaced with another token's hash: engine info's fingerprint is that token's, not the paired one's (atrium sees the mismatch)",
+		swapped.fingerprint === fp(D) && swapped.fingerprint !== fp(C) && swapped.fingerprintProblem === null && mode(HASHFILE) === "600" && valid(swapped, "engineInfoOutput").length === 0,
+		show(swapped),
+	);
+	writeFileSync(HASHFILE, "not a sha256\n");
+	const malformed = infoPaired();
+	check("hash file that does not hold a sha256: fingerprint null, fingerprintProblem file_malformed, schema", malformed.fingerprint === null && malformed.fingerprintProblem === "file_malformed" && valid(malformed, "engineInfoOutput").length === 0, show(malformed));
+	writeFileSync(HASHFILE, kept);
+	chmodSync(AUTH, 0o755);
+	const dirMode = infoPaired();
+	chmodSync(AUTH, 0o700);
+	check("engine-auth chmod 0755: fingerprint null, fingerprintProblem dir_mode, schema", dirMode.fingerprint === null && dirMode.fingerprintProblem === "dir_mode" && valid(dirMode, "engineInfoOutput").length === 0, show(dirMode));
+	check("put back: the paired token's fingerprint again", infoPaired().fingerprint === fp(C) && infoPaired().fingerprintProblem === null, show(infoPaired()));
 
 	const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]));
 	const leaked = files(DATA).filter((f) => [A, B, C].some((t) => readFileSync(f, "utf8").includes(t)));
@@ -1009,11 +1054,19 @@ await f2.exited;
 		const r = writes();
 		const all7 = Object.values(r).every((x) => x.code === 7 && x.kind === "unauthorized" && x.stdout === "");
 		check(`P4 ${what}: answer, decide, dispatch, pair --rotate all unauthorized 7`, all7, show(r));
+		const info = JSON.parse(cli(["engine", "info"]).stdout);
+		check(
+			`P4 ${what}: engine info gives no fingerprint (null), fingerprintProblem ${reason}, schema (both checkers)`,
+			info.fingerprint === null && info.fingerprintProblem === reason && valid(info, "engineInfoOutput").length === 0 && tbValid(info, "engineInfoOutput"),
+			show(info),
+		);
 		check(`P4 ${what}: the hash unchanged, the reason (${reason}) in the ledger for each`, readFileSync(HASH, "utf8") === hash && ledgerReasons().filter((x) => x === reason).length - before === 4, show(ledgerReasons()));
 		mend();
 		const again = writes();
 		const usable = again.rotate.code === 0 && ["answer", "decide", "dispatch"].every((k) => again[k].code !== 7);
 		if (again.rotate.code === 0) current = tok(n);
+		const mended = JSON.parse(cli(["engine", "info"]).stdout);
+		check(`P4 ${what}, put back: engine info's fingerprint is the token in use's again`, mended.fingerprint === createHash("sha256").update(current).digest("hex").slice(0, 8) && mended.fingerprintProblem === null, show(mended));
 		check(`P4 ${what}, put back: pair --rotate works again, answer / decide / dispatch past the token check`, usable, show(again));
 	}
 	check("P4: pair (not --rotate) over a folder that is a link: unauthorized 7", (() => {

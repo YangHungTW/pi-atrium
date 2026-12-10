@@ -321,6 +321,16 @@ pi-atrium 走核心的是這 7 處（S3 已完成）：board.ts 的 `open_pr`、
 
 共用的型別和 export 有變更時記在這裡，atrium 更新 vendor 時照這份調整。新的在前。
 
+### hook 方案 h2：`engine info` 回報配對 token 雜湊檔的指紋
+
+- 核心的型別、export 和 `step` 的行為都沒有變，atrium 更新 vendor 時不用調整。
+- pi-atrium 的 `engine info`（`engineInfoOutput`）多兩個必填欄位：
+  - `fingerprint`：`token.sha256` 內容的前 8 個 hex 字元，等於 `sha256(token)` 的前 8 碼。token 是 64 個小寫 hex 字元，當成 UTF-8 文字算 sha256，跟 `engine pair` 輸出的 `fingerprint` 相同。沒有配對時是 `null`。
+  - `fingerprintProblem`：`null`，或沒有回報指紋的原因（`file_symlink`、`file_nlink`、`file_mode`、`file_owner`、`dir_symlink`、`dir_mode`、`file_malformed`、`unreadable`…）。狀態不對時 `fingerprint` 一律是 `null`，不會回報看起來正常的指紋。
+- atrium 要做的：每次呼叫引擎前先跑 `engine info`，用記憶體裡的 token 算指紋來比對。對不上、`null`（已經配對過的 office），或 `fingerprintProblem` 不是 `null` 時，停止這個 office 並警示使用者。
+- 這是偵測，不是保證：agent 連 pi-atrium 的程式一起改，就能回報假的指紋；換掉雜湊檔之後、下一次比對之前也看不到。這要等沙箱計畫。
+- 細節見 pi-atrium 的 `docs/engine-protocol.md`〈engine info〉〈指紋比對〉。
+
 ### S4b 第一批：先 land 寫入介面，R1 和推送的保證要等沙箱
 
 - 核心的型別、export 和 `step` 的行為都沒有變，atrium 更新 vendor 時不用調整。

@@ -23,7 +23,7 @@ import { awaitingPrs, type AwaitingPr, daysUntil, isOpen, type Requirement, read
 import { clock } from "./common.ts";
 import { config } from "./config.ts";
 import { lastSeq, type StoredEvent } from "./events.ts";
-import { paired } from "./engine-auth.ts";
+import { paired, storedFingerprint } from "./engine-auth.ts";
 import { STAGE_TYPES, stageName } from "./flow.ts";
 import { say } from "./flow-text.ts";
 import { projectFlowSync } from "./project.ts";
@@ -63,6 +63,7 @@ export interface EngineStatus {
 // --- queries --------------------------------------------------------------------------
 
 export function engineInfo() {
+	const stored = storedFingerprint();
 	return {
 		protocol: PROTOCOL,
 		engine: "pi-atrium",
@@ -72,6 +73,10 @@ export function engineInfo() {
 		capabilities: [...CAPABILITIES, ...(paired() ? WRITE_CAPABILITIES : [])],
 		/** Whether atrium's token is paired (engine pair). */
 		paired: paired(),
+		/** The hash file's first 8 hex (= sha256(token)'s): atrium compares it with its own token's. null: none to give. */
+		fingerprint: stored.fingerprint,
+		/** Why there is no fingerprint although there is a hash file (symlink, nlink, mode, owner...); null otherwise. */
+		fingerprintProblem: stored.problem,
 		stageKinds: [...STAGE_TYPES],
 		pi: { version: piVersion() },
 	};

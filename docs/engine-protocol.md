@@ -116,6 +116,8 @@ pi-atrium <子指令> [參數...]
   "protocols": [1],
   "capabilities": ["status", "board", "req", "events"],
   "paired": false,
+  "fingerprint": null,
+  "fingerprintProblem": null,
   "stageKinds": ["approve", "implement", "gate", "hook", "pr", "verify", "wait"],
   "pi": { "version": "1.5.2" }
 }
@@ -128,6 +130,13 @@ pi-atrium <子指令> [參數...]
 - `protocols`：支援的協定版本。
 - `capabilities`：實作了哪些子指令。一律有 `status`、`board`、`req`、`events`；完成配對（`paired: true`）後再加上 `answer`、`decide`、`dispatch`。`report` 沒有實作，不會列出，呼叫它回 `unsupported`。呼叫端看到才去用；沒配對時呼叫 `answer`、`decide`、`dispatch` 回 `unauthorized`。
 - `paired`：前端（atrium）的 token 是否已經配對（見〈配對〉）。
+- `fingerprint`：目前 `token.sha256` 的指紋，給前端比對（見〈指紋比對〉）。值是雜湊檔內容的前 8 個 hex 字元，等於 `sha256(token)` 的前 8 碼，跟 `engine pair` 的輸出、ledger 的 `fingerprint` 同一種。沒有配對時是 `null`；雜湊檔或它的資料夾狀態不對時也是 `null`，原因在 `fingerprintProblem`。
+- `fingerprintProblem`：`null`，或沒有回報指紋的原因：
+  - 雜湊檔或資料夾不是 `engine pair` 留下的樣子（跟寫入子指令回 `unauthorized` 的檢查相同）：`file_symlink`、`file_not_regular`、`file_nlink`、`file_mode`、`file_owner`、`dir_symlink`、`dir_not_directory`、`dir_mode`、`dir_owner`。
+  - 內容不是 sha256：`file_malformed`。
+  - 讀不到：`unreadable`。
+  
+  protocol 1 之內可能增加新的原因。前端看到不認得的值，當成「指紋對不上」處理。
 
 ### 配對（`engine pair`）
 
@@ -486,6 +495,17 @@ pi-atrium <子指令> [參數...]
 - **使用**：每個寫入子指令都從 stdin 的第一行讀 token，在看其他參數之前，用常數時間跟雜湊比對。token 放在參數或環境變數裡一律拒絕。ledger 只記 token sha256 的前 8 碼（`fingerprint`）。
 - **換 token**：`engine pair --rotate`，stdin 第一行是目前的 token、第二行是新的。舊的立刻失效。atrium 應該先把新的存好，換成功之後才丟掉舊的；換失敗時兩邊都還是舊的。
 - **遺失時的復原**：沒有 unpair，也沒有不需要舊 token 的重設指令。使用者本人在終端機刪掉 `token.sha256`（確認閘擋下字面上碰 `engine-auth` 的指令，但擋不住換個寫法的 bash，見〈目前還沒有保證的兩項〉），再讓 atrium 產生新的 token 重新 `engine pair`。刪掉到重新配對之間，寫入子指令全部回 `unauthorized`；有人搶先配對時，atrium 的 `engine pair` 會回 `unauthorized`，這時要再刪一次並查 ledger 的 `engine-auth`。
+
+### 指紋比對
+
+- **用途**：發現「agent 換掉 `token.sha256`，再用自己的 token 呼叫寫入子指令」。atrium 的 hub 是唯一拿著 token 的地方（只在記憶體裡）。
+- **atrium 怎麼算**：把自己的 token（64 個小寫 hex 字元，當成文字，不是先解成 bytes）用 UTF-8 算 sha256，寫成小寫 hex，取前 8 個字元。例如 `printf %s "$TOKEN" | shasum -a 256 | cut -c1-8`。結果跟 `engine pair` 輸出的 `fingerprint` 相同。
+- **什麼時候比**：每次呼叫引擎之前，先跑 `pi-atrium --protocol 1 engine info`，比對 `fingerprint`。
+- **對不上時**：`fingerprint` 跟自己算的不同、是 `null`，或 `fingerprintProblem` 不是 `null`（已經配對過的 office），就停止這個 office、對使用者發出警示，不要再送寫入子指令。
+- **這是偵測，不是保證**：
+  - 回報指紋的是 pi-atrium 自己的程式。agent 如果連 pi-atrium 的程式一起改（同一個 OS 使用者改得到），就能回報假的指紋。
+  - 從 agent 換掉雜湊檔，到 atrium 下一次呼叫 `engine info` 之間，也比對不到。
+  - 讓 agent 改不到程式和雜湊檔，要等沙箱計畫。
 
 ### 引擎模式
 

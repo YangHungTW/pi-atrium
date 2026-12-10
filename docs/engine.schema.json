@@ -331,7 +331,7 @@
     "engineInfoOutput": {
       "title": "stdout of `pi-atrium engine info`",
       "type": "object",
-      "required": ["protocol", "engine", "version", "commit", "protocols", "capabilities", "paired", "stageKinds", "pi"],
+      "required": ["protocol", "engine", "version", "commit", "protocols", "capabilities", "paired", "fingerprint", "fingerprintProblem", "stageKinds", "pi"],
       "properties": {
         "protocol": { "$ref": "#/$defs/protocol" },
         "engine": { "type": "string" },
@@ -354,7 +354,16 @@
           "items": { "type": "string", "description": "status, board, req, events; answer, decide and dispatch only once paired (engine pair); report is not implemented" },
           "uniqueItems": true
         },
-        "paired": { "type": "boolean", "description": "whether a front end's token is paired (engine pair)" }
+        "paired": { "type": "boolean", "description": "whether a front end's token is paired (engine pair)" },
+        "fingerprint": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-f]{8}$",
+          "description": "the first 8 hex of the hash file (engine-auth/token.sha256), which is the first 8 hex of the sha256 of the paired token, as pairOutput and the ledger have it. The front end compares it with its own token's before each call. null: not paired, or fingerprintProblem says why none is given. Detection, not a guarantee"
+        },
+        "fingerprintProblem": {
+          "type": ["string", "null"],
+          "description": "null, or why there is no fingerprint: the hash file or its folder is not as engine pair leaves it (file_symlink, file_not_regular, file_nlink, file_mode, file_owner, dir_symlink, dir_not_directory, dir_mode, dir_owner), it does not hold a sha256 (file_malformed), or it cannot be read (unreadable). More reasons may be added within protocol 1"
+        }
       }
     },
 
