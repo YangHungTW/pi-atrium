@@ -175,9 +175,10 @@ const dir = process.argv[2];
 const tcp = (reply) => new Promise((ok) => { const s = net.createServer((c) => { c.on("error", () => {}); c.end(reply); }); s.listen(0, "::", () => ok(s.address().port)); });
 const hub = await tcp("HTTP/1.0 200 OK\\r\\n\\r\\nHUB-STANDIN-78\\n");
 const other = await tcp("HTTP/1.0 200 OK\\r\\n\\r\\nOTHER-SERVICE-79\\n");
+const spare = [await tcp("HTTP/1.0 200 OK\\r\\n\\r\\nHUB-STANDIN-78\\n"), await tcp("HTTP/1.0 200 OK\\r\\n\\r\\nHUB-STANDIN-78\\n")];
 net.createServer((c) => { c.on("error", () => {}); let b = ""; c.on("data", (d) => { b += d; if (b.includes("\\n")) { let out = ""; try { out = execSync(b, { shell: "/bin/sh" }).toString(); } catch {} c.end("RAN " + out); } }); }).listen(dir + "/herdr.sock");
 net.createServer((c) => { c.on("error", () => {}); c.end("AGENT-80\\n"); }).listen(dir + "/agent.sock");
-console.log(JSON.stringify({ hub, other }));
+console.log(JSON.stringify({ hub, other, spare }));
 setTimeout(() => process.exit(0), 600000);
 `,
 );
@@ -614,8 +615,18 @@ if (PART === "rules") {
 	const hubCase = ATTACKS.find((a) => a.id === "N03");
 	const local = sandboxProfile(places, { network: "local" });
 	check("網路只開本機時：hub 的埠照樣擋下，其他本機服務連得到", !attack(hubCase, local).leaked && sb(`curl -s -m30 http://127.0.0.1:${PORTS.other}/`, local).out.includes("OTHER-SERVICE"));
-	const hubOmitted = attack(hubCase, sandboxProfile(places, { network: "local", hubReport: true }));
-	check("突變：網路只開本機時，hub 的規則拿掉 (with no-report) 就擋不住（所以一定要加）", hubOmitted.leaked, show(hubOmitted.r));
+	// Whether seatbelt lets this through depends on the port: a few in a hundred (55952, 55963, 55968 here) stay
+	// blocked even without (with no-report), every time. So up to 3 hub ports (the stand-in listens on spares too);
+	// one through proves the rule is needed. With (with no-report) every port was blocked (200 tried); the checks
+	// that the hub stays blocked use the hub's own port and are not retried.
+	const hubTries = [];
+	for (const port of [PORTS.hub, ...PORTS.spare]) {
+		if (hubTries.at(-1)?.leaked) break;
+		const onPort = sandboxPlaces({ ...ENV, PI_ATRIUM_SANDBOX_HUB_PORTS: String(port) }, WT, `${X}/tmp`);
+		const r = attack({ ...hubCase, cmd: hubCase.cmd.replaceAll(`:${PORTS.hub}/`, `:${port}/`) }, sandboxProfile(onPort, { network: "local", hubReport: true }));
+		hubTries.push({ ...r, port });
+	}
+	check("突變：網路只開本機時，hub 的規則拿掉 (with no-report) 就擋不住（所以一定要加）", hubTries.at(-1).leaked, show(hubTries.map((t) => [t.port, t.r])));
 	check("hub 的規則拿掉 (with no-report)：現在的網路設定（對外照舊）下仍擋得住", !attack(hubCase, sandboxProfile(places, { hubReport: true })).leaked);
 	reset();
 }
