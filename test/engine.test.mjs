@@ -5,6 +5,7 @@ import { appendFileSync, chmodSync, cpSync, existsSync, linkSync, mkdirSync, rea
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { execReady } from "./exec-ready.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -178,6 +179,7 @@ check("engine info: TypeBox agrees", tbValid(info.json, "engineInfoOutput"));
 const FAKE_PI = `${T}/fake-pi`;
 writeFileSync(FAKE_PI, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "pi 9.8.7"; exit 0; fi\necho "$@" >> ${T}/fake-pi.args\n`);
 chmodSync(FAKE_PI, 0o755);
+await execReady(FAKE_PI);
 const withPi = (bin) => spawnSync(join(REPO, "bin/pi-atrium"), ["engine", "info"], { encoding: "utf8", env: { ...process.env, PI_ATRIUM_PI_BIN: bin } });
 check("engine info: pi.version from PI_ATRIUM_PI_BIN", JSON.parse(withPi(FAKE_PI).stdout).pi.version === "9.8.7", withPi(FAKE_PI).stdout);
 check("engine info: pi.version null when there is no pi", JSON.parse(withPi(`${T}/no-such-pi`).stdout).pi.version === null);
@@ -886,6 +888,7 @@ await f2.exited;
 		`#!/bin/sh\nprintf '%s\\0' "$@" >> ${HCD}/log; printf '\\036' >> ${HCD}/log\nmode=$(cat ${HCD}/mode 2>/dev/null || echo ok)\ncase "$1" in\n send) echo '{"error":{"hint":"x","kind":"not_found","message":"no terminal"}}' >&2; exit 3;;\n run) [ "$mode" = ok ] && { echo '{"id":"t9"}'; exit 0; }; echo "{\\"error\\":{\\"hint\\":\\"x\\",\\"kind\\":\\"$mode\\",\\"message\\":\\"hc says $mode\\"}}" >&2; exit 4;;\nesac\n`,
 	);
 	chmodSync(`${HCD}/bin/hc`, 0o755);
+	await execReady(`${HCD}/bin/hc`);
 	const TOKEN = "7".repeat(64);
 	const drop = ["PI_ATRIUM_BOARD", "PI_ATRIUM_LEDGER", "PI_ATRIUM_EVENTS", "PI_ATRIUM_FLOW", "PI_ATRIUM_STATE", "PI_ATRIUM_CONFIG"];
 	const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !drop.includes(k)));

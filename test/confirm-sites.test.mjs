@@ -8,6 +8,7 @@ import { execSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
+import { execReady } from "./exec-ready.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -41,6 +42,7 @@ writeFileSync(
 );
 writeFileSync(`${T}/bin/herdr-app`, "#!/bin/sh\nexit 0\n");
 for (const b of ["hc", "gh", "herdr-app"]) chmodSync(`${T}/bin/${b}`, 0o755);
+await execReady(...["hc", "gh", "herdr-app"].map((b) => `${T}/bin/${b}`));
 
 const { APPROVE, confirmVia, DENY } = await import("../extensions/lib/ask-bridge.ts");
 const { FileStore } = await import("../extensions/lib/flow-store.ts");

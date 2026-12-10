@@ -4,6 +4,7 @@ import { execSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
+import { execReady } from "./exec-ready.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -45,6 +46,7 @@ chmodSync(`${T}/bin/herdr-app`, 0o755);
 mkdirSync(`${T}/herdr-app-home`, { recursive: true });
 writeFileSync(`${T}/herdr-app-home/settings.json`, JSON.stringify({ worktrees: { directory: WTS } }));
 chmodSync(`${T}/bin/gh`, 0o755);
+await execReady(...["hc", "herdr-app", "gh"].map((b) => `${T}/bin/${b}`));
 
 // projects: shop (with bare remote that has main + staging), blog, and a .wt folder that must be skipped
 const sh = (c, cwd) => execSync(c, { cwd, stdio: "pipe" }).toString();

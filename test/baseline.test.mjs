@@ -19,6 +19,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
+import { execReady } from "./exec-ready.mjs";
 
 // Without BASELINE_MODE: run this file once per mode, one after the other, and pass on what they print.
 const MODES = ["legacy", "default"];
@@ -84,6 +85,7 @@ writeFileSync(
 );
 writeFileSync(`${T}/bin/herdr-app`, "#!/bin/sh\nexit 0\n");
 for (const b of ["hc", "gh", "herdr-app"]) chmodSync(`${T}/bin/${b}`, 0o755);
+await execReady(...["hc", "gh", "herdr-app"].map((b) => `${T}/bin/${b}`));
 mkdirSync(`${T}/herdr-app-home`, { recursive: true });
 writeFileSync(`${T}/herdr-app-home/settings.json`, JSON.stringify({ worktrees: { directory: WTS } }));
 

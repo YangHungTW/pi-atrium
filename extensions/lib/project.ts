@@ -19,6 +19,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { Environment } from "../../packages/provenflow/src/flow/requirement.ts";
+import { QUICK_CMD_MS } from "./common.ts";
 import { defaultFlow, flowEnvironments, parseFlow, type Stage } from "./flow.ts";
 import { parseProviderSetting, type ProviderSetting } from "./providers.ts";
 
@@ -75,7 +76,7 @@ type Exec = (cmd: string, args: string[], opts?: { cwd?: string; timeout?: numbe
 
 /** The main checkout of a repo, from any of its worktrees. */
 export async function mainCheckout(exec: Exec, dir: string): Promise<string | undefined> {
-	const r = await exec("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], { timeout: 5000 });
+	const r = await exec("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], { timeout: QUICK_CMD_MS });
 	const common = r.code === 0 ? r.stdout.trim() : "";
 	return common && basename(common) === ".git" ? dirname(common) : undefined;
 }

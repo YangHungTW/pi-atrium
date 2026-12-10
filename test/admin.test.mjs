@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, wr
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 import { isReadOnly } from "../extensions/admin.ts";
+import { execReady } from "./exec-ready.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -31,6 +32,7 @@ Object.assign(process.env, {
 });
 writeFileSync(`${T}/bin/hc`, `#!/bin/sh\necho "hc $*" >> ${HCLOG}\nexit 0\n`);
 chmodSync(`${T}/bin/hc`, 0o755);
+await execReady(`${T}/bin/hc`);
 writeFileSync(`${AGENT}/AGENTS.md`, "# 全域規則\n- 用繁體中文回覆\n");
 writeFileSync(`${AGENT}/auth.json`, '{"secret":"x"}');
 

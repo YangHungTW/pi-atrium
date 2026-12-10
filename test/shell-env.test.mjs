@@ -9,6 +9,7 @@ import { execSync } from "node:child_process";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
+import { execReady } from "./exec-ready.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -162,6 +163,7 @@ Object.assign(process.env, {
 LEAKS.push("fake-header-77");
 writeFileSync(`${T}/bin/hc`, "#!/bin/sh\nexit 0\n");
 chmodSync(`${T}/bin/hc`, 0o755);
+await execReady(`${T}/bin/hc`);
 mkdirSync(`${T}/remotes`, { recursive: true });
 sh(`git init -q --bare -b main ${REMOTE}`, T);
 const SHOP = `${ROOT}/shop`;

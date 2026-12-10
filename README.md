@@ -591,6 +591,8 @@ npm run lint:sh    # 需要 shellcheck
 
 `npm test` 會在 repo 裡一個臨時的資料夾（`.test-work-*`，跑完就刪）當成 HOME，跑一次 `install.sh`，再用 pi 的 SDK 搭配腳本化的假模型、真的 git repo，以及假的 `gh`、`hc`、`herdr-app` 跑完整流程。不會碰到你自己的 `~/.pi`、AWS、GitHub 或 herdr：每個測試都把 HOME 和設定檔指到臨時資料夾，而且測試啟動的每個 node 行程都會載入 `test/home-guard.mjs`，記下任何指到真正 `~/.pi` 的檔案操作；最後的 `real-home` 檢查要求這份紀錄是空的。
 
+各組測試分成五條線同時跑，每條線有自己一份測試用 HOME（安裝完複製的），線和線之間不共用狀態；同一條線裡照順序跑。輸出照固定順序列出每組的項數和秒數。macOS 第一次直接執行新寫出來的檔案前會先檢查它，機器忙時可能卡 8 秒以上：`test/exec-ready.mjs` 在計時的部分之前，先把 checkout、安裝出來的啟動指令和測試寫的假 `hc`、`gh`、`pi` 各跑到不再卡。
+
 | 測試 | 涵蓋 |
 | --- | --- |
 | `rules` | 64 條危險指令會被攔、43 條一般開發指令不會被誤攔；`git push` 的 74 種寫法（`git -C x push`、`xargs git push`、`bash -c "git push"`、`echo git push \| sh`、`git submodule foreach git push`、`git rebase -x 'git push'`、`git -c core.pager="git push" log`、`GIT_EDITOR="git push origin" git commit`…）會跳確認；只是提到 push 的，舊規則命中的（`echo git push`）照舊問，舊規則不命中的 51 條（`git status`、`git stash push`、`git log --grep push`、`git commit -m "fix git push"`…）不問；4 種已知會多問的寫法確實會問；舊規則會問的新規則都會問，沒有例外（365 條語料，含 Leo 三次驗收的所有寫法）；34 種包裝模板 × 50 個程式名的組合，舊規則命中的都會問；確認紀錄 `flow/` 在 `PI_ATRIUM_DATA`、`PI_ATRIUM_FLOW` 和兩者都設定時，用 shell 寫入（`rm`、`mv`、`cp`、`tee`、`>`）會跳確認，讀取不會 |

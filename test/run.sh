@@ -32,6 +32,8 @@ if ! HOME="$PIKIT_TEST_HOME" PATH="$PIKIT_TEST_HOME/shim:$PATH" PI_ATRIUM_PROVID
   cat "$WORK/install.log" >&2
   exit 1
 fi
+# everything the tests run directly is new here: let macOS check it now, all at once (test/exec-ready.mjs)
+"$NODE_BIN" test/exec-ready.mjs bin/pi-* "$PIKIT_TEST_HOME"/.pi/atrium/bin/pi-* "$ROOT/node_modules/.bin/pi"
 
 fail=0
 total=0
@@ -146,17 +148,48 @@ else
   fail=1
 fi
 
-# each test runs with HOME and the settings file in the test HOME
+# The tests run in lanes side by side (one after another took over 8 minutes); each lane has its own copy of
+# the test HOME, so lanes share nothing (each test keeps to its own folder under PIKIT_TEST_TMP). Within a
+# lane, one after another as before (approvals uses the repo security makes). Each test runs with HOME and
+# the settings file in its lane's HOME.
+LANES=(
+  "sandbox rules config system-prompt shell-env"
+  "confirm-policy verification tasks"
+  "baseline engine security approvals"
+  "install-elsewhere confirm-sites engine-guard"
+  "providers admin multi-project flow-store flow"
+)
+lane=0
+for tests in "${LANES[@]}"; do
+  lane=$((lane + 1))
+  H="$WORK/home-$lane"
+  cp -R "$PIKIT_TEST_HOME" "$H"
+  (
+    for t in $tests; do
+      t0=$SECONDS
+      if HOME="$H" PIKIT_TEST_HOME="$H" PI_ATRIUM_CONFIG="$H/.pi/atrium.json" "$NODE_BIN" --experimental-strip-types --no-warnings "test/$t.test.mjs" >"$WORK/out-$t" 2>&1; then
+        echo 0 >"$WORK/rc-$t"
+      else
+        echo 1 >"$WORK/rc-$t"
+      fi
+      echo $((SECONDS - t0)) >"$WORK/sec-$t"
+    done
+  ) &
+done
+wait
+
 for t in rules config engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store install-elsewhere confirm-policy confirm-sites engine-guard shell-env sandbox baseline; do
   printf '%-16s ' "$t"
-  if out="$(HOME="$PIKIT_TEST_HOME" PI_ATRIUM_CONFIG="$PIKIT_TEST_HOME/.pi/atrium.json" "$NODE_BIN" --experimental-strip-types --no-warnings "test/$t.test.mjs" 2>&1)"; then
+  out="$(cat "$WORK/out-$t" 2>/dev/null || echo "沒有執行")"
+  secs="$(cat "$WORK/sec-$t" 2>/dev/null || echo "?")"
+  if [ "$(cat "$WORK/rc-$t" 2>/dev/null)" = 0 ]; then
     n="$(grep -c '^PASS' <<<"$out" || true)"
     total=$((total + n))
-    echo "$n passed"
+    echo "$n passed (${secs}s)"
     # a test that cannot run here says why (sandbox: not macOS)
     grep '^SKIP' <<<"$out" >&2 || true
   else
-    echo "FAILED"
+    echo "FAILED (${secs}s)"
     grep -v '^PASS' <<<"$out" >&2
     fail=1
   fi

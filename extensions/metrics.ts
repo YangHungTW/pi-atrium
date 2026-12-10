@@ -14,7 +14,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { CLOSED, listReqs, type Requirement } from "./lib/board-store.ts";
-import { clock, getRole } from "./lib/common.ts";
+import { clock, getRole, QUICK_CMD_MS } from "./lib/common.ts";
 import { loadProject } from "./lib/project.ts";
 
 const HOUR = 3_600_000;
@@ -154,7 +154,7 @@ export default function metrics(pi: ExtensionAPI) {
 			seen.add(r.project);
 			const project = await loadProject(pi.exec.bind(pi), r.projectPath);
 			const base = project.config.environments.at(-1)?.base ?? "main";
-			const ref = (await pi.exec("git", ["-C", r.projectPath, "rev-parse", "--verify", "--quiet", `origin/${base}`], { timeout: 5000 })).code === 0 ? `origin/${base}` : base;
+			const ref = (await pi.exec("git", ["-C", r.projectPath, "rev-parse", "--verify", "--quiet", `origin/${base}`], { timeout: QUICK_CMD_MS })).code === 0 ? `origin/${base}` : base;
 			const log = await pi.exec("git", ["-C", r.projectPath, "log", ref, `--since=${days}.days`, "-i", "--grep=^revert", "--format=%h"], { timeout: 15_000 });
 			const n = log.code === 0 ? log.stdout.split("\n").filter(Boolean).length : 0;
 			if (n) out[r.project] = n;

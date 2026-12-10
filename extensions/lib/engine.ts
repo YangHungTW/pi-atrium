@@ -20,7 +20,7 @@ import {
 } from "../../packages/provenflow/src/flow/view.ts";
 import { openAsks, placeOf, type QuestionItem, questionItem, unsourcedAnswers } from "./ask-view.ts";
 import { awaitingPrs, type AwaitingPr, daysUntil, isOpen, type Requirement, readReq } from "./board-store.ts";
-import { clock } from "./common.ts";
+import { clock, QUICK_CMD_MS } from "./common.ts";
 import { config } from "./config.ts";
 import { lastSeq, type StoredEvent } from "./events.ts";
 import { paired, storedFingerprint } from "./engine-auth.ts";
@@ -207,7 +207,7 @@ function commit(): string | null {
 	}
 	if (!existsSync(join(ROOT, ".git"))) return null; // never a repository around the install folder
 	try {
-		const c = execFileSync("git", ["-C", ROOT, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim();
+		const c = execFileSync("git", ["-C", ROOT, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: QUICK_CMD_MS }).trim();
 		return /^[0-9a-f]{7,64}$/.test(c) ? c : null;
 	} catch {
 		return null;
@@ -235,7 +235,7 @@ function piVersion(): string | null {
 		// unreadable: ask the binary
 	}
 	try {
-		const out = execFileSync(found, ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
+		const out = execFileSync(found, ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: QUICK_CMD_MS });
 		return /\d+\.\d+\.\d+[\w.+-]*/.exec(out)?.[0] ?? null;
 	} catch {
 		return null;

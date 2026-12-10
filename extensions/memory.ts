@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { basename, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { appendLedger, getRole, isWithin, localKey, MEMORY_ROOT, remoteToKey } from "./lib/common.ts";
+import { appendLedger, getRole, isWithin, localKey, MEMORY_ROOT, QUICK_CMD_MS, remoteToKey } from "./lib/common.ts";
 
 interface Entry {
 	file: string;
@@ -65,11 +65,11 @@ export default function memory(pi: ExtensionAPI) {
 	let key = "";
 
 	async function resolveDir(cwd: string): Promise<void> {
-		const r = await pi.exec("git", ["-C", cwd, "remote", "get-url", "origin"], { timeout: 5000 });
+		const r = await pi.exec("git", ["-C", cwd, "remote", "get-url", "origin"], { timeout: QUICK_CMD_MS });
 		if (r.code === 0 && r.stdout.trim()) {
 			key = remoteToKey(r.stdout);
 		} else {
-			const top = await pi.exec("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { timeout: 5000 });
+			const top = await pi.exec("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { timeout: QUICK_CMD_MS });
 			key = localKey(top.code === 0 && top.stdout.trim() ? top.stdout.trim() : cwd);
 		}
 		dir = join(MEMORY_ROOT, key);

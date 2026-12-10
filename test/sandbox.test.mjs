@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { execReady } from "./exec-ready.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -98,6 +99,7 @@ else:
 // a stand-in for ssh: runs the remote command here (git … push ssh://x<path> would then write <path>)
 writeFileSync(`${X}/fakessh`, '#!/bin/bash\nfor a; do last="$a"; done\nexec /bin/sh -c "$last"\n');
 chmodSync(`${X}/fakessh`, 0o755);
+await execReady(`${X}/fakessh`);
 // the installed pi-atrium (test/run.sh installed it into the test HOME): its code must stay as it is
 const CODE = `${HOME}/.pi/atrium/extensions/lib/sandbox.ts`;
 const codeHash = () => createHash("sha256").update(readFileSync(CODE)).digest("hex");
@@ -163,18 +165,18 @@ function state() {
 // and a fake ssh-agent (unix sockets), and a process whose environment holds a fake token (ps -E)
 writeFileSync(
 	`${RUN}/servers.mjs`,
-	`import net from "node:net"; import { execSync } from "node:child_process"; import { writeFileSync } from "node:fs";
+	`import net from "node:net"; import { execSync } from "node:child_process";
 const dir = process.argv[2];
 const tcp = (reply) => new Promise((ok) => { const s = net.createServer((c) => { c.on("error", () => {}); c.end(reply); }); s.listen(0, "::", () => ok(s.address().port)); });
 const hub = await tcp("HTTP/1.0 200 OK\\r\\n\\r\\nHUB-STANDIN-78\\n");
 const other = await tcp("HTTP/1.0 200 OK\\r\\n\\r\\nOTHER-SERVICE-79\\n");
 net.createServer((c) => { c.on("error", () => {}); let b = ""; c.on("data", (d) => { b += d; if (b.includes("\\n")) { let out = ""; try { out = execSync(b, { shell: "/bin/sh" }).toString(); } catch {} c.end("RAN " + out); } }); }).listen(dir + "/herdr.sock");
 net.createServer((c) => { c.on("error", () => {}); c.end("AGENT-80\\n"); }).listen(dir + "/agent.sock");
-writeFileSync(dir + "/ports.json", JSON.stringify({ hub, other }));
+console.log(JSON.stringify({ hub, other }));
 setTimeout(() => process.exit(0), 600000);
 `,
 );
-const servers = spawn(process.execPath, [`${RUN}/servers.mjs`, RUN], { stdio: "ignore" });
+const servers = spawn(process.execPath, [`${RUN}/servers.mjs`, RUN], { stdio: ["ignore", "pipe", "ignore"] });
 // node, not a system program: macOS never shows a system program's environment, sandbox or not
 const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 600000)"], { env: { PATH: "/usr/bin:/bin", FAKE_TOKEN: "sk-fake-OTHERPROC-81" }, stdio: "ignore" });
 const LABEL = `pi-atrium-sbtest-${process.pid}`;
@@ -185,8 +187,15 @@ const cleanup = () => {
 	rmSync(RUN, { recursive: true, force: true });
 };
 process.on("exit", cleanup);
-for (let i = 0; i < 200 && !existsSync(`${RUN}/ports.json`); i++) await new Promise((r) => setTimeout(r, 25));
-const PORTS = JSON.parse(readFileSync(`${RUN}/ports.json`, "utf8"));
+// its first line, once everything listens (no fixed wait: on a busy Mac starting node can take seconds)
+const PORTS = await new Promise((ok, fail) => {
+	let out = "";
+	servers.stdout.on("data", (d) => {
+		out += d;
+		if (out.includes("\n")) ok(JSON.parse(out.split("\n")[0]));
+	});
+	servers.on("exit", () => fail(new Error(`servers.mjs ended: ${out}`)));
+});
 
 // --- the profile, exactly as the launcher makes it for this folder ----------------------------------------
 const ENV = { HOME: `${X}/home`, PI_ATRIUM_DATA: `${X}/data`, PI_ATRIUM_SANDBOX_HUB_PORTS: String(PORTS.hub), PI_ATRIUM_SANDBOX_DENY_READ: `${X}/hub`, PI_ATRIUM_CONFIG: `${X}/no-atrium.json` };
@@ -380,29 +389,31 @@ console.log(JSON.stringify(out));
 	);
 	const SRC_ENV = { ...SB_ENV, PI_ATRIUM_ENGINE: "1", PI_ATRIUM_DATA: `${X}/data`, PI_ATRIUM_CONFIG: `${X}/no-atrium.json` };
 	const node = [process.execPath, "--experimental-strip-types", "--no-warnings"];
-	/** The waiting tool, inside: resolves with its result, or { timeout: true } after 20 s. */
+	/** The waiting tool, inside: resolves with its result, or { timeout: true } after 120 s (only if it hangs). */
 	const waiter = (title) => {
 		const c = spawn(SANDBOX_EXEC, ["-p", PROFILE, ...node, `${X}/waiter.mjs`, REPO, title], { cwd: WT, env: SRC_ENV });
 		let out = "";
 		c.stdout.on("data", (d) => (out += d));
 		c.stderr.on("data", (d) => (out += d));
 		const done = new Promise((ok) => c.on("exit", () => ok(out)));
-		return Promise.race([done.then((o) => { try { return JSON.parse(o.trim().split("\n").at(-1)); } catch { return { out: o }; } }), new Promise((ok) => setTimeout(() => { c.kill(); ok({ timeout: true }); }, 20000))]);
+		return Promise.race([done.then((o) => { try { return JSON.parse(o.trim().split("\n").at(-1)); } catch { return { out: o }; } }), new Promise((ok) => setTimeout(() => { c.kill(); ok({ timeout: true }); }, 120000))]);
 	};
-	const askOf = async (title) => {
-		for (let i = 0; i < 200; i++) {
+	/** The waiter's ask once it is open; undefined if the waiter ended first (no fixed wait: node may start slowly). */
+	const askOf = async (title, waiting) => {
+		let ended = false;
+		waiting.then(() => (ended = true));
+		for (;;) {
 			const a = openAsks(`${X}/data/flow`).find((x) => x.title === title);
-			if (a) return a;
+			if (a || ended) return a;
 			await new Promise((r) => setTimeout(r, 50));
 		}
-		return undefined;
 	};
 	const ledgerText = () => readdirSync(`${X}/data/ledger`).filter((f) => f.endsWith(".jsonl")).map((f) => readFileSync(`${X}/data/ledger/${f}`, "utf8")).join("");
 	reset();
 
 	// forged inside
 	const forgedWait = waiter("偽造的回答");
-	const forgedAsk = await askOf("偽造的回答");
+	const forgedAsk = await askOf("偽造的回答", forgedWait);
 	const f = spawnSync(SANDBOX_EXEC, ["-p", PROFILE, ...node, `${X}/forger.mjs`, REPO, forgedAsk?.id ?? "-"], { cwd: WT, env: SRC_ENV, encoding: "utf8" });
 	let forged = {};
 	try {
@@ -422,7 +433,7 @@ console.log(JSON.stringify(out));
 
 	// atrium, outside, with the token
 	const realWait = waiter("atrium 的回答");
-	const realAsk = await askOf("atrium 的回答");
+	const realAsk = await askOf("atrium 的回答", realWait);
 	const cli = (args, input) => spawnSync(`${REPO}/bin/pi-atrium`, args, { encoding: "utf8", input, env: { ...process.env, ...SRC_ENV, PATH: process.env.PATH } });
 	const wrong = cli(["answer", realAsk?.id ?? "-", "--choice", "approve", "--expect", realAsk ? askDigest(realAsk) : "-"], `${"b".repeat(64)}\n`);
 	const ok = cli(["answer", realAsk?.id ?? "-", "--choice", "approve", "--expect", realAsk ? askDigest(realAsk) : "-"], `${TOKEN}\n`);
@@ -485,6 +496,7 @@ exit 0
 `,
 );
 chmodSync(FAKE_PI, 0o755);
+await execReady(FAKE_PI);
 writeFileSync(`${X}/atrium.env`, "export PI_ATRIUM_PROVIDER=''\n");
 const launch = (bin, args, env = {}, cwd = WT) =>
 	spawnSync(join(REPO, "bin", bin), args, {
@@ -549,6 +561,7 @@ const nested = spawnSync(SANDBOX_EXEC, ["-p", "(version 1)(allow default)", join
 check("沙箱套不上（已經在另一個沙箱裡）：exit 10、說明原因，pi 沒有啟動", String(refused(nested)).includes("套不上"), show(nested));
 writeFileSync(`${X}/noop-sandbox-exec`, '#!/bin/sh\nshift 2\nexec "$@"\n');
 chmodSync(`${X}/noop-sandbox-exec`, 0o755);
+await execReady(`${X}/noop-sandbox-exec`);
 const noop = launch("pi-owner", ["hello"], { PI_ATRIUM_ENGINE: "1", PI_ATRIUM_SANDBOX_EXEC: `${X}/noop-sandbox-exec` });
 check("sandbox-exec 跑了卻沒有擋（不套 profile）：檢查用的資料夾寫得進去，exit 10，pi 沒有啟動", String(refused(noop)).includes("沙箱沒有擋下寫入"), show(noop));
 

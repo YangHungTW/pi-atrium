@@ -23,7 +23,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Subject } from "../../packages/provenflow/src/types.ts";
 import { confirmVia, NO_UI } from "./ask-bridge.ts";
-import { appendLedger, STATE_DIR } from "./common.ts";
+import { appendLedger, QUICK_CMD_MS, STATE_DIR } from "./common.ts";
 import { config } from "./config.ts";
 import { autoApproved, type PlanApproval, POLICY, SITE_POLICIES } from "./confirm-policy.ts";
 import { type GateConfig, type LoadedProject, loadProject } from "./project.ts";
@@ -167,7 +167,7 @@ export async function runGate(
 	signal?: AbortSignal,
 	req?: RequirementChecks,
 ): Promise<GateResult> {
-	const head = await pi.exec("git", ["-C", dir, "rev-parse", "HEAD"], { timeout: 5000 });
+	const head = await pi.exec("git", ["-C", dir, "rev-parse", "HEAD"], { timeout: QUICK_CMD_MS });
 	const commit = head.code === 0 ? head.stdout.trim() : "";
 	const project = await loadProject(pi.exec.bind(pi), dir);
 	if (project.error) return { pass: false, gatePass: false, report: project.error, steps: [], commit };

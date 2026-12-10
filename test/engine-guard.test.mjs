@@ -8,6 +8,7 @@ import { execSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
+import { execReady } from "./exec-ready.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -245,6 +246,7 @@ writeFileSync(`${T}/bin/hc`, "#!/bin/sh\nexit 0\n");
 writeFileSync(`${T}/bin/gh`, `#!/bin/sh\necho "gh $*" >> ${GHLOG}\ncase "$1 $2" in\n "pr create") echo "https://github.com/acme/shop/pull/1";;\n "pr view") echo OPEN;;\nesac\nexit 0\n`);
 writeFileSync(`${T}/bin/herdr-app`, "#!/bin/sh\nexit 0\n");
 for (const b of ["hc", "gh", "herdr-app"]) chmodSync(`${T}/bin/${b}`, 0o755);
+await execReady(...["hc", "gh", "herdr-app"].map((b) => `${T}/bin/${b}`));
 // the project and its bare remote, set up before engine mode puts the second layer in this process
 mkdirSync(`${T}/remotes`, { recursive: true });
 sh(`git init -q --bare -b main ${REMOTE}`, T);

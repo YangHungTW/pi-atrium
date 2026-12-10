@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { createServer } from "node:http";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
+import { execReady } from "./exec-ready.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -44,6 +45,7 @@ fake("hc", "");
 fake("herdr-app", "");
 fake("gh", `case "$1 $2" in\n "pr create") echo "https://github.com/acme/shop/pull/7";;\n "pr view") echo "\${FAKE_STATE:-OPEN}";;\nesac`);
 fake("glab", `case "$*" in\n *"--method POST"*) echo '{"web_url":"https://gitlab.example.com/acme/shop/-/merge_requests/12"}';;\n *merge_requests/12*) echo '{"state":"merged"}';;\nesac`);
+await execReady(...["hc", "herdr-app", "gh", "glab"].map((b) => `${T}/bin/${b}`));
 mkdirSync(`${T}/herdr-app-home`, { recursive: true });
 writeFileSync(`${T}/herdr-app-home/settings.json`, JSON.stringify({ worktrees: { directory: WTS } }));
 
@@ -216,6 +218,7 @@ mkdirSync(`${PLUGINS}/pr`, { recursive: true });
 const ACME = `${PLUGINS}/pr/acme`;
 writeFileSync(ACME, `#!/bin/sh\ncat > ${T}/acme.in\ncase "$1" in\n create_pr) echo '{"url":"https://git.acme.test/pr/1"}';;\n pr_status) echo '{"state":"OPEN"}';;\nesac\n`);
 chmodSync(ACME, 0o755);
+await execReady(ACME);
 settings("acme");
 const a1 = await shipOne("20261207-acme", [true, false]);
 check("own plugin asks before its first run, shows the file", a1.dialogs[1]?.title.includes("第一次執行這個 PR 外掛") && a1.dialogs[1]?.message.includes(ACME), JSON.stringify(a1.dialogs));

@@ -3,6 +3,7 @@ import { execSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
+import { execReady } from "./exec-ready.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -40,6 +41,7 @@ writeFileSync(
 const APPLOG = `${T}/herdr-app.log`;
 writeFileSync(`${T}/bin/herdr-app`, `#!/bin/sh\necho "herdr-app $*" >> ${APPLOG}\n[ "$2 $4" = "layout.switch missing" ] && exit 1\nexit 0\n`);
 for (const b of ["hc", "gh", "herdr-app"]) chmodSync(`${T}/bin/${b}`, 0o755);
+await execReady(...["hc", "gh", "herdr-app"].map((b) => `${T}/bin/${b}`));
 
 const sh = (c, cwd) => execSync(c, { cwd, stdio: "pipe" }).toString();
 mkdirSync(`${T}/remotes`, { recursive: true });

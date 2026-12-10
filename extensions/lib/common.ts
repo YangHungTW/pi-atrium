@@ -68,6 +68,11 @@ export function agentName(name: string): string {
 	return `${full.slice(0, HERDR_NAME_MAX - 9).replace(/-+$/, "")}-${createHash("sha256").update(full).digest("hex").slice(0, 8)}`;
 }
 export const HERDR_NAME_MAX = 32;
+/**
+ * Time a quick command (git rev-parse, git remote get-url, pi --version) gets. Not a few seconds: on a busy Mac
+ * the system checks a program before it starts (syspolicyd), which alone can take 8 s or more.
+ */
+export const QUICK_CMD_MS = 30_000;
 /** The herdr name of a project's owner. */
 export const ownerOf = (project: string) => agentName(`owner-${project}`);
 

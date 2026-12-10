@@ -35,6 +35,7 @@ import {
 	herdrWorktreesRoot,
 	ownerOf,
 	projectRoots,
+	QUICK_CMD_MS,
 	type Role,
 	STATE_DIR,
 	slug,
@@ -197,7 +198,7 @@ export default function board(pi: ExtensionAPI) {
 					}
 					if (!isDir) continue;
 					const key = slug(name);
-					const remote = (await exec("git", ["-C", path, "remote", "get-url", "origin"], { timeout: 5000 })).stdout.trim();
+					const remote = (await exec("git", ["-C", path, "remote", "get-url", "origin"], { timeout: QUICK_CMD_MS })).stdout.trim();
 					const desc = describe(path);
 					const open = listReqs(key).filter(isOpen).length;
 					rows.push(`- ${key}　${path}${remote ? `　(${remote})` : ""}\n  負責人：${ownerOf(key)}　進行中需求：${open}\n  ${desc}`);

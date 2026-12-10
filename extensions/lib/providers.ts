@@ -16,7 +16,7 @@ import { accessSync, constants, existsSync, mkdirSync, readFileSync, writeFileSy
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { appendLedger, PLUGINS_DIR, STATE_DIR } from "./common.ts";
+import { appendLedger, PLUGINS_DIR, QUICK_CMD_MS, STATE_DIR } from "./common.ts";
 
 export const BUILTIN_PROVIDERS = ["github", "gitlab", "bitbucket", "bitbucket-dc"] as const;
 const BUILTIN_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "plugins", "pr");
@@ -61,7 +61,7 @@ export function detectProvider(remote: string): string | undefined {
 }
 
 export async function resolveProvider(exec: Exec, dir: string, setting: ProviderSetting | undefined): Promise<Provider | { error: string }> {
-	const r = await exec("git", ["-C", dir, "remote", "get-url", "origin"], { timeout: 5000 });
+	const r = await exec("git", ["-C", dir, "remote", "get-url", "origin"], { timeout: QUICK_CMD_MS });
 	const remote = r.code === 0 ? r.stdout.trim() : "";
 	if (!remote) return { error: "這個 repo 沒有 origin remote，不知道要在哪裡開 PR。" };
 	const name = setting?.name ?? detectProvider(remote);
