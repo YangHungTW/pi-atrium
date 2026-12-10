@@ -53,8 +53,35 @@
 - **直接按 Enter（skip）**：不設定，所有角色都用 pi 自己的預設。第一次打開 pi 時用 `/login` 登入（例如 Claude 訂閱或 API key）、`/model` 選模型。
 - **`amazon-bedrock`**：會再問 AWS profile 和 region。
 - **其他 provider**（`anthropic`、`openai`、`openrouter`…）：只問各角色的模型；登入用 pi 的 `/login <provider>` 或對應的 API key 環境變數，atrium.env 不存任何金鑰。
+- **`mixed`（混用）**：不同角色用不同 provider，見下面〈混用多個 provider〉。
 
-各角色的模型都可以留空，留空就用 pi 的預設。之後想改，執行 `./install.sh --reconfigure`。
+各角色的模型都可以留空，留空就用 pi 的預設（`mixed` 除外：七個角色都要填）。之後想改，執行 `./install.sh --reconfigure`。
+
+寫進 atrium.env 的每個值（provider、各角色的模型、AWS profile 和 region、專案根目錄、`PI_ATRIUM_ADMIN_ZONES` 等）都不能有單引號、換行或其他控制字元，否則 atrium.env 會被寫壞，甚至夾帶指令。單一 provider 和 `mixed` 都一樣：`--yes` 會指出是哪個變數並以非 0 結束，不寫 atrium.env；互動模式會重問。
+
+**混用多個 provider**：例如負責人用 Claude 訂閱、總管用 OpenAI、worker 用 Bedrock。provider 選 `mixed` 之後：
+- 七個角色的模型都要寫成 `provider/model`（例如 `anthropic/claude-opus-4-6`），斜線前後都不能空。格式不對時，互動模式會重問；`--yes` 會指出是哪個變數，然後以非 0 結束。
+- `--yes` 時，設 `PI_ATRIUM_PROVIDER=mixed`，或者不設 provider 但模型帶 `provider/` 前綴，都算混用。
+- atrium.env 的 `PI_ATRIUM_PROVIDER` 會是空的。有值的話，啟動腳本會對所有角色加上 `--provider`，就沒辦法混用了。啟動腳本把每個模型原樣用 `--model` 交給 pi，pi 依前綴選 provider。
+- install.sh 會列出這些模型用到的 provider，提示每個各登入一次：在 pi 裡輸入 `/login <provider>`，或在終端機執行 `pi auth login <provider>`。
+- 登入資料都存在同一份 `~/.pi/agent/auth.json`，一個 provider 一筆，登入一個不會蓋掉其他的。這份是整台機器共用的，不是每個 office 各一份：`PI_ATRIUM_DATA`、`PI_ATRIUM_ENV` 都不會搬動它。
+- 只有某個模型以 `amazon-bedrock/` 開頭時，才會問 AWS profile 和 region、寫進 atrium.env，並做〈安全性〉提到的 Bedrock 身分檢查。
+- 最後的驗證會對每個模型跑 `pi auth check --model <模型> --json --no-refresh`。它只檢查本機有沒有這個 provider 的登入資料（`~/.pi/agent/auth.json`，或 provider 的 API key 環境變數），不連線、不呼叫模型，也不刷新 OAuth token。OAuth token 過期時仍然回報 `ready`：這一步不看有沒有過期，pi 實際用到時才會自己刷新，刷新失敗再重新 `/login <provider>`。回報 `not_ready` 的會警告「還沒登入」並提示 `/login <provider>`；回報 `invalid`（例如 pi 認不出 provider 名稱）的會警告認不出這個 provider。
+
+```sh
+export PI_ATRIUM_PROVIDER=''        # 一定要空的
+export AWS_PROFILE='bedrock-only'   # 有 amazon-bedrock/ 模型時才有這兩行
+export AWS_REGION='us-east-1'
+export PI_OWNER_MODEL='anthropic/claude-opus-4-6'
+export PI_DISPATCHER_MODEL='openai/gpt-5.4'
+export PI_WORKER_MODEL='amazon-bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0'
+export PI_FAST_MODEL='openrouter/~anthropic/claude-haiku-latest'
+export PI_REVIEW_MODEL='anthropic/claude-opus-4-6'
+export PI_ASSISTANT_MODEL='openai/gpt-5.4'
+export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
+```
+
+模型 ID 以 `pi --list-models <provider>` 列出的為準，上面只是格式範例；可以加 `:high` 這類 thinking 後綴。也可以自己把 atrium.env 改成這樣。不過**之後不要再執行 `./install.sh --reconfigure`**：它會用新內容整份覆蓋 atrium.env，手改的設定都會不見。一般重跑 `./install.sh`（不加 `--reconfigure`）會沿用既有的 atrium.env。
 
 | 項目 | 位置 |
 | --- | --- |
@@ -345,7 +372,7 @@
 2. 在 `~/.aws/config` 建一個專用 profile（例如 `pi-bedrock`）指向它
 3. `./install.sh --reconfigure`，AWS profile 填 `pi-bedrock`
 
-安裝結束時會顯示 agent 實際用的 AWS 身分，請確認不是你平常的管理員帳號。
+安裝結束時會顯示 agent 實際用的 AWS 身分，請確認不是你平常的管理員帳號。混用 provider 時，只要有一個角色的模型是 `amazon-bedrock/…`，也一樣會問 profile、顯示這個身分。
 
 ### 確認閘會攔什麼
 
@@ -465,7 +492,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 1141 項：provenflow 102 項，加上 test/run.sh 的 1039 項（權限規則 294 項：rules 258、engine-guard 36；設定檔 67 項；引擎介面 197 項；行為 481 項）
+npm test           # 1175 項：provenflow 102 項，加上 test/run.sh 的 1073 項（權限規則 294 項：rules 258、engine-guard 36；設定檔 67 項；引擎介面 197 項；行為 515 項）
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
 ```
@@ -486,7 +513,7 @@ npm run lint:sh    # 需要 shellcheck
 | `confirm-policy` | 確認次數：計畫核准時列出並核准閘門和檢查指令，之後不再問、指令改了才問（只改參數也問）；計畫回報之後才改的檢查指令或專案閘門（例如多一行 `echo SNEAKY > sneaky.txt`），`stage_approve` 和 `open_pr` 都會跳視窗，同意前不會執行；計畫核准後 staging（和 qa）PR 自動開、回覆和通知寫「已自動開」和連結，prod PR 照舊要按；只有進 prod 的核准和驗證會再跳視窗；依政策通過的都在紀錄寫 `auto-approved`、`by: policy` 和政策名稱；三個設定改回舊值時每一處都照舊問，只改一個時只有那一處照舊 |
 | `confirm-sites` | 流程裡的 7 處確認（`open_pr`、`verify_env`、`kill`、`run_hook`、`approve_stage`、`approve_flow`、`approve_gate_cmds`）經過 provenflow：每一處的同意、拒絕，以及可以依政策通過的那幾處，都在 `flow/` 留下 `confirm.asked`（種類正確）和回答（person，或 pi-atrium 加政策名稱）；`flow/` 寫不進去、提交一直衝突、拿不到鎖、政策的回答寫不進去，或核心拒絕（`policy_not_allowed`）時，都不會依政策通過，改成問你，你拒絕就不執行；沒有互動介面時，確認會留著等；同一件事不重開確認、內容不同時舊的撤成 `superseded`，引擎模式和沒有互動介面時一直等到 `flow/` 出現回答，中斷時撤成 `cancelled`，pi 重新啟動時撤掉沒有人在等的確認，來源對不上的「你本人」回答不放行；`answer`、`decide`：跟你在視窗按下去的結果（看板、ledger、訊息）相同、只多了 `engine-decision` 來源，沒有開著的確認、雜湊不符、已經回答或撤回、沒有這個選項都回對應的錯誤而且不留來源，`decide kill` 先開確認、帶雜湊回答才生效，`decide accept` 讓等著的 `task_accept` 繼續，引擎介面的程式碼不送 `ask.autoAnswer` |
 | `engine-guard` | 直接擋下、不跳確認的規則（S4b）：引擎介面的寫入指令（`decide`、`answer`、`dispatch`、`report`、`engine pair`）直接執行、各種路徑、`node engine-cli.ts`、`bash -c`、`xargs`、`env` 等包裝共 27 種，在引擎模式和非引擎模式都擋下、ledger 記 blocked，唯讀指令照常；字面寫出 `engine-auth` 的 shell 讀寫刪，和 read、grep、find、ls、write、edit 碰 `engine-auth/` 都擋下；非引擎模式 `git push` 照舊問，引擎模式直接擋，字面上有 `pushurl`、`pushInsteadOf`、`GIT_CONFIG` 的指令也擋；`PI_ATRIUM_ENGINE=1` 時管理員和總管關閉；引擎模式的真實 session 裡，規則擋不到的 `g=git; $g push` 推到 bare remote（遠端名稱、路徑、`file://`）都失敗而且 ref 不變，fetch 照常，`open_pr` 照樣推得出去、PR 開得成；工具碰 token 雜湊檔換個名字也擋（S4b f1）：真的 `dd → DATA` symlink 之後、`ENGINE-AUTH` 等大小寫變體、從專案寫的 `../../data/engine-auth` 的 read、write、edit、grep、find、ls 共 19 種，兩種模式都直接擋、不跳確認（asked=[]）、雜湊檔不變；`ln -s ../shared x`、`git config user.email x`、`git remote set-url origin y` 兩種模式都不擋也不問 |
-| `install-elsewhere` | `scripts/verify-fresh-install.sh`：在暫存的 HOME 裡從 git clone 照 [docs/install-elsewhere.md](docs/install-elsewhere.md) 安裝，`engine info` 有沒有 pi 都是 exit 0、protocol 1，缺 atrium.env 時 exit 6，uninstall，沒有寫到暫存資料夾以外，你的 `~/.pi` 前後相同 |
+| `install-elsewhere` | `scripts/verify-fresh-install.sh`：在暫存的 HOME 裡從 git clone 照 [docs/install-elsewhere.md](docs/install-elsewhere.md) 安裝，`engine info` 有沒有 pi 都是 exit 0、protocol 1，缺 atrium.env 時 exit 6，uninstall，沒有寫到暫存資料夾以外，你的 `~/.pi` 前後相同；混用 provider（`mixed`）：atrium.env 的 provider 是空的、模型字串照原樣，缺 `provider/` 前綴時 `--yes` 非 0 並指出變數、互動模式重問，只有 `amazon-bedrock/` 模型才寫 AWS 設定和做身分檢查，驗證對每個模型跑 `pi auth check`，每次都帶 `--no-refresh`，回 `invalid` 時警告認不出 provider，啟動腳本只帶 `--model`；單一 provider 和 skip 的 atrium.env 跟以前逐字相同；值有單引號（`anthropic/x'; touch …; echo '`、`anthropic/a'b`）、換行或 tab 時，mixed、單一 provider、provider 本身、`AWS_PROFILE`、`PI_ATRIUM_ADMIN_ZONES`，以及沿用既有 atrium.env 時補寫的專案根目錄都拒絕：非 0、指出變數、不寫壞 atrium.env、夾帶的 `touch` 沒有執行，互動模式重問；`$( )`、反引號原樣保存，source 後值相同 |
 | `baseline` | 現有行為的對照（給 provenflow 搬移時比對）：完整流程到 prod PR、殺掉、hook 被拒、背壓、無專案任務、多專案，六個情境各自比對事件序列、`engine status`、`engine board`、`engine req get`、看板 JSON 與工具回應，跟 `test/fixtures/baseline/` 逐位元組相同。每個情境跑兩次：`confirm` 設成舊值時比對原本的檔案；用新的預設時，有變的情境比對 `test/fixtures/baseline/default/`，沒變的比對同一份。時間用 `PI_ATRIUM_TEST_CLOCK` 固定；行為刻意改變時用 `BASELINE_UPDATE=1 npm test` 重新產生，再看 diff |
 
 `npm test` 會先用 `node --test` 跑 `packages/provenflow/test/`（流程核心的單元測試、儲存層一致性、golden 情境、邊界和 vendor 模擬），再跑上面這些。`npm run typecheck` 也涵蓋 `packages/provenflow`。

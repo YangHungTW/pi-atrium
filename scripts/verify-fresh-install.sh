@@ -316,6 +316,235 @@ exec "%s" "$@"
       sed 's/^/    settings.json: /' "$h7/.pi/agent/settings.json" 2>/dev/null || true
     fi
     rm -rf "$clone/node_modules"
+
+    # 9. provider mixed: each role's model is provider/model, PI_ATRIUM_PROVIDER stays empty. A stand-in pi
+    # records every call and says ready only for anthropic/ (invalid for nosuch/); a stand-in aws records
+    # its calls (no AWS here).
+    local fk="$work/fake-mixed" calls="$work/mixed-calls"
+    mkdir -p "$fk"
+    printf '#!/bin/sh
+echo "pi $*" >>"%s"
+case "$1 $2" in
+  "--version "*) exec "%s" --version ;;
+  "auth check") case "$4" in
+    anthropic/*) echo "{\\"status\\":\\"ready\\",\\"authType\\":\\"oauth\\"}" ;;
+    nosuch/*) echo "{\\"status\\":\\"invalid\\",\\"reason\\":\\"invalid_state\\"}"; exit 2 ;;
+    *) echo "{\\"status\\":\\"not_ready\\"}"; exit 1 ;;
+  esac ;;
+esac
+exit 0
+' "$calls" "$pi_bin" >"$fk/pi"
+    printf '#!/bin/sh
+echo "aws $*" >>"%s"
+[ "$1 $2" = "sts get-caller-identity" ] && { echo arn:aws:iam::123456789012:user/bedrock-only; exit 0; }
+exit 1
+' "$calls" >"$fk/aws"
+    chmod +x "$fk/pi" "$fk/aws"
+    # atrium.env as install.sh writes it: env_text PROVIDER PROFILE REGION OWNER DISPATCHER WORKER FAST REVIEW
+    # ASSISTANT ADMIN. For one provider (or skip) this is the text from before mixed, byte for byte; mixed
+    # adds one comment line and an empty provider.
+    env_text() {
+      echo "# pi-atrium settings. Edit and restart the agents to apply."
+      echo "# Empty provider / model: use pi's own default (set with /login and /model inside pi)."
+      [ "$1" != mixed ] || echo "# Mixed providers: the provider stays empty and each model is provider/model."
+      if [ -n "$2" ]; then
+        echo "export AWS_PROFILE='$2'"
+        echo "export AWS_REGION='$3'"
+      fi
+      echo "export PI_ATRIUM_PROVIDER='$([ "$1" = mixed ] || printf '%s' "$1")'"
+      echo "export PI_ATRIUM_PROJECTS_ROOT='$work/projects'"
+      echo "export PI_OWNER_MODEL='$4'"
+      echo "export PI_DISPATCHER_MODEL='$5'"
+      echo "export PI_WORKER_MODEL='$6'"
+      echo "export PI_FAST_MODEL='$7'"
+      echo "export PI_REVIEW_MODEL='$8'"
+      echo "export PI_ASSISTANT_MODEL='$9'"
+      echo "export PI_ADMIN_MODEL='${10}'"
+      echo "# Extra folders the admin may change (each change still needs your approval), colon-separated."
+      echo "export PI_ATRIUM_ADMIN_ZONES=''"
+      echo "# How many PRs may wait for your verification before owners stop opening new ones."
+      echo "# Empty: no limit (you are reminded of the count instead). Also settable in atrium.json."
+      echo "export PI_ATRIUM_MAX_AWAITING=''"
+    }
+    # mixed_install NAME ENV...: install.sh --yes into a fresh home-NAME with the stand-ins; log in mixed-NAME.log
+    mixed_install() {
+      local name="$1"
+      shift
+      mkdir -p "$work/home-$name"
+      : >"$calls"
+      run HOME="$work/home-$name" PATH="$fk:$path_nopi" PI_ATRIUM_PROJECTS_ROOT="$work/projects" "$@" \
+        bash "$clone/install.sh" --yes --skip-herdr >"$work/mixed-$name.log" 2>&1
+    }
+    # same_env NAME EXPECTED-TEXT: home-NAME's atrium.env is exactly that text
+    same_env() {
+      printf '%s\n' "$2" >"$work/expected-$1.env"
+      if cmp -s "$work/expected-$1.env" "$work/home-$1/.pi/atrium.env"; then return 0; fi
+      diff "$work/expected-$1.env" "$work/home-$1/.pi/atrium.env" 2>&1 | sed 's/^/    /'
+      return 1
+    }
+    local o=anthropic/claude-opus-4-6 d=openai/gpt-5.4 w=openai/gpt-5.4-mini:high f=openrouter/~anthropic/claude-haiku-latest
+    local b=amazon-bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0
+
+    # --yes, PI_ATRIUM_PROVIDER=mixed: empty provider, each model as given (unset ones follow the usual fallbacks),
+    # no AWS settings without an amazon-bedrock/ model even with AWS_PROFILE set
+    if mixed_install mix PI_ATRIUM_PROVIDER=mixed AWS_PROFILE=not-used AWS_REGION=eu-west-1 \
+      PI_OWNER_MODEL="$o" PI_DISPATCHER_MODEL="$d" PI_WORKER_MODEL="$w" PI_FAST_MODEL="$f"; then
+      pass "mixed --yes：安裝成功"
+    else
+      fail "mixed --yes：安裝成功"
+      sed 's/^/    /' "$work/mixed-mix.log"
+    fi
+    check "mixed --yes：atrium.env 的 PI_ATRIUM_PROVIDER=''，各角色模型字串原樣（沒設定的照退回鏈），沒有 AWS_PROFILE、AWS_REGION" \
+      same_env mix "$(env_text mixed "" "" "$o" "$d" "$w" "$f" "$o" "$w" "$o")"
+    check "mixed --yes：印出要登入的 provider（去重）和 /login、pi auth login 的提示" \
+      sh -c "grep -q '要登入的 provider：anthropic openai openrouter$' '$work/mixed-mix.log' && grep -q 'openai：在 pi 裡輸入 /login openai，或在終端機執行 pi auth login openai' '$work/mixed-mix.log' && grep -q 'auth.json，每個 provider 一筆' '$work/mixed-mix.log'"
+    local n
+    check "mixed 驗證：七個角色的模型各跑一次 pi auth check --model <m> --json --no-refresh" \
+      test "$(grep '^pi auth check' "$calls")" = "$(printf 'pi auth check --model %s --json --no-refresh\n' "$o" "$d" "$w" "$f" "$o" "$w" "$o")"
+    check "mixed 驗證：每一次 pi auth check 都帶 --no-refresh（不刷新 OAuth token、不連線）" \
+      sh -c "test \"\$(grep -c '^pi auth check' '$calls')\" = 7 && ! grep '^pi auth check' '$calls' | grep -qv -- ' --no-refresh'"
+    n="$(grep -c '還沒登入。執行 pi 後輸入 /login' "$work/mixed-mix.log" || true)"
+    check "mixed 驗證：ready 的 ok，不是 ready 的 warn 並提示 /login <provider>（openai 3 個、openrouter 1 個），不再說「用 pi 自己的預設」" \
+      sh -c "test '$n' = 4 && grep -q 'PI_OWNER_MODEL=${o}（anthropic 已登入）' '$work/mixed-mix.log' && grep -q 'PI_FAST_MODEL=${f}：openrouter 還沒登入。執行 pi 後輸入 /login openrouter' '$work/mixed-mix.log' && ! grep -q '模型：用 pi 自己的預設' '$work/mixed-mix.log'"
+    check "mixed 沒有 amazon-bedrock/ 模型：不問 AWS、不做 Bedrock 身分檢查（沒有呼叫 aws）" sh -c "! grep -q '^aws' '$calls'"
+    # the launchers: --model only, never --provider
+    : >"$calls"
+    local launch ok_launch=1
+    for launch in "pi-owner:$o" "pi-dispatcher:$d" "pi-worker:$w" "pi-worker --fast:$f" "pi-reviewer:$o" "pi-assistant:$w" "pi-admin:$o"; do
+      # shellcheck disable=SC2086 # "pi-worker --fast" is the command and its flag
+      run PATH="$fk:$path_nopi" PI_ATRIUM_ENV="$work/home-mix/.pi/atrium.env" HOME="$work/home-mix" \
+        "$work/home-mix/.local/bin/"${launch%%:*} LAUNCH >/dev/null 2>&1 || ok_launch=0
+      grep -qxF "pi --model ${launch#*:} --session-dir $data/sessions LAUNCH" "$calls" || ok_launch=0
+    done
+    if [ "$ok_launch" = 1 ] && ! grep -q -- --provider "$calls"; then
+      pass "啟動腳本拿到混用的 atrium.env：七個角色都只帶 --model provider/model，不帶 --provider"
+    else
+      fail "啟動腳本拿到混用的 atrium.env：七個角色都只帶 --model provider/model，不帶 --provider"
+      sed 's/^/    /' "$calls"
+    fi
+
+    # --yes, no provider but the models say provider/model: the same as mixed
+    mixed_install noprov PI_ATRIUM_PROVIDER= AWS_PROFILE=not-used \
+      PI_OWNER_MODEL="$o" PI_DISPATCHER_MODEL="$d" PI_WORKER_MODEL="$w" PI_FAST_MODEL="$f" || true
+    check "--yes 沒給 provider 但模型帶 provider/ 前綴：視為 mixed，atrium.env 跟上面相同" \
+      same_env noprov "$(env_text mixed "" "" "$o" "$d" "$w" "$f" "$o" "$w" "$o")"
+
+    # mixed, one model without provider/: --yes stops, names the variable, writes no atrium.env
+    local code
+    set +e
+    mixed_install bad PI_ATRIUM_PROVIDER=mixed PI_OWNER_MODEL="$o" PI_WORKER_MODEL="$w" PI_REVIEW_MODEL=claude-opus-4-6
+    code=$?
+    set -e
+    check "mixed 但 PI_REVIEW_MODEL 沒有 provider/ 前綴：--yes 非 0 結束、訊息指出 PI_REVIEW_MODEL、不寫 atrium.env" \
+      sh -c "test '$code' != 0 && grep -q \"PI_REVIEW_MODEL='claude-opus-4-6' 要寫成 provider/model\" '$work/mixed-bad.log' && test ! -e '$work/home-bad/.pi/atrium.env'"
+    set +e
+    mixed_install slash PI_ATRIUM_PROVIDER=mixed PI_OWNER_MODEL="$o" PI_WORKER_MODEL=openai/
+    code=$?
+    set -e
+    check "mixed 但 PI_WORKER_MODEL='openai/'（斜線後是空的）：一樣非 0、指出 PI_WORKER_MODEL" \
+      sh -c "test '$code' != 0 && grep -q \"PI_WORKER_MODEL='openai/' 要寫成\" '$work/mixed-slash.log'"
+
+    # an amazon-bedrock/ model: then the AWS profile and region are written and the identity is checked
+    mixed_install bedrock PI_ATRIUM_PROVIDER=mixed AWS_PROFILE=bedrock-only AWS_REGION=us-east-1 \
+      PI_OWNER_MODEL="$o" PI_DISPATCHER_MODEL="$d" PI_WORKER_MODEL="$b" PI_FAST_MODEL="$f" || true
+    check "mixed 有 amazon-bedrock/ 模型：寫入 AWS_PROFILE、AWS_REGION，其他跟 mixed 一樣" \
+      same_env bedrock "$(env_text mixed bedrock-only us-east-1 "$o" "$d" "$b" "$f" "$o" "$b" "$o")"
+    check "mixed 有 amazon-bedrock/ 模型：做 Bedrock 身分檢查（aws sts get-caller-identity），並提示 amazon-bedrock 用 AWS profile" \
+      sh -c "grep -q '^aws sts get-caller-identity' '$calls' && grep -q 'agent 使用的 AWS 身分：arn:aws:iam::123456789012:user/bedrock-only' '$work/mixed-bedrock.log' && grep -q 'amazon-bedrock：用下面問的 AWS profile' '$work/mixed-bedrock.log'"
+
+    # interactive: a model without provider/ is asked again (answers from a file, as above)
+    printf '%s\n' mixed claude-opus-4-6 "$o" /gpt-5.4 "$d" "" "" "" "" "" "" >"$work/answers-mixed"
+    mkdir -p "$work/home-askmixed"
+    : >"$calls"
+    set +e
+    run HOME="$work/home-askmixed" PATH="$fk:$path_nopi" PI_ATRIUM_TTY="$work/answers-mixed" PI_ATRIUM_PROJECTS_ROOT="$work/projects" \
+      bash "$clone/install.sh" --skip-herdr >"$work/mixed-ask.log" 2>&1
+    code=$?
+    set -e
+    check "互動模式 mixed：模型沒有 provider/ 前綴（claude-opus-4-6、/gpt-5.4）就重問，答對後裝完" \
+      sh -c "test '$code' = 0 && test \"\$(grep -c '要寫成 provider/model（例如 anthropic/claude-opus-4-6），請再輸入一次' '$work/mixed-ask.log')\" = 2"
+    check "互動模式 mixed：atrium.env 是答對的模型，其他角色照退回鏈" \
+      same_env askmixed "$(env_text mixed "" "" "$o" "$d" "$o" "$o" "$o" "$o" "$o")"
+
+    # auth check says invalid (pi does not know the provider): a warning that says so, not "not logged in"
+    mixed_install nosuch PI_ATRIUM_PROVIDER=mixed PI_OWNER_MODEL=nosuch/x PI_WORKER_MODEL="$o" || true
+    check "mixed 驗證：auth check 回 invalid（pi 認不出 provider）時，警告說認不出，不說還沒登入" \
+      sh -c "grep -q 'PI_OWNER_MODEL=nosuch/x：pi 認不出 provider nosuch' '$work/mixed-nosuch.log' && ! grep -q 'nosuch 還沒登入' '$work/mixed-nosuch.log'"
+
+    # values that would break atrium.env: each value goes inside '...' there, and install.sh sources the file
+    # right after writing it. A single quote, a newline or another control character is refused, the
+    # variable is named, no atrium.env is written and the command hidden in the value never runs.
+    # refused NAME VAR ENV...: install.sh --yes with ENV in a fresh home-NAME stops like that
+    refused() {
+      local name="$1" var="$2" rc=0
+      shift 2
+      mixed_install "$name" "$@" || rc=$?
+      [ "$rc" != 0 ] && [ ! -e "$work/pwned-$name" ] && [ ! -e "$work/home-$name/.pi/atrium.env" ] \
+        && grep -q "$var 不能有單引號、換行或其他控制字元" "$work/mixed-$name.log"
+    }
+    check "單引號注入（mixed）：PI_OWNER_MODEL=\"anthropic/x'; touch …; echo '\" → 非 0、指出 PI_OWNER_MODEL、不寫 atrium.env、touch 沒有執行" \
+      refused inj PI_OWNER_MODEL PI_ATRIUM_PROVIDER=mixed PI_OWNER_MODEL="anthropic/x'; touch $work/pwned-inj; echo '"
+    check "mixed 的 PI_OWNER_MODEL=\"anthropic/a'b\"：非 0、指出變數、不寫 atrium.env" \
+      refused quote PI_OWNER_MODEL PI_ATRIUM_PROVIDER=mixed PI_OWNER_MODEL="anthropic/a'b"
+    check "模型字串有換行（第二行是 touch …）：非 0、指出 PI_WORKER_MODEL、不寫 atrium.env、touch 沒有執行" \
+      refused nl PI_WORKER_MODEL PI_ATRIUM_PROVIDER=mixed PI_OWNER_MODEL="$o" PI_WORKER_MODEL="openai/y
+touch $work/pwned-nl"
+    check "單一 provider 路徑的注入：PI_ATRIUM_PROVIDER=anthropic、PI_OWNER_MODEL=\"x'; touch …; echo '\" → 一樣拒絕" \
+      refused single PI_OWNER_MODEL PI_ATRIUM_PROVIDER=anthropic PI_OWNER_MODEL="x'; touch $work/pwned-single; echo '"
+    check "provider 本身的注入：PI_ATRIUM_PROVIDER=\"anthropic'; touch …\" → 拒絕並指出 PI_ATRIUM_PROVIDER" \
+      refused prov PI_ATRIUM_PROVIDER PI_ATRIUM_PROVIDER="anthropic'; touch $work/pwned-prov; echo '"
+    check "Bedrock 的 AWS_PROFILE 有單引號 → 拒絕並指出 AWS_PROFILE" \
+      refused awsprofile AWS_PROFILE PI_ATRIUM_PROVIDER=amazon-bedrock AWS_PROFILE="p'; touch $work/pwned-awsprofile; echo '" AWS_REGION=us-east-1
+    check "沒有問、但也寫進 atrium.env 的 PI_ATRIUM_ADMIN_ZONES 有單引號 → 拒絕並指出變數" \
+      refused zones PI_ATRIUM_ADMIN_ZONES PI_ATRIUM_PROVIDER= PI_ATRIUM_ADMIN_ZONES="/z'; touch $work/pwned-zones; echo '"
+    check "模型字串有 tab（控制字元）→ 拒絕" \
+      refused tab PI_OWNER_MODEL PI_ATRIUM_PROVIDER=anthropic PI_OWNER_MODEL="$(printf 'claude\topus')"
+    # an atrium.env kept from before (no --reconfigure) only gets PI_ATRIUM_PROJECTS_ROOT appended: checked too
+    mkdir -p "$work/home-keep/.pi"
+    printf "export PI_ATRIUM_PROVIDER=''\n" >"$work/home-keep/.pi/atrium.env"
+    cp "$work/home-keep/.pi/atrium.env" "$work/keep-before.env"
+    set +e
+    mixed_install keep PI_ATRIUM_PROJECTS_ROOT="/p'; touch $work/pwned-keep; echo '"
+    code=$?
+    set -e
+    check "沿用既有 atrium.env 時補寫的 PI_ATRIUM_PROJECTS_ROOT 有單引號 → 非 0、指出變數、atrium.env 不變" \
+      sh -c "test '$code' != 0 && test ! -e '$work/pwned-keep' && cmp -s '$work/keep-before.env' '$work/home-keep/.pi/atrium.env' && grep -q 'PI_ATRIUM_PROJECTS_ROOT 不能有單引號' '$work/mixed-keep.log'"
+    # $( ), backticks and spaces have no special meaning inside '...': kept as given, nothing runs
+    local odd="anthropic/\$(touch $work/pwned-odd) \`touch $work/pwned-odd\`"
+    mixed_install odd PI_ATRIUM_PROVIDER=mixed PI_OWNER_MODEL="$odd" || true
+    check "模型字串有 \$( )、反引號、空白：原樣寫進 atrium.env，source 後值相同，沒有執行任何東西" \
+      sh -c "test \"\$(bash -c '. \"\$1\" && printf %s \"\$PI_OWNER_MODEL\"' _ '$work/home-odd/.pi/atrium.env')\" = \"\$1\" && test ! -e '$work/pwned-odd'" _ "$odd"
+    # interactive: a value with a single quote is asked again
+    printf '%s\n' mixed "anthropic/a'b" "$o" "" "" "" "" "" "" "" >"$work/answers-quote"
+    mkdir -p "$work/home-askquote"
+    set +e
+    run HOME="$work/home-askquote" PATH="$fk:$path_nopi" PI_ATRIUM_TTY="$work/answers-quote" PI_ATRIUM_PROJECTS_ROOT="$work/projects" \
+      bash "$clone/install.sh" --skip-herdr >"$work/mixed-askquote.log" 2>&1
+    code=$?
+    set -e
+    check "互動模式：模型有單引號（anthropic/a'b）就重問，答對後裝完" \
+      sh -c "test '$code' = 0 && test \"\$(grep -c '不能有單引號、換行或其他控制字元（寫進 atrium.env 會把它寫壞，或夾帶指令），請再輸入一次' '$work/mixed-askquote.log')\" = 1"
+    check "互動模式：重問後的 atrium.env 是答對的模型" \
+      same_env askquote "$(env_text mixed "" "" "$o" "$o" "$o" "$o" "$o" "$o" "$o")"
+
+    # one provider, or skip: atrium.env is the same text as before mixed existed, the checks as before
+    mixed_install anthropic PI_ATRIUM_PROVIDER=anthropic PI_OWNER_MODEL=claude-opus-4-6 PI_WORKER_MODEL=claude-sonnet-4-5 || true
+    check "單一 provider anthropic：atrium.env 跟加 mixed 之前逐字相同" \
+      same_env anthropic "$(env_text anthropic "" "" claude-opus-4-6 claude-opus-4-6 claude-sonnet-4-5 claude-sonnet-4-5 claude-opus-4-6 claude-sonnet-4-5 claude-opus-4-6)"
+    check "單一 provider anthropic：驗證段照舊用 pi --list-models anthropic，不跑 auth check" \
+      sh -c "grep -q '^pi --list-models anthropic' '$calls' && ! grep -q '^pi auth check' '$calls'"
+    local bo=us.anthropic.claude-opus-4-6-v1 bw=us.anthropic.claude-sonnet-4-5-20250929-v1:0
+    mixed_install single-bedrock PI_ATRIUM_PROVIDER=amazon-bedrock AWS_PROFILE=bedrock-only AWS_REGION=us-east-1 \
+      PI_OWNER_MODEL="$bo" PI_WORKER_MODEL="$bw" || true
+    check "單一 provider amazon-bedrock：atrium.env 跟加 mixed 之前逐字相同" \
+      same_env single-bedrock "$(env_text amazon-bedrock bedrock-only us-east-1 "$bo" "$bo" "$bw" "$bw" "$bo" "$bw" "$bo")"
+    check "單一 provider amazon-bedrock：照舊做 Bedrock 身分檢查，不跑 auth check" \
+      sh -c "grep -q '^aws sts get-caller-identity' '$calls' && ! grep -q '^pi auth check' '$calls'"
+    mixed_install skip PI_ATRIUM_PROVIDER= AWS_PROFILE=not-used PI_OWNER_MODEL=claude-opus-4-6 || true
+    check "skip（provider 空、模型沒有 provider/ 前綴）：atrium.env 跟加 mixed 之前逐字相同" \
+      same_env skip "$(env_text "" "" "" "" "" "" "" "" "" "")"
+    check "skip：驗證段照舊說用 pi 自己的預設，不跑 auth check、不呼叫 aws" \
+      sh -c "grep -q '模型：用 pi 自己的預設' '$work/mixed-skip.log' && ! grep -q '^pi auth check' '$calls' && ! grep -q '^aws' '$calls'"
   fi
 
   if [ -s "$work/writes.log" ]; then

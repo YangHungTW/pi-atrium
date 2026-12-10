@@ -111,7 +111,7 @@ install.sh 會寫到這些地方（都在你的 HOME 底下；設了 `PI_ATRIUM_
 install.sh 會寫好 `~/.pi/atrium.env`，之後可以直接編輯，改完要重開 agent 才會生效：
 
 ```sh
-export PI_ATRIUM_PROVIDER=''          # 空的：用 pi 自己的預設（/login、/model）
+export PI_ATRIUM_PROVIDER=''          # 空的：用 pi 自己的預設（/login、/model），或混用（見下面）
 export PI_ATRIUM_PROJECTS_ROOT='/Users/you/projects'   # 底下每個 git repo 就是一個專案，可以用 : 分隔多個
 export PI_OWNER_MODEL=''              # 各角色的模型，空的就用 pi 的預設
 export PI_DISPATCHER_MODEL=''
@@ -127,6 +127,50 @@ export PI_ATRIUM_MAX_AWAITING=''      # 等你驗證的 PR 上限，空的就是
 ```
 
 atrium.env 不存任何金鑰。登入在 pi 裡做（`/login`），或用 provider 的 API key 環境變數。
+
+寫進 atrium.env 的每個值（provider、各角色的模型、AWS profile 和 region、專案根目錄、`PI_ATRIUM_ADMIN_ZONES` 等）都不能有單引號、換行或其他控制字元，否則 atrium.env 會被寫壞，甚至夾帶指令。單一 provider 和 `mixed` 都一樣：`--yes` 會指出是哪個變數並以非 0 結束，不寫 atrium.env；互動模式會重問。
+
+注意：`./install.sh --reconfigure` 會重新問一次，然後用新內容**整份覆蓋** atrium.env，你手改的設定都會不見。只是重跑 `./install.sh`（不加 `--reconfigure`）會沿用既有的 atrium.env。
+
+### 混用多個 provider
+
+不同角色可以用不同 provider，例如負責人用 Claude 訂閱、總管用 OpenAI、worker 用 Bedrock。install.sh 問 provider 時回答 `mixed`，或者：
+
+```sh
+PI_ATRIUM_PROVIDER=mixed \
+PI_OWNER_MODEL=anthropic/claude-opus-4-6 PI_DISPATCHER_MODEL=openai/gpt-5.4 \
+PI_WORKER_MODEL=amazon-bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0 \
+AWS_PROFILE=bedrock-only AWS_REGION=us-east-1 \
+./install.sh --yes
+```
+
+- 每個角色的模型都要寫成 `provider/model`，斜線前後都不能空。沒設定的角色照平常的順序沿用別的角色（總管、Reviewer、管理員沿用負責人，Fast worker、助理沿用 worker）。
+- 格式不對時，互動模式會重問；`--yes` 會指出是哪個變數，並以非 0 結束，不寫 atrium.env。
+- `--yes` 時，不設 `PI_ATRIUM_PROVIDER`，但模型帶 `provider/` 前綴，也算混用。
+- 寫出來的 atrium.env 裡，`PI_ATRIUM_PROVIDER` 是空的，各角色的模型字串照你給的原樣：
+
+  ```sh
+  # Mixed providers: the provider stays empty and each model is provider/model.
+  export AWS_PROFILE='bedrock-only'      # 有 amazon-bedrock/ 模型時才有這兩行
+  export AWS_REGION='us-east-1'
+  export PI_ATRIUM_PROVIDER=''           # 一定要空的：有值時，啟動腳本會對所有角色加 --provider，就混不了
+  export PI_OWNER_MODEL='anthropic/claude-opus-4-6'
+  export PI_DISPATCHER_MODEL='openai/gpt-5.4'
+  export PI_WORKER_MODEL='amazon-bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0'
+  export PI_FAST_MODEL='amazon-bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0'
+  export PI_REVIEW_MODEL='anthropic/claude-opus-4-6'
+  export PI_ASSISTANT_MODEL='amazon-bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0'
+  export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
+  ```
+
+- 啟動腳本把模型原樣用 `--model` 交給 pi，不帶 `--provider`，pi 依前綴選 provider。
+- 模型 ID 以 `pi --list-models <provider>` 列出的為準，上面只是格式範例。
+- 用到的每個 provider 都要各登入一次：在 pi 裡輸入 `/login <provider>`，或在終端機執行 `pi auth login <provider>`。install.sh 會列出要登入哪些。
+- 登入資料都存在同一份 `~/.pi/agent/auth.json`，一個 provider 一筆，登入一個不會蓋掉其他的。這份是整台機器共用的，**不是每個 office 各一份**：`PI_ATRIUM_DATA`、`PI_ATRIUM_ENV` 都不會搬動它。
+  - pi 的規則：auth.json 已經存了某個 provider，就不會再看那個 provider 的 API key 環境變數。
+- 只有某個模型以 `amazon-bedrock/` 開頭時，才會問 AWS profile 和 region、寫進 atrium.env，並檢查 agent 的 AWS 身分。
+- 驗證那一步，會對每個角色的模型跑 `pi auth check --model <模型> --json --no-refresh`。它只檢查本機有沒有這個 provider 的登入資料（`~/.pi/agent/auth.json`，或 provider 的 API key 環境變數），不連線、不呼叫模型，也不刷新 OAuth token。OAuth token 過期時仍然回報 `ready`：這一步不看有沒有過期，pi 實際用到時才會自己刷新，刷新失敗再重新 `/login <provider>`。回報 `not_ready` 的會警告「還沒登入」並提示 `/login <provider>`；回報 `invalid`（例如 pi 認不出 provider 名稱）的會警告認不出這個 provider。
+- 自己手改 atrium.env 也可以。不過改完不要再跑 `--reconfigure`，否則會被整份覆蓋。
 
 找不到設定檔時：
 
@@ -243,6 +287,14 @@ scripts/verify-fresh-install.sh --docker IMAGE   # 再到容器裡跑一次（�
      - 互動模式先問：回答 n 不安裝，回答 y 才安裝。答案由 `PI_ATRIUM_TTY` 指定的檔案提供，代替終端機。
    - PATH 上沒有 pi 時的 uninstall：用 `PI_ATRIUM_PI_BIN` 安裝的，從 atrium.env 找到 pi；用 clone 的 `node_modules/.bin/pi` 安裝的，clone 裡的 uninstall.sh 會用它。兩種都確認 `~/.pi/agent/settings.json` 不再有指向 atrium 的項目。
    - 舊版的 pi（一個回報 1.5.2 的假 pi）會印出警告，以及改用 repo 本地 pi 的指令；版本夠新時不會警告。
+   - 混用 provider（用一個記錄呼叫的假 pi，只對 `anthropic/` 回 ready，以及一個假的 aws）：
+     - `--yes` 寫出的 atrium.env：`PI_ATRIUM_PROVIDER` 是空的，模型字串照原樣；
+     - 有模型缺 `provider/` 前綴，或斜線後是空的：非 0 結束並指出變數；互動模式會重問；
+     - 只有 `amazon-bedrock/` 模型時才寫 AWS 設定、才呼叫 `aws sts get-caller-identity`；
+     - 驗證那一步對七個模型各跑一次 `pi auth check --model <m> --json --no-refresh`（每一次都帶 `--no-refresh`），不是 ready 的提示 `/login <provider>`，回 invalid 時說認不出 provider；
+     - 值有單引號、換行或 tab 時（模型、provider、`AWS_PROFILE`、`PI_ATRIUM_ADMIN_ZONES`、補寫的專案根目錄；mixed 和單一 provider 都測）：非 0、指出變數、不寫壞 atrium.env、值裡夾帶的 `touch` 沒有執行，互動模式重問；`$( )` 和反引號照原樣保存；
+     - 七個啟動腳本都只帶 `--model`，不帶 `--provider`；
+     - 單一 provider（anthropic、amazon-bedrock）和 skip 寫出的 atrium.env，跟加入混用之前逐字相同。
 4. 確認沒有寫到暫存資料夾以外的地方，用兩種方法：
    - 每個 node 行程都載入一個記錄寫入的 guard，寫到暫存資料夾以外的任何地方都算失敗；
    - 執行前後比對你自己的 `~/.pi`、`~/.local/bin`、`~/.config/herdr-core`、`~/pi-tasks`，只比對路徑、大小、修改時間和權限，不讀內容。

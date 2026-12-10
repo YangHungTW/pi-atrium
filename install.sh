@@ -8,11 +8,22 @@
 #   ./install.sh --with-app      also install the Herdr App (GUI)
 #   ./install.sh --skip-herdr    do not install herdr
 #   ./install.sh --reconfigure   ask for the provider / models / projects folder again
-#   ./install.sh --yes           no questions; reads PI_ATRIUM_PROVIDER (default: skip),
-#                                AWS_PROFILE, AWS_REGION (Bedrock only), PI_ATRIUM_PROJECTS_ROOT,
-#                                PI_OWNER_MODEL, PI_DISPATCHER_MODEL, PI_WORKER_MODEL,
-#                                PI_FAST_MODEL, PI_REVIEW_MODEL from env
+#   ./install.sh --yes           no questions; reads PI_ATRIUM_PROVIDER (default: skip, or mixed when
+#                                a model below is provider/model), AWS_PROFILE, AWS_REGION (Bedrock
+#                                only), PI_ATRIUM_PROJECTS_ROOT, PI_OWNER_MODEL, PI_DISPATCHER_MODEL,
+#                                PI_WORKER_MODEL, PI_FAST_MODEL, PI_REVIEW_MODEL, PI_ASSISTANT_MODEL,
+#                                PI_ADMIN_MODEL from env
 #   ./install.sh --global-pi     without pi, install it globally (npm install -g) without asking
+#
+# Provider mixed: each role may use another provider. PI_ATRIUM_PROVIDER is written empty and every
+# model must be provider/model (e.g. anthropic/claude-opus-4-6, openai/gpt-5.4); --yes stops when one
+# is not. The launchers pass each as --model and pi picks the provider by the prefix. AWS profile and
+# region are asked only when a model starts with amazon-bedrock/. Log in once per provider (/login in
+# pi, or pi auth login <provider>); all of them share ~/.pi/agent/auth.json.
+#
+# Every value written to atrium.env (provider, models, AWS profile and region, folders) is refused when it
+# has a single quote, a newline or another control character: --yes stops naming the variable, the
+# interactive questions ask again.
 #
 # pi: PI_ATRIUM_PI_BIN, else pi on PATH, else this checkout's node_modules/.bin/pi (npm ci). Without
 # any, it asks before a global install; --yes never installs globally unless --global-pi is given.
@@ -66,6 +77,49 @@ confirm() { # confirm "question" -> 0 if yes
   printf '%s [y/N]: ' "$1" >&2
   read -r ans <&3 2>/dev/null || true
   [[ "$ans" =~ ^[Yy] ]]
+}
+# The seven role models, as the launchers read them (bin/pi-*).
+MODEL_VARS="PI_OWNER_MODEL PI_DISPATCHER_MODEL PI_WORKER_MODEL PI_FAST_MODEL PI_REVIEW_MODEL PI_ASSISTANT_MODEL PI_ADMIN_MODEL"
+# qualified MODEL: the model names its provider, provider/model with neither side empty
+QUALIFIED='^[^/]+/.+'
+qualified() { [[ "$1" =~ $QUALIFIED ]]; }
+# unsafe VALUE: atrium.env keeps each value inside '...', so a single quote would end it early (the rest runs
+# as a command when the file is sourced) and a newline or other control character breaks the line. Model
+# IDs, AWS profiles, regions and paths need none of these, so such a value is refused, never escaped.
+unsafe() { [[ "$1" == *"'"* || "$1" =~ [[:cntrl:]] ]]; }
+UNSAFE_WHY="不能有單引號、換行或其他控制字元（寫進 atrium.env 會把它寫壞，或夾帶指令）"
+# safe VAR VALUE: stops, naming VAR, when VALUE cannot go into atrium.env (for values that are not asked)
+safe() { if unsafe "$2"; then die "${1} ${UNSAFE_WHY}"; fi; }
+# ask_value VAR "question" "default" [qualified] -> echoes an answer atrium.env can hold; with "qualified" it
+# must also be provider/model. Asks again when it is not (5 times at most: the answers may run out); --yes
+# stops and names the variable. A refused value with a control character is not printed back.
+ask_value() {
+  local var="$1" q="$2" def="$3" need="${4:-}" ans why tries=0
+  while :; do
+    ans="$(ask "$q" "$def")"
+    if unsafe "$ans"; then
+      why="$UNSAFE_WHY"
+    elif [ -n "$need" ] && ! qualified "$ans"; then
+      why="要寫成 provider/model（例如 anthropic/claude-opus-4-6）"
+    else
+      printf '%s' "$ans"
+      return 0
+    fi
+    if [ "$YES" = 1 ]; then
+      unsafe "$ans" && die "${var} ${why}"
+      die "mixed：${var}='${ans}' ${why}"
+    fi
+    tries=$((tries + 1))
+    [ "$tries" -lt 5 ] || die "${var} 連續 ${tries} 次不能用，停止：${why}"
+    if unsafe "$ans"; then warn "${why}，請再輸入一次"; else warn "${why}，請再輸入一次（剛才是：${ans:-空的}）"; fi
+  done
+}
+# any_model PATTERN VAR...: one of these variables holds a model matching the extended regex
+any_model() {
+  local re="$1" v
+  shift
+  for v in "$@"; do [[ "${!v:-}" =~ $re ]] && return 0; done
+  return 1
 }
 # version_ge A B: A >= B, compared numerically by dot-separated parts (no sort -V, which older macOS lacks)
 version_ge() {
@@ -252,20 +306,28 @@ fi
 if [ -f "$ATRIUM_ENV" ] && [ "$RECONFIGURE" = 0 ]; then
   ok "沿用既有設定 ${ATRIUM_ENV}（要重設請加 --reconfigure）"
   if ! grep -q PI_ATRIUM_PROJECTS_ROOT "$ATRIUM_ENV"; then
-    projects="$(ask "專案根目錄（底下每個 git repo 就是一個專案，可用 : 分隔多個）" "${PI_ATRIUM_PROJECTS_ROOT:-$HOME/projects}")"
+    projects="$(ask_value PI_ATRIUM_PROJECTS_ROOT "專案根目錄（底下每個 git repo 就是一個專案，可用 : 分隔多個）" "${PI_ATRIUM_PROJECTS_ROOT:-$HOME/projects}")"
     printf "export PI_ATRIUM_PROJECTS_ROOT='%s'\n" "$projects" >>"$ATRIUM_ENV"
     ok "已加入 PI_ATRIUM_PROJECTS_ROOT=$projects"
   fi
-  if [ -n "$PI_BIN_FOR_ENV" ] && ! grep -q "^export PI_ATRIUM_PI_BIN='$PI_BIN_FOR_ENV'$" "$ATRIUM_ENV"; then
+  if [ -n "$PI_BIN_FOR_ENV" ] && ! grep -qxF "export PI_ATRIUM_PI_BIN='$PI_BIN_FOR_ENV'" "$ATRIUM_ENV"; then
+    safe PI_ATRIUM_PI_BIN "$PI_BIN_FOR_ENV"
     printf "# The pi the launchers run (not the one on PATH).\nexport PI_ATRIUM_PI_BIN='%s'\n" "$PI_BIN_FOR_ENV" >>"$ATRIUM_ENV"
     ok "已加入 PI_ATRIUM_PI_BIN=$PI_BIN_FOR_ENV"
   fi
 else
   say "設定模型來源"
   echo "    常見的 provider：amazon-bedrock、anthropic（Claude 訂閱或 API key）、openai、openrouter"
+  echo "    mixed：不同角色用不同 provider，每個模型都寫成 provider/model（例如 anthropic/claude-opus-4-6）"
   echo "    直接按 Enter 或輸入 skip：先跳過，用 pi 自己的預設（之後可以 --reconfigure）"
-  provider="$(ask "Provider" "${PI_ATRIUM_PROVIDER:-skip}")"
+  # no provider given but a model already says provider/model: that is mixed
+  def_provider=skip
+  # shellcheck disable=SC2086 # MODEL_VARS is a list of names
+  if any_model "$QUALIFIED" PI_LEAD_MODEL $MODEL_VARS; then def_provider=mixed; fi
+  provider="$(ask_value PI_ATRIUM_PROVIDER "Provider" "${PI_ATRIUM_PROVIDER:-$def_provider}")"
   case "$provider" in "" | skip | none) provider="" ;; esac
+  mixed=0
+  if [ "$provider" = mixed ]; then mixed=1; provider=""; fi
 
   profile=""
   region=""
@@ -276,13 +338,14 @@ else
   review=""
   assistant=""
   admin=""
-  if [ "$provider" = "amazon-bedrock" ]; then
-    profile="$(ask "AWS profile" "${AWS_PROFILE:-default}")"
+  # ask_bedrock: the AWS profile and region the agents call Bedrock with (sets profile, region)
+  ask_bedrock() {
+    profile="$(ask_value AWS_PROFILE "AWS profile" "${AWS_PROFILE:-default}")"
     def_region="${AWS_REGION:-}"
     if [ -z "$def_region" ] && command -v aws >/dev/null; then
       def_region="$(aws configure get region --profile "$profile" 2>/dev/null || true)"
     fi
-    region="$(ask "AWS region" "$def_region")"
+    region="$(ask_value AWS_REGION "AWS region" "$def_region")"
     [ -n "$region" ] || die "Bedrock 需要 AWS region"
     if command -v aws >/dev/null; then
       if aws configure get sso_session --profile "$profile" >/dev/null 2>&1 \
@@ -290,36 +353,69 @@ else
         warn "這是 SSO profile。token 過期時請執行：aws sso login --profile $profile"
       fi
     fi
-  fi
+  }
+  if [ "$provider" = "amazon-bedrock" ]; then ask_bedrock; fi
 
-  if [ -z "$provider" ]; then
+  # model VAR "question" "default": a role's model, provider/model when mixed
+  model() { if [ "$mixed" = 1 ]; then ask_value "$@" qualified; else ask_value "$@"; fi; }
+
+  if [ -z "$provider" ] && [ "$mixed" = 0 ]; then
     ok "略過模型設定：所有角色都用 pi 自己的預設模型"
     echo "    第一次執行 pi 時，用 /login 登入、/model 選模型。之後想分角色用不同模型，執行 ./install.sh --reconfigure"
   else
-    if [ "$YES" = 0 ]; then
+    if [ "$YES" = 0 ] && [ "$mixed" = 1 ]; then
+      echo "    每個角色的模型都寫成 provider/model，例如 anthropic/claude-opus-4-6、openai/gpt-5.4。"
+      echo "    某個 provider 有哪些模型：pi --list-models <provider>"
+    elif [ "$YES" = 0 ]; then
       say "${provider} 上可用的模型"
       AWS_PROFILE="$profile" AWS_REGION="$region" "$PI" --list-models "$provider" 2>/dev/null | head -40 \
         || warn "列不出模型。可能還沒登入（執行 pi 後輸入 /login ${provider}，或設定 API key 環境變數），可以先填，之後再確認。"
       echo "    請填模型 ID，或 pi 能比對到唯一模型的關鍵字。留空就用 pi 的預設模型。"
     fi
-    owner="$(ask "負責人模型（規劃、盯需求與驗證，建議最強）" "${PI_OWNER_MODEL:-${PI_LEAD_MODEL:-}}")"
-    dispatcher="$(ask "總管模型（判斷專案、轉達進度，可以用中階）" "${PI_DISPATCHER_MODEL:-$owner}")"
-    worker="$(ask "Worker 模型（一般實作，建議中階）" "${PI_WORKER_MODEL:-$owner}")"
-    fast="$(ask "Fast worker 模型（機械性工作，建議便宜）" "${PI_FAST_MODEL:-$worker}")"
-    review="$(ask "Reviewer 模型（建議跟負責人一樣）" "${PI_REVIEW_MODEL:-$owner}")"
-    assistant="$(ask "助理模型（無專案任務：查資料、整理、維運）" "${PI_ASSISTANT_MODEL:-$worker}")"
-    admin="$(ask "管理員模型（全域設定與 skills，建議跟負責人一樣）" "${PI_ADMIN_MODEL:-$owner}")"
+    owner="$(model PI_OWNER_MODEL "負責人模型（規劃、盯需求與驗證，建議最強）" "${PI_OWNER_MODEL:-${PI_LEAD_MODEL:-}}")"
+    dispatcher="$(model PI_DISPATCHER_MODEL "總管模型（判斷專案、轉達進度，可以用中階）" "${PI_DISPATCHER_MODEL:-$owner}")"
+    worker="$(model PI_WORKER_MODEL "Worker 模型（一般實作，建議中階）" "${PI_WORKER_MODEL:-$owner}")"
+    fast="$(model PI_FAST_MODEL "Fast worker 模型（機械性工作，建議便宜）" "${PI_FAST_MODEL:-$worker}")"
+    review="$(model PI_REVIEW_MODEL "Reviewer 模型（建議跟負責人一樣）" "${PI_REVIEW_MODEL:-$owner}")"
+    assistant="$(model PI_ASSISTANT_MODEL "助理模型（無專案任務：查資料、整理、維運）" "${PI_ASSISTANT_MODEL:-$worker}")"
+    admin="$(model PI_ADMIN_MODEL "管理員模型（全域設定與 skills，建議跟負責人一樣）" "${PI_ADMIN_MODEL:-$owner}")"
   fi
-  projects="$(ask "專案根目錄（底下每個 git repo 就是一個專案，可用 : 分隔多個）" "${PI_ATRIUM_PROJECTS_ROOT:-$HOME/projects}")"
+
+  # mixed: each provider the models name is logged in once; Bedrock also needs its AWS profile and region
+  if [ "$mixed" = 1 ]; then
+    providers=""
+    for m in "$owner" "$dispatcher" "$worker" "$fast" "$review" "$assistant" "$admin"; do
+      p="${m%%/*}"
+      case " $providers " in *" $p "*) ;; *) providers="${providers:+$providers }$p" ;; esac
+    done
+    say "這些模型要登入的 provider：$providers"
+    for p in $providers; do
+      if [ "$p" = amazon-bedrock ]; then
+        echo "    amazon-bedrock：用下面問的 AWS profile 的憑證（也可以在 pi 裡 /login amazon-bedrock）"
+      else
+        echo "    ${p}：在 pi 裡輸入 /login ${p}，或在終端機執行 pi auth login ${p}"
+      fi
+    done
+    echo "    登入資料都存在同一份 ${PI_AGENT_DIR}/auth.json，每個 provider 一筆，互不覆蓋"
+    case " $providers " in *" amazon-bedrock "*) ask_bedrock ;; esac
+  fi
+  projects="$(ask_value PI_ATRIUM_PROJECTS_ROOT "專案根目錄（底下每個 git repo 就是一個專案，可用 : 分隔多個）" "${PI_ATRIUM_PROJECTS_ROOT:-$HOME/projects}")"
 
   # keep a limit already set (environment, else the current atrium.env); none by default
   max_awaiting="${PI_ATRIUM_MAX_AWAITING:-$(sed -n "s/^export PI_ATRIUM_MAX_AWAITING='\([^']*\)'$/\1/p" "$ATRIUM_ENV" 2>/dev/null || true)}"
+  # the values not asked above, which go into atrium.env as well
+  safe PI_ATRIUM_MAX_AWAITING "$max_awaiting"
+  safe PI_ATRIUM_ADMIN_ZONES "${PI_ATRIUM_ADMIN_ZONES:-}"
+  safe PI_ATRIUM_PI_BIN "$PI_BIN_FOR_ENV"
   mkdir -p "$(dirname "$ATRIUM_ENV")"
   umask 077
   {
     echo "# pi-atrium settings. Edit and restart the agents to apply."
     echo "# Empty provider / model: use pi's own default (set with /login and /model inside pi)."
-    if [ "$provider" = "amazon-bedrock" ]; then
+    if [ "$mixed" = 1 ]; then
+      echo "# Mixed providers: the provider stays empty and each model is provider/model."
+    fi
+    if [ "$provider" = "amazon-bedrock" ] || [ -n "$region" ]; then
       echo "export AWS_PROFILE='$profile'"
       echo "export AWS_REGION='$region'"
     fi
@@ -430,6 +526,8 @@ ok "記憶：${MEMORY_DIR}　看板：${BOARD_DIR}　紀錄：${LEDGER_DIR}　�
 say "驗證"
 # shellcheck disable=SC1090
 . "$ATRIUM_ENV"
+# shellcheck disable=SC2086 # MODEL_VARS is a list of names
+mixed_env=0; if any_model "$QUALIFIED" $MODEL_VARS; then mixed_env=1; fi
 if [ -n "${PI_ATRIUM_PROVIDER:-}" ]; then
   models="$("$PI" --list-models "$PI_ATRIUM_PROVIDER" 2>/dev/null || true)"
   for var in PI_OWNER_MODEL PI_DISPATCHER_MODEL PI_WORKER_MODEL PI_FAST_MODEL PI_REVIEW_MODEL PI_ASSISTANT_MODEL PI_ADMIN_MODEL; do
@@ -438,13 +536,39 @@ if [ -n "${PI_ATRIUM_PROVIDER:-}" ]; then
     if grep -qiF "$val" <<<"$models"; then ok "$var=$val"
     else warn "$var=$val 沒出現在 pi --list-models ${PI_ATRIUM_PROVIDER}，請確認模型 ID、登入狀態和存取權限"; fi
   done
+elif [ "$mixed_env" = 1 ]; then
+  # mixed: each model's provider comes from its prefix. auth check --no-refresh only looks for a login pi
+  # has stored (or the provider's environment variables): no network, no model call, and an expired OAuth
+  # token still counts as ready (pi refreshes it when an agent starts; /login again if that fails).
+  for var in $MODEL_VARS; do
+    val="${!var:-}"
+    [ -z "$val" ] && continue
+    if ! qualified "$val"; then
+      warn "$var=$val 沒有 provider/ 前綴：PI_ATRIUM_PROVIDER 是空的，pi 會用自己的預設 provider 找這個模型"
+      continue
+    fi
+    p="${val%%/*}"
+    st="$("$PI" auth check --model "$val" --json --no-refresh 2>/dev/null || true)"
+    if grep -Eq '"status"[[:space:]]*:[[:space:]]*"ready"' <<<"$st"; then
+      ok "$var=${val}（${p} 已登入）"
+    elif grep -Eq '"status"[[:space:]]*:[[:space:]]*"invalid"' <<<"$st"; then
+      warn "$var=${val}：pi 認不出 provider ${p}，或讀不出它的登入資料。請確認 provider 名稱（pi --list-models ${p}），必要時重新 /login ${p}"
+    else
+      warn "$var=${val}：${p} 還沒登入。執行 pi 後輸入 /login ${p}，或在終端機執行 pi auth login ${p}"
+    fi
+  done
 else
   ok "模型：用 pi 自己的預設（在 pi 裡用 /login、/model 設定）"
 fi
 if command -v hc >/dev/null; then ok "hc $(hc --version 2>/dev/null | head -n1)"; else warn "沒有 hc，總管和負責人無法派工"; fi
 
 # The single most effective safeguard: the agents' AWS identity can only call Bedrock.
-if [ "${PI_ATRIUM_PROVIDER:-}" = "amazon-bedrock" ] && command -v aws >/dev/null; then
+# (also when the provider is empty and a model is amazon-bedrock/...: pi then uses Bedrock for it)
+bedrock=0
+if [ "${PI_ATRIUM_PROVIDER:-}" = "amazon-bedrock" ]; then bedrock=1; fi
+# shellcheck disable=SC2086 # MODEL_VARS is a list of names
+if [ -z "${PI_ATRIUM_PROVIDER:-}" ] && any_model '^amazon-bedrock/.' $MODEL_VARS; then bedrock=1; fi
+if [ "$bedrock" = 1 ] && command -v aws >/dev/null; then
   who="$(aws sts get-caller-identity --query Arn --output text 2>/dev/null || true)"
   if [ -n "$who" ]; then
     ok "agent 使用的 AWS 身分：$who"
@@ -453,7 +577,7 @@ if [ "${PI_ATRIUM_PROVIDER:-}" = "amazon-bedrock" ] && command -v aws >/dev/null
       *) echo "    請確認這個身分只有 bedrock:InvokeModel* 權限（見 README 安全性一節）" ;;
     esac
   else
-    warn "取不到 AWS 身分。SSO 的話先執行 aws sso login --profile $AWS_PROFILE"
+    warn "取不到 AWS 身分。SSO 的話先執行 aws sso login --profile ${AWS_PROFILE:-default}"
   fi
 fi
 
