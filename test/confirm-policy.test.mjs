@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, wr
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 import { execReady } from "./exec-ready.mjs";
+import { hcSent } from "./hc-sent.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -119,11 +120,8 @@ const ledger = () =>
 		: [];
 const entries = (project, id) => ledger().filter((e) => e.project === project && e.id === id);
 const show = (x) => JSON.stringify(x);
-/** hcSend does not wait for hc: wait until the fake hc logged `text`, at most 5 s. */
-const logged = async (text) => {
-	for (const end = Date.now() + 5000; !hcLog().includes(text) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
-	return hcLog().includes(text);
-};
+/** hcSend does not wait for hc: wait for the send's ledger report (test/hc-sent.mjs), then look. */
+const logged = async (text) => (await hcSent(`${DATA}/ledger`, HCLOG, text)).includes(text);
 /** Plan, contract and plan review of a requirement, as the owner. */
 const plan = (id, title, checks) => [
 	call("req_update", { id, status: "planning", title, note: "開始規劃" }),

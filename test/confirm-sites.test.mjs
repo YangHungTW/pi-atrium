@@ -9,6 +9,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, wr
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 import { execReady } from "./exec-ready.mjs";
+import { hcSent } from "./hc-sent.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -574,7 +575,8 @@ const answersIn = async (store) => (await store.readEvents(0)).filter((e) => e.t
 		writeFileSync(`${DATA}/board/${project}/${id}.json`, JSON.stringify(r, null, 2));
 	};
 	const openAsk = async (kind, project, id) => {
-		for (let i = 0; i < 200; i++) {
+		// until the waiting tool has opened it (no fixed time: on a busy Mac the tool's git calls can take long); 100 s only if it hangs
+		for (const end = Date.now() + 100_000; Date.now() < end; ) {
 			const { state } = await new FileStore(FLOW).load();
 			const a = Object.values(state?.asks ?? {}).find((x) => x.kind === kind && x.subject?.project === project && x.subject?.req === id);
 			if (a) return a;
@@ -595,13 +597,14 @@ const answersIn = async (store) => (await store.readEvents(0)).filter((e) => e.t
 		});
 	};
 	const sourceOf = (askId) => ledger().filter((e) => (e.type === "ask-dialog" || e.type === "engine-decision") && e.askId === askId).map((e) => ({ type: e.type, source: e.source, choice: e.choice, fp: e.fingerprint?.length }));
-	/** A tool that waits for ever is a failure, not a stuck test: { results: ["timeout"] } after 15 s. */
-	const within = (p) => Promise.race([p, new Promise((r) => setTimeout(() => r({ results: ["timeout"] }), 15_000))]);
+	/** A tool that waits for ever is a failure, not a stuck test: { results: ["timeout"] } after 100 s (only if it hangs). */
+	const within = (p) => Promise.race([p, new Promise((r) => setTimeout(() => r({ results: ["timeout"] }), 100_000))]);
 	const answerOf = (askId) => flowEvents().find((e) => e.type === "confirm.answered" && e.id === askId);
 
 	// the dialog's yes (engine mode, a UI: the dialog answers first), the reference
 	put("shop", "kill-dialog");
 	const a = await run("solo", ROOT, [call("req_kill", { project: "shop", id: "kill-dialog", reason: "不要了" })], { answers: [true], terminal: "t1" });
+	await hcSent(`${DATA}/ledger`, HCLOG, "kill-dialog"); // the reference's message too
 	const aAsk = flowEvents().find((e) => e.type === "confirm.asked" && e.subject?.req === "kill-dialog");
 	check("reference: the dialog's yes kills, by the person, its source ask-dialog", a.results[0].startsWith("已殺掉") && board("shop", "kill-dialog").status === "killed" && show(sourceOf(aAsk.id)) === show([{ type: "ask-dialog", choice: "approve" }]), show(a.results));
 
@@ -626,7 +629,7 @@ const answersIn = async (store) => (await store.readEvents(0)).filter((e) => e.t
 	check("...and none of these left a source in the ledger", !sourceOf(ask.id).length, show(sourceOf(ask.id)));
 	const decided = pcli(["decide", "kill", "shop/kill-decide", "--expect", askDigest(ask)]);
 	const w = await within(waiting);
-	await new Promise((r) => setTimeout(r, 300)); // hc send runs in the background
+	await hcSent(`${DATA}/ledger`, HCLOG, "kill-decide"); // hc send runs in the background: wait for its ledger report
 	check(
 		"decide kill on the waiting tool's ask: exit 0, answered by the person, the tool goes on (not applied by the CLI)",
 		decided.code === 0 && decided.json.answered && decided.json.askId === ask.id && decided.json.applied === false && w.results[0].startsWith("已殺掉") && show(answerOf(ask.id)?.by) === show({ kind: "person" }),
@@ -660,7 +663,7 @@ const answersIn = async (store) => (await store.readEvents(0)).filter((e) => e.t
 	const noExpect = pcli(["decide", "kill", "shop/kill-open"]);
 	check("...a second call without --expect does not answer it (usage)", noExpect.code === 2 && !answerOf(kAsk.id), noExpect.stderr);
 	const second = pcli(["decide", "kill", "shop/kill-open", "--expect", opened.json.digest]);
-	await new Promise((r) => setTimeout(r, 300)); // hc send runs in the background
+	await hcSent(`${DATA}/ledger`, HCLOG, "kill-open"); // hc send runs in the background: wait for its ledger report
 	check(
 		"...the second, with --expect: answered by the person, and the kill done here, the same as the dialog's",
 		second.code === 0 && second.json.applied === true && show(answerOf(kAsk.id)?.by) === show({ kind: "person" }) && killed("kill-open") === killed("kill-dialog"),
@@ -697,12 +700,13 @@ const answersIn = async (store) => (await store.readEvents(0)).filter((e) => e.t
 	put("_tasks", "task-decide", { type: "task", status: "delivered", owner: "a-task-decide" });
 	delete process.env.PI_ATRIUM_ENGINE;
 	await run("solo", ROOT, [call("task_accept", { id: "task-word" })], { terminal: "t1" });
+	await hcSent(`${DATA}/ledger`, HCLOG, "task-word"); // the reference's message too
 	process.env.PI_ATRIUM_ENGINE = "1";
 	const acc = run("solo", ROOT, [call("task_accept", { id: "task-decide" })], { ui: false, terminal: "t1" });
 	const tAsk = await openAsk("accept", "_tasks", "task-decide");
 	const accDecided = pcli(["decide", "accept", "_tasks/task-decide", "--expect", askDigest(tAsk)]);
 	await within(acc);
-	await new Promise((r) => setTimeout(r, 300));
+	await hcSent(`${DATA}/ledger`, HCLOG, "task-decide"); // hc send runs in the background: wait for its ledger report
 	const doneOf = (id) => {
 		const r = board("_tasks", id);
 		const last = r.history.at(-1);

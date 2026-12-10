@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 import { execReady } from "./exec-ready.mjs";
+import { hcSent } from "./hc-sent.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -36,11 +37,8 @@ const check = (name, cond, extra = "") => {
 	if (!cond) failures++;
 };
 const log = () => (existsSync(HCLOG) ? readFileSync(HCLOG, "utf8") : "");
-/** hcSend does not wait for hc (fire and forget): wait until the fake hc has logged `text`, at most 5 s. */
-const logged = async (text) => {
-	for (const end = Date.now() + 5000; !log().includes(text) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
-	return log().includes(text);
-};
+/** hcSend does not wait for hc (fire and forget): wait for the send's ledger report (test/hc-sent.mjs), then look. */
+const logged = async (text) => (await hcSent(`${HOME}/.pi/ledger`, HCLOG, text)).includes(text);
 const task = (id) => JSON.parse(readFileSync(`${HOME}/.pi/board/_tasks/${id}.json`, "utf8"));
 const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
 
