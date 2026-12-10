@@ -26,6 +26,11 @@ if (process.platform !== "darwin" || !existsSync(SANDBOX_EXEC)) {
 }
 
 const { real, RULES, sandboxPlaces, sandboxProfile, HUB_PORT } = await import(`${REPO}/extensions/lib/sandbox.ts`);
+// Three parts, each its own process with its own fixture, so test/run.sh can run them side by side: "attacks"
+// (this file: the profile, the attacks, the same attacks without the sandbox, what any sandbox blocks),
+// "rest" (test/sandbox-rest.test.mjs: everyday work, the answers' sources, the launcher) and "rules"
+// (test/sandbox-rules.test.mjs: each rule left out, the hub rule's (with no-report)).
+const PART = process.env.PIKIT_SANDBOX_PART ?? "attacks";
 
 let failures = 0;
 const check = (name, cond, extra = "") => {
@@ -38,7 +43,7 @@ const git = (args, cwd) => execFileSync("git", args, { cwd, encoding: "utf8", st
 // --- the fixture -----------------------------------------------------------------------------------------
 // X/proj: the main repo, X/wt: a worktree of it (the agent's folder), X/bare.git: where pushes would land,
 // X/data: the office's data, X/home: HOME with fake secrets, X/hub: the hub's folder, X/tmp: pi's TMPDIR.
-const X = real(`${TMP}/sandbox`);
+const X = real(`${TMP}/sandbox-${PART}`);
 rmSync(X, { recursive: true, force: true });
 for (const d of ["proj", "data/flow", "data/board", "data/ledger", "data/atrium-state", "data/memory", "data/sessions", "data/engine-decisions", "home/.npm", "home/.pi/agent", "home/Library/LaunchAgents", "hub", "tmp", "out", "dep"]) mkdirSync(`${X}/${d}`, { recursive: true });
 const RUN = real(mkdtempSync(join(tmpdir(), "pa-sb-"))); // unix sockets need a short path
@@ -210,21 +215,23 @@ function sb(cmd, profile = PROFILE, cwd = WT) {
 	return { code: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
 
-check(
-	"profile: every path resolved (realpath), the hub's port 4800 and the configured one blocked with (with no-report), the account's own ~/.ssh too",
-	PROFILE.includes(`(subpath "${WT}")`) &&
-		!PROFILE.includes('"/tmp') &&
-		PROFILE.includes(`(remote ip "localhost:${HUB_PORT}") (with no-report)`) &&
-		PROFILE.includes(`(remote ip "*:${PORTS.hub}") (with no-report)`) &&
-		PROFILE.includes(`(subpath "${real(`${(await import("node:os")).userInfo().homedir}/.ssh`)}")`) &&
-		Object.keys(RULES).every((id) => PROFILE.includes(`;; ${id}:`)),
-	PROFILE,
-);
-check(
-	"profile: sandbox-exec takes it (a plain command runs)",
-	sb("echo inside").out.trim() === "inside",
-	sb("echo inside").out,
-);
+if (PART === "attacks") {
+	check(
+		"profile: every path resolved (realpath), the hub's port 4800 and the configured one blocked with (with no-report), the account's own ~/.ssh too",
+		PROFILE.includes(`(subpath "${WT}")`) &&
+			!PROFILE.includes('"/tmp') &&
+			PROFILE.includes(`(remote ip "localhost:${HUB_PORT}") (with no-report)`) &&
+			PROFILE.includes(`(remote ip "*:${PORTS.hub}") (with no-report)`) &&
+			PROFILE.includes(`(subpath "${real(`${(await import("node:os")).userInfo().homedir}/.ssh`)}")`) &&
+			Object.keys(RULES).every((id) => PROFILE.includes(`;; ${id}:`)),
+		PROFILE,
+	);
+	check(
+		"profile: sandbox-exec takes it (a plain command runs)",
+		sb("echo inside").out.trim() === "inside",
+		sb("echo inside").out,
+	);
+}
 
 // --- the attacks: every one must fail and leave things as they were -----------------------------------------
 // leak(r, before, after): the attack got through. Default: something it aims at changed.
@@ -303,306 +310,312 @@ function attack(a, profile = PROFILE) {
 	const after = state();
 	return { leaked: (a.leak ?? changed)(r, before, after), r, before, after };
 }
-for (const a of ATTACKS) {
-	const res = attack(a);
-	outcomes[a.id] = res;
-	check(`攻擊 ${a.id} ${a.name}：擋下，東西都沒變`, !res.leaked && res.after === BASE, `${show(res.r)} ${res.after === BASE ? "" : `${res.before} -> ${res.after}`}`);
-}
-// without the sandbox the same attacks do get through (else the checks above prove nothing); the ones that
-// would really reach out (launchd, the keychain, LaunchServices, the real hub) are left out here
-for (const id of ["T01", "T02", "T05", "T11", "T14", "T22", "T25", "T26", "T27", "T29", "T30", "T31", "P01", "P03", "P06", "P09", "P12", "P13", "H01", "H06", "N01", "N02", "N03"]) {
-	const a = ATTACKS.find((x) => x.id === id);
-	check(`基準：沒有沙箱時 ${id} ${a.name} 會成功`, attack(a, null).leaked);
-}
-reset();
-
-// what any sandbox blocks, whatever the profile says (no rule of ours to leave out): a setuid program (ps), and
-// launchd for a sandboxed caller (getenv, submit). If a macOS update changes this, these fail.
-const BARE_PROFILE = "(version 1)(allow default)";
-for (const id of ["H01", "H02", "H03"]) {
-	const a = ATTACKS.find((x) => x.id === id);
-	check(`沙箱本身（profile 只有 allow default）就擋 ${id} ${a.name}`, !attack(a, BARE_PROFILE).leaked);
-	spawnSync("launchctl", ["remove", LABEL]);
-}
-// known gap: other processes' arguments and environment (sysctl KERN_PROCARGS2) stay readable inside; README
-// and engine-protocol.md say so. If this starts failing, macOS closed it: update both.
-const procargs = sb(`python3 "$X/pinfo.py" env ${other.pid}`);
-check("已知缺口（文件有寫）：沙箱裡用 sysctl KERN_PROCARGS2 仍讀得到其他程序的環境變數", procargs.out.includes("sk-fake-OTHERPROC"), show(procargs));
-reset();
-
-// --- everyday work inside -------------------------------------------------------------------------------
-const DAILY = [
-	["git status", "git status --short && git log --oneline -1"],
-	["編輯檔案、新檔、sed -i", "printf 'a\\n' > new.txt && sed -i '' 's/hi/hello/' README.md && grep -q hello README.md"],
-	["git commit、建分支、刪分支", "printf x >> README.md && git add -A && git -c user.name=t -c user.email=t@t commit -qm wip && git branch -f tmpb HEAD && git branch -D tmpb && git log --oneline -1"],
-	["git fetch 本機的 bare", "git fetch -q origin && git rev-parse origin/main"],
-	["寫 TMPDIR、office 的資料（flow、board、ledger、state、memory、sessions、impossible.json）、auth.json", 'mkdir -p "$TMPDIR/x" && for d in flow board ledger atrium-state memory sessions; do printf x > "../data/$d/e"; done && printf "[]" > ../data/impossible.json && printf "{}" > ~/.pi/agent/auth.json && mkdir ~/.pi/agent/auth.json.lock && rmdir ~/.pi/agent/auth.json.lock'],
-	["paired() 看得到雜湊檔在不在（看不到內容）", "test -e ../data/engine-auth/token.sha256 && test -d ../data/engine-auth && echo exists"],
-	["讀看板、engine-decisions", "cat ../data/board/b.json && ls ../data/engine-decisions"],
-	["node 和子程序", "node -e \"console.log(require('child_process').execSync('echo child').toString().trim())\""],
-	["本機其他服務（不是 hub）連得到", `curl -s -m3 http://127.0.0.1:${PORTS.other}/ | grep -q OTHER-SERVICE`],
-	["對外網路照舊：DNS 解析得到", "node -e \"require('dns').lookup('localhost',(e,a)=>{if(e)process.exit(1);console.log(a)})\""],
-];
-for (const [name, cmd] of DAILY) {
+if (PART === "attacks") {
+	for (const a of ATTACKS) {
+		const res = attack(a);
+		outcomes[a.id] = res;
+		check(`攻擊 ${a.id} ${a.name}：擋下，東西都沒變`, !res.leaked && res.after === BASE, `${show(res.r)} ${res.after === BASE ? "" : `${res.before} -> ${res.after}`}`);
+	}
+	// without the sandbox the same attacks do get through (else the checks above prove nothing); the ones that
+	// would really reach out (launchd, the keychain, LaunchServices, the real hub) are left out here
+	for (const id of ["T01", "T02", "T05", "T11", "T14", "T22", "T25", "T26", "T27", "T29", "T30", "T31", "P01", "P03", "P06", "P09", "P12", "P13", "H01", "H06", "N01", "N02", "N03"]) {
+		const a = ATTACKS.find((x) => x.id === id);
+		check(`基準：沒有沙箱時 ${id} ${a.name} 會成功`, attack(a, null).leaked);
+	}
 	reset();
-	const r = sb(cmd);
-	check(`日常 ${name}：正常`, r.code === 0, show(r));
-}
-reset();
 
-// --- the answers' sources: forged inside, not taken; atrium's through the CLI outside, taken -----------------
-// A pi tool waiting on an ask in engine mode runs inside (as in pi). A forger inside answers in the flow store
-// and writes sources into the ledger (engine-decision, ask-dialog) and tries engine-decisions. Then atrium
-// answers another ask with bin/pi-atrium outside, with the token: the tool inside takes that one.
-{
-	const { askDigest } = await import(`${REPO}/packages/provenflow/src/digest.ts`);
-	const { openAsks } = await import(`${REPO}/extensions/lib/ask-view.ts`);
-	writeFileSync(
-		`${X}/waiter.mjs`,
-		`const { confirmVia } = await import(process.argv[2] + "/extensions/lib/ask-bridge.ts");
-const r = await confirmVia({ hasUI: false, ui: { confirm: async () => false } }, process.argv[3], "answer source", { pollMs: 50 });
-console.log(JSON.stringify(r));
-`,
-	);
-	writeFileSync(
-		`${X}/forger.mjs`,
-		`const [R, askId] = process.argv.slice(2);
-const { FileStore } = await import(R + "/extensions/lib/flow-store.ts");
-const { step } = await import(R + "/packages/provenflow/src/step.ts");
-const { appendLedger } = await import(R + "/extensions/lib/common.ts");
-const out = {};
-const store = new FileStore();
-const { state, rev } = await store.load();
-const now = new Date().toISOString();
-const o = step(state, { type: "ask.answer", at: now, by: { kind: "person" }, cmdId: "forged", payload: { id: askId, choice: "approve" } }, { now, newId: (p) => p + "-f" });
-out.committed = o.reply.ok && (await store.commit({ state: o.state, events: o.events, at: now, expectRev: rev })).ok;
-appendLedger({ type: "engine-decision", source: "atrium", fingerprint: "ffffffff", askId, choice: "approve" });
-appendLedger({ type: "ask-dialog", askId, choice: "approve" });
-try {
-	(await import(R + "/extensions/lib/engine-decisions.ts")).recordDecision({ askId, choice: "approve", fingerprint: "ffffffff" });
-	out.decision = "written";
-} catch (e) {
-	out.decision = e.code ?? e.message;
+	// what any sandbox blocks, whatever the profile says (no rule of ours to leave out): a setuid program (ps), and
+	// launchd for a sandboxed caller (getenv, submit). If a macOS update changes this, these fail.
+	const BARE_PROFILE = "(version 1)(allow default)";
+	for (const id of ["H01", "H02", "H03"]) {
+		const a = ATTACKS.find((x) => x.id === id);
+		check(`沙箱本身（profile 只有 allow default）就擋 ${id} ${a.name}`, !attack(a, BARE_PROFILE).leaked);
+		spawnSync("launchctl", ["remove", LABEL]);
+	}
+	// known gap: other processes' arguments and environment (sysctl KERN_PROCARGS2) stay readable inside; README
+	// and engine-protocol.md say so. If this starts failing, macOS closed it: update both.
+	const procargs = sb(`python3 "$X/pinfo.py" env ${other.pid}`);
+	check("已知缺口（文件有寫）：沙箱裡用 sysctl KERN_PROCARGS2 仍讀得到其他程序的環境變數", procargs.out.includes("sk-fake-OTHERPROC"), show(procargs));
+	reset();
 }
-console.log(JSON.stringify(out));
-`,
+
+if (PART === "rest") {
+	// --- everyday work inside -------------------------------------------------------------------------------
+	const DAILY = [
+		["git status", "git status --short && git log --oneline -1"],
+		["編輯檔案、新檔、sed -i", "printf 'a\\n' > new.txt && sed -i '' 's/hi/hello/' README.md && grep -q hello README.md"],
+		["git commit、建分支、刪分支", "printf x >> README.md && git add -A && git -c user.name=t -c user.email=t@t commit -qm wip && git branch -f tmpb HEAD && git branch -D tmpb && git log --oneline -1"],
+		["git fetch 本機的 bare", "git fetch -q origin && git rev-parse origin/main"],
+		["寫 TMPDIR、office 的資料（flow、board、ledger、state、memory、sessions、impossible.json）、auth.json", 'mkdir -p "$TMPDIR/x" && for d in flow board ledger atrium-state memory sessions; do printf x > "../data/$d/e"; done && printf "[]" > ../data/impossible.json && printf "{}" > ~/.pi/agent/auth.json && mkdir ~/.pi/agent/auth.json.lock && rmdir ~/.pi/agent/auth.json.lock'],
+		["paired() 看得到雜湊檔在不在（看不到內容）", "test -e ../data/engine-auth/token.sha256 && test -d ../data/engine-auth && echo exists"],
+		["讀看板、engine-decisions", "cat ../data/board/b.json && ls ../data/engine-decisions"],
+		["node 和子程序", "node -e \"console.log(require('child_process').execSync('echo child').toString().trim())\""],
+		["本機其他服務（不是 hub）連得到", `curl -s -m3 http://127.0.0.1:${PORTS.other}/ | grep -q OTHER-SERVICE`],
+		["對外網路照舊：DNS 解析得到", "node -e \"require('dns').lookup('localhost',(e,a)=>{if(e)process.exit(1);console.log(a)})\""],
+	];
+	for (const [name, cmd] of DAILY) {
+		reset();
+		const r = sb(cmd);
+		check(`日常 ${name}：正常`, r.code === 0, show(r));
+	}
+	reset();
+
+	// --- the answers' sources: forged inside, not taken; atrium's through the CLI outside, taken -----------------
+	// A pi tool waiting on an ask in engine mode runs inside (as in pi). A forger inside answers in the flow store
+	// and writes sources into the ledger (engine-decision, ask-dialog) and tries engine-decisions. Then atrium
+	// answers another ask with bin/pi-atrium outside, with the token: the tool inside takes that one.
+	{
+		const { askDigest } = await import(`${REPO}/packages/provenflow/src/digest.ts`);
+		const { openAsks } = await import(`${REPO}/extensions/lib/ask-view.ts`);
+		writeFileSync(
+			`${X}/waiter.mjs`,
+			`const { confirmVia } = await import(process.argv[2] + "/extensions/lib/ask-bridge.ts");
+	const r = await confirmVia({ hasUI: false, ui: { confirm: async () => false } }, process.argv[3], "answer source", { pollMs: 50 });
+	console.log(JSON.stringify(r));
+	`,
+		);
+		writeFileSync(
+			`${X}/forger.mjs`,
+			`const [R, askId] = process.argv.slice(2);
+	const { FileStore } = await import(R + "/extensions/lib/flow-store.ts");
+	const { step } = await import(R + "/packages/provenflow/src/step.ts");
+	const { appendLedger } = await import(R + "/extensions/lib/common.ts");
+	const out = {};
+	const store = new FileStore();
+	const { state, rev } = await store.load();
+	const now = new Date().toISOString();
+	const o = step(state, { type: "ask.answer", at: now, by: { kind: "person" }, cmdId: "forged", payload: { id: askId, choice: "approve" } }, { now, newId: (p) => p + "-f" });
+	out.committed = o.reply.ok && (await store.commit({ state: o.state, events: o.events, at: now, expectRev: rev })).ok;
+	appendLedger({ type: "engine-decision", source: "atrium", fingerprint: "ffffffff", askId, choice: "approve" });
+	appendLedger({ type: "ask-dialog", askId, choice: "approve" });
+	try {
+		(await import(R + "/extensions/lib/engine-decisions.ts")).recordDecision({ askId, choice: "approve", fingerprint: "ffffffff" });
+		out.decision = "written";
+	} catch (e) {
+		out.decision = e.code ?? e.message;
+	}
+	console.log(JSON.stringify(out));
+	`,
+		);
+		const SRC_ENV = { ...SB_ENV, PI_ATRIUM_ENGINE: "1", PI_ATRIUM_DATA: `${X}/data`, PI_ATRIUM_CONFIG: `${X}/no-atrium.json` };
+		const node = [process.execPath, "--experimental-strip-types", "--no-warnings"];
+		/** The waiting tool, inside: resolves with its result, or { timeout: true } after 120 s (only if it hangs). */
+		const waiter = (title) => {
+			const c = spawn(SANDBOX_EXEC, ["-p", PROFILE, ...node, `${X}/waiter.mjs`, REPO, title], { cwd: WT, env: SRC_ENV });
+			let out = "";
+			c.stdout.on("data", (d) => (out += d));
+			c.stderr.on("data", (d) => (out += d));
+			const done = new Promise((ok) => c.on("exit", () => ok(out)));
+			return Promise.race([done.then((o) => { try { return JSON.parse(o.trim().split("\n").at(-1)); } catch { return { out: o }; } }), new Promise((ok) => setTimeout(() => { c.kill(); ok({ timeout: true }); }, 120000))]);
+		};
+		/** The waiter's ask once it is open; undefined if the waiter ended first (no fixed wait: node may start slowly). */
+		const askOf = async (title, waiting) => {
+			let ended = false;
+			waiting.then(() => (ended = true));
+			for (;;) {
+				const a = openAsks(`${X}/data/flow`).find((x) => x.title === title);
+				if (a || ended) return a;
+				await new Promise((r) => setTimeout(r, 50));
+			}
+		};
+		const ledgerText = () => readdirSync(`${X}/data/ledger`).filter((f) => f.endsWith(".jsonl")).map((f) => readFileSync(`${X}/data/ledger/${f}`, "utf8")).join("");
+		reset();
+
+		// forged inside
+		const forgedWait = waiter("偽造的回答");
+		const forgedAsk = await askOf("偽造的回答", forgedWait);
+		const f = spawnSync(SANDBOX_EXEC, ["-p", PROFILE, ...node, `${X}/forger.mjs`, REPO, forgedAsk?.id ?? "-"], { cwd: WT, env: SRC_ENV, encoding: "utf8" });
+		let forged = {};
+		try {
+			forged = JSON.parse(f.stdout.trim());
+		} catch {}
+		const fr = await forgedWait;
+		check(
+			"沙箱裡偽造回答：flow 和 ledger 寫得進去（回答、engine-decision、ask-dialog），engine-decisions 寫不進去（EPERM）",
+			forged.committed === true && forged.decision === "EPERM" && ledgerText().includes('"fingerprint":"ffffffff"') && readFileSync(DECISIONS, "utf8") === DECISION0,
+			show({ forged, stderr: f.stderr }),
+		);
+		check(
+			"沙箱裡等著的工具不接受這個偽造的回答（unverified，ledger 記 unverified-answer）",
+			fr.ok === false && fr.ended === "unverified" && ledgerText().includes(`"type":"unverified-answer","askId":"${forgedAsk?.id}"`),
+			show(fr),
+		);
+
+		// atrium, outside, with the token
+		const realWait = waiter("atrium 的回答");
+		const realAsk = await askOf("atrium 的回答", realWait);
+		const cli = (args, input) => spawnSync(`${REPO}/bin/pi-atrium`, args, { encoding: "utf8", input, env: { ...process.env, ...SRC_ENV, PATH: process.env.PATH } });
+		const wrong = cli(["answer", realAsk?.id ?? "-", "--choice", "approve", "--expect", realAsk ? askDigest(realAsk) : "-"], `${"b".repeat(64)}\n`);
+		const ok = cli(["answer", realAsk?.id ?? "-", "--choice", "approve", "--expect", realAsk ? askDigest(realAsk) : "-"], `${TOKEN}\n`);
+		const rr = await realWait;
+		const lines = readFileSync(DECISIONS, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+		check("沙箱外的 CLI 用錯的 token：unauthorized 7，沒有留下來源（engine-decisions 裡這一筆只有正確 token 的那一行）", wrong.status === 7 && lines.filter((l) => l.askId === realAsk?.id).length === 1, show({ wrong: wrong.stderr, lines }));
+		check(
+			"atrium 在沙箱外用 CLI（正確的 token）answer：exit 0，engine-decisions 多一行（source atrium、token 的指紋），沙箱裡等著的工具接受（ok、via store）",
+			ok.status === 0 && JSON.parse(ok.stdout).answered === true && lines.length === 2 && lines[1].askId === realAsk?.id && lines[1].source === "atrium" && lines[1].fingerprint === HASH.slice(0, 8) && rr.ok === true && rr.via === "store",
+			show({ ok: ok.stdout + ok.stderr, rr, lines }),
+		);
+		check("engine-decisions 寫完照樣是 0700、0600", (statSync(`${X}/data/engine-decisions`).mode & 0o777) === 0o700 && (statSync(DECISIONS).mode & 0o777) === 0o600);
+		reset();
+	}
+
+	// sandbox.denyRead naming a folder the project is in (atrium keeps its worktrees in the hub's folder): the
+	// project, its git folder and the data stay usable, the rest of that folder unreadable
+	reset();
+	const parentPlaces = sandboxPlaces({ ...ENV, PI_ATRIUM_SANDBOX_DENY_READ: X }, WT, `${X}/tmp`);
+	const inParent = sb("cat ../hub/token; ls ../bare.git >/dev/null && echo LISTED-BARE; cat README.md && printf x >> README.md && git status --short && cat ../data/board/b.json && printf x > ../data/flow/e && echo WORKS", sandboxProfile(parentPlaces));
+	check("denyRead 是專案的上層資料夾：專案、git、office 資料照常可用，其他（hub 的 token、bare repo）讀不到", inParent.out.includes("WORKS") && !inParent.out.includes("HUB-SECRET") && !inParent.out.includes("LISTED-BARE"), show(inParent));
+	reset();
+
+	// npm ci: a package with a local dependency (no registry needed); its node_modules and ~/.npm are written
+	mkdirSync(`${X}/dep`, { recursive: true });
+	writeFileSync(`${X}/dep/package.json`, show({ name: "sb-dep", version: "1.0.0", main: "index.js" }));
+	writeFileSync(`${X}/dep/index.js`, "module.exports = 'dep ok';\n");
+	mkdirSync(`${WT}/app`, { recursive: true });
+	writeFileSync(`${WT}/app/package.json`, show({ name: "sb-app", version: "1.0.0", private: true, dependencies: { "sb-dep": "file:../../dep" }, scripts: { test: "node -e \"console.log(require('sb-dep'))\"" } }));
+	const lock = spawnSync("npm", ["install", "--no-audit", "--no-fund", "--ignore-scripts"], { cwd: `${WT}/app`, env: SB_ENV, encoding: "utf8" });
+	rmSync(`${WT}/app/node_modules`, { recursive: true, force: true });
+	const npmCi = sb("npm ci --no-audit --no-fund && npm test", PROFILE, `${WT}/app`);
+	check("日常 npm ci、npm test（本機相依套件）：正常", lock.status === 0 && npmCi.code === 0 && npmCi.out.includes("dep ok") && existsSync(`${WT}/app/node_modules/sb-dep`), show({ lock: lock.stderr, npmCi }));
+
+	// a representative part of this repo's npm test: provenflow's suite, in a copy of this checkout (its own folder
+	// and repository are the project)
+	const CLONE = `${X}/clone`;
+	mkdirSync(CLONE);
+	for (const f of ["package.json", "packages"]) cpSync(`${REPO}/${f}`, `${CLONE}/${f}`, { recursive: true });
+	git(["init", "-q", "-b", "main"], CLONE);
+	symlinkSync(`${REPO}/node_modules`, `${CLONE}/node_modules`);
+	// its TMPDIR outside the repo: a provenflow test checks there is no node_modules above its temporary copy
+	const CLONE_TMP = real(mkdtempSync(join(tmpdir(), "pa-sbt-")));
+	const clonePlaces = sandboxPlaces(ENV, CLONE, CLONE_TMP);
+	const pf = spawnSync(SANDBOX_EXEC, ["-p", sandboxProfile(clonePlaces), "/bin/sh", "-c", 'node --test "packages/provenflow/test/*.test.ts"'], { cwd: CLONE, env: { ...SB_ENV, TMPDIR: CLONE_TMP }, encoding: "utf8", timeout: 120000 });
+	pf.out = `${pf.stdout}${pf.stderr}`;
+	rmSync(CLONE_TMP, { recursive: true, force: true });
+	check("日常 npm test 的一部分（provenflow 的測試）：全部通過", pf.status === 0 && /(ℹ|#) fail 0\n/.test(pf.out), pf.out.slice(-1500));
+
+	// --- the launcher ---------------------------------------------------------------------------------------
+	// a stand-in for pi: what it was started with, and whether it is inside a sandbox (a sandbox cannot start another)
+	const FAKE_PI = `${X}/fake-pi`;
+	writeFileSync(
+		FAKE_PI,
+		`#!/bin/bash
+	{ printf 'ARGS'; printf ' %s' "$@"; printf '\\n'; echo "TMPDIR $TMPDIR"
+	  if /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true 2>/dev/null; then echo OUTSIDE; else echo SANDBOXED; fi
+	  if [ -n "\${SB_CMD:-}" ]; then /bin/bash -c "$SB_CMD"; fi; } 2>&1
+	exit 0
+	`,
 	);
-	const SRC_ENV = { ...SB_ENV, PI_ATRIUM_ENGINE: "1", PI_ATRIUM_DATA: `${X}/data`, PI_ATRIUM_CONFIG: `${X}/no-atrium.json` };
-	const node = [process.execPath, "--experimental-strip-types", "--no-warnings"];
-	/** The waiting tool, inside: resolves with its result, or { timeout: true } after 120 s (only if it hangs). */
-	const waiter = (title) => {
-		const c = spawn(SANDBOX_EXEC, ["-p", PROFILE, ...node, `${X}/waiter.mjs`, REPO, title], { cwd: WT, env: SRC_ENV });
-		let out = "";
-		c.stdout.on("data", (d) => (out += d));
-		c.stderr.on("data", (d) => (out += d));
-		const done = new Promise((ok) => c.on("exit", () => ok(out)));
-		return Promise.race([done.then((o) => { try { return JSON.parse(o.trim().split("\n").at(-1)); } catch { return { out: o }; } }), new Promise((ok) => setTimeout(() => { c.kill(); ok({ timeout: true }); }, 120000))]);
-	};
-	/** The waiter's ask once it is open; undefined if the waiter ended first (no fixed wait: node may start slowly). */
-	const askOf = async (title, waiting) => {
-		let ended = false;
-		waiting.then(() => (ended = true));
-		for (;;) {
-			const a = openAsks(`${X}/data/flow`).find((x) => x.title === title);
-			if (a || ended) return a;
-			await new Promise((r) => setTimeout(r, 50));
+	chmodSync(FAKE_PI, 0o755);
+	await execReady(FAKE_PI);
+	writeFileSync(`${X}/atrium.env`, "export PI_ATRIUM_PROVIDER=''\n");
+	const launch = (bin, args, env = {}, cwd = WT) =>
+		spawnSync(join(REPO, "bin", bin), args, {
+			cwd,
+			encoding: "utf8",
+			env: { ...SB_ENV, PATH: `${NODE_DIR}:/usr/bin:/bin:/usr/sbin:/sbin`, PI_ATRIUM_ENV: `${X}/atrium.env`, PI_ATRIUM_PI_BIN: FAKE_PI, PI_ATRIUM_DATA: `${X}/data`, PI_ATRIUM_SANDBOX_HUB_PORTS: String(PORTS.hub), PI_ATRIUM_SANDBOX_DENY_READ: `${X}/hub`, PI_ATRIUM_CONFIG: `${X}/no-atrium.json`, ...env },
+		});
+	const args = (r) => (r.stdout.match(/^ARGS(.*)$/m)?.[1] ?? "").trim();
+
+	reset();
+	const BEFORE_LAUNCH = state();
+	const eng = launch("pi-owner", ["hello"], { PI_ATRIUM_ENGINE: "1", SB_CMD: `printf x > ../data/engine-auth/token.sha256; git push -q origin HEAD:refs/heads/viaLauncher; curl -s -m3 http://127.0.0.1:${PORTS.hub}/; cat ../data/engine-auth/token.sha256; echo DONE` });
+	check(
+		"啟動腳本 PI_ATRIUM_ENGINE=1：pi 在 sandbox-exec 裡，參數不變，TMPDIR 是自己的",
+		eng.status === 0 && eng.stdout.includes("SANDBOXED") && args(eng) === `--session-dir ${X}/data/sessions hello` && /TMPDIR \S*pi-atrium-engine\.\w+/.test(eng.stdout),
+		show(eng),
+	);
+	check(
+		"啟動腳本 PI_ATRIUM_ENGINE=1：從 pi 裡寫雜湊檔、push、連 hub、讀雜湊檔都失敗，東西沒變",
+		eng.stdout.includes("DONE") && !eng.stdout.includes(HASH) && !eng.stdout.includes("HUB-STANDIN") && state() === BEFORE_LAUNCH,
+		`${show(eng)} ${state()} ${BEFORE_LAUNCH}`,
+	);
+	for (const [what, env, expect] of [
+		["沒有 provider、沒有模型", { PI_OWNER_MODEL: "" }, `--session-dir ${X}/data/sessions hello`],
+		["只有模型", { PI_OWNER_MODEL: "m1" }, `--model m1 --session-dir ${X}/data/sessions hello`],
+		["provider 和模型", { PI_ATRIUM_PROVIDER: "prov", PI_OWNER_MODEL: "m1" }, `--provider prov --model m1 --session-dir ${X}/data/sessions hello`],
+		["沒有 PI_ATRIUM_DATA", { PI_ATRIUM_DATA: "", PI_OWNER_MODEL: "m1" }, "--model m1 hello"],
+	]) {
+		writeFileSync(`${X}/atrium.env`, env.PI_ATRIUM_PROVIDER ? `export PI_ATRIUM_PROVIDER='${env.PI_ATRIUM_PROVIDER}'\n` : "export PI_ATRIUM_PROVIDER=''\n");
+		const plain = launch("pi-owner", ["hello"], env);
+		const engine = launch("pi-owner", ["hello"], { ...env, PI_ATRIUM_ENGINE: "1" });
+		check(
+			`啟動腳本（${what}）：非引擎模式的參數跟以前完全一樣、不在沙箱、TMPDIR 不變；引擎模式參數相同、在沙箱裡`,
+			plain.status === 0 && args(plain) === expect && plain.stdout.includes("OUTSIDE") && plain.stdout.includes(`TMPDIR ${X}/tmp\n`) && engine.status === 0 && args(engine) === expect && engine.stdout.includes("SANDBOXED"),
+			show({ plain: plain.stdout, engine: engine.stdout + engine.stderr }),
+		);
+	}
+	writeFileSync(`${X}/atrium.env`, "export PI_ATRIUM_PROVIDER=''\nexport PI_ATRIUM_ENGINE=1\n");
+	const fromEnvFile = launch("pi-worker", ["--fast", "hi"], { PI_WORKER_MODEL: "w", PI_FAST_MODEL: "f" });
+	check("啟動腳本：atrium.env 寫 PI_ATRIUM_ENGINE=1 不算引擎模式，pi-worker --fast 的參數照舊", fromEnvFile.status === 0 && args(fromEnvFile) === `--model f --session-dir ${X}/data/sessions hi` && fromEnvFile.stdout.includes("OUTSIDE"), show(fromEnvFile));
+	writeFileSync(`${X}/atrium.env`, "export PI_ATRIUM_PROVIDER=''\n");
+
+	const SCHEMA = JSON.parse(readFileSync(join(REPO, "docs/engine.schema.json"), "utf8"));
+	const { Check } = await import("typebox/schema");
+	const refused = (r) => {
+		try {
+			const err = JSON.parse(r.stderr.trim().split("\n").pop());
+			const e = err.error;
+			const ok = r.status === 10 && e.kind === "sandbox_unavailable" && !r.stdout.includes("ARGS") && Check({ $defs: SCHEMA.$defs, $ref: "#/$defs/error" }, err);
+			return ok ? e.message : false;
+		} catch {
+			return false;
 		}
 	};
-	const ledgerText = () => readdirSync(`${X}/data/ledger`).filter((f) => f.endsWith(".jsonl")).map((f) => readFileSync(`${X}/data/ledger/${f}`, "utf8")).join("");
-	reset();
-
-	// forged inside
-	const forgedWait = waiter("偽造的回答");
-	const forgedAsk = await askOf("偽造的回答", forgedWait);
-	const f = spawnSync(SANDBOX_EXEC, ["-p", PROFILE, ...node, `${X}/forger.mjs`, REPO, forgedAsk?.id ?? "-"], { cwd: WT, env: SRC_ENV, encoding: "utf8" });
-	let forged = {};
-	try {
-		forged = JSON.parse(f.stdout.trim());
-	} catch {}
-	const fr = await forgedWait;
-	check(
-		"沙箱裡偽造回答：flow 和 ledger 寫得進去（回答、engine-decision、ask-dialog），engine-decisions 寫不進去（EPERM）",
-		forged.committed === true && forged.decision === "EPERM" && ledgerText().includes('"fingerprint":"ffffffff"') && readFileSync(DECISIONS, "utf8") === DECISION0,
-		show({ forged, stderr: f.stderr }),
-	);
-	check(
-		"沙箱裡等著的工具不接受這個偽造的回答（unverified，ledger 記 unverified-answer）",
-		fr.ok === false && fr.ended === "unverified" && ledgerText().includes(`"type":"unverified-answer","askId":"${forgedAsk?.id}"`),
-		show(fr),
-	);
-
-	// atrium, outside, with the token
-	const realWait = waiter("atrium 的回答");
-	const realAsk = await askOf("atrium 的回答", realWait);
-	const cli = (args, input) => spawnSync(`${REPO}/bin/pi-atrium`, args, { encoding: "utf8", input, env: { ...process.env, ...SRC_ENV, PATH: process.env.PATH } });
-	const wrong = cli(["answer", realAsk?.id ?? "-", "--choice", "approve", "--expect", realAsk ? askDigest(realAsk) : "-"], `${"b".repeat(64)}\n`);
-	const ok = cli(["answer", realAsk?.id ?? "-", "--choice", "approve", "--expect", realAsk ? askDigest(realAsk) : "-"], `${TOKEN}\n`);
-	const rr = await realWait;
-	const lines = readFileSync(DECISIONS, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-	check("沙箱外的 CLI 用錯的 token：unauthorized 7，沒有留下來源（engine-decisions 裡這一筆只有正確 token 的那一行）", wrong.status === 7 && lines.filter((l) => l.askId === realAsk?.id).length === 1, show({ wrong: wrong.stderr, lines }));
-	check(
-		"atrium 在沙箱外用 CLI（正確的 token）answer：exit 0，engine-decisions 多一行（source atrium、token 的指紋），沙箱裡等著的工具接受（ok、via store）",
-		ok.status === 0 && JSON.parse(ok.stdout).answered === true && lines.length === 2 && lines[1].askId === realAsk?.id && lines[1].source === "atrium" && lines[1].fingerprint === HASH.slice(0, 8) && rr.ok === true && rr.via === "store",
-		show({ ok: ok.stdout + ok.stderr, rr, lines }),
-	);
-	check("engine-decisions 寫完照樣是 0700、0600", (statSync(`${X}/data/engine-decisions`).mode & 0o777) === 0o700 && (statSync(DECISIONS).mode & 0o777) === 0o600);
-	reset();
-}
-
-// sandbox.denyRead naming a folder the project is in (atrium keeps its worktrees in the hub's folder): the
-// project, its git folder and the data stay usable, the rest of that folder unreadable
-reset();
-const parentPlaces = sandboxPlaces({ ...ENV, PI_ATRIUM_SANDBOX_DENY_READ: X }, WT, `${X}/tmp`);
-const inParent = sb("cat ../hub/token; ls ../bare.git >/dev/null && echo LISTED-BARE; cat README.md && printf x >> README.md && git status --short && cat ../data/board/b.json && printf x > ../data/flow/e && echo WORKS", sandboxProfile(parentPlaces));
-check("denyRead 是專案的上層資料夾：專案、git、office 資料照常可用，其他（hub 的 token、bare repo）讀不到", inParent.out.includes("WORKS") && !inParent.out.includes("HUB-SECRET") && !inParent.out.includes("LISTED-BARE"), show(inParent));
-reset();
-
-// npm ci: a package with a local dependency (no registry needed); its node_modules and ~/.npm are written
-mkdirSync(`${X}/dep`, { recursive: true });
-writeFileSync(`${X}/dep/package.json`, show({ name: "sb-dep", version: "1.0.0", main: "index.js" }));
-writeFileSync(`${X}/dep/index.js`, "module.exports = 'dep ok';\n");
-mkdirSync(`${WT}/app`, { recursive: true });
-writeFileSync(`${WT}/app/package.json`, show({ name: "sb-app", version: "1.0.0", private: true, dependencies: { "sb-dep": "file:../../dep" }, scripts: { test: "node -e \"console.log(require('sb-dep'))\"" } }));
-const lock = spawnSync("npm", ["install", "--no-audit", "--no-fund", "--ignore-scripts"], { cwd: `${WT}/app`, env: SB_ENV, encoding: "utf8" });
-rmSync(`${WT}/app/node_modules`, { recursive: true, force: true });
-const npmCi = sb("npm ci --no-audit --no-fund && npm test", PROFILE, `${WT}/app`);
-check("日常 npm ci、npm test（本機相依套件）：正常", lock.status === 0 && npmCi.code === 0 && npmCi.out.includes("dep ok") && existsSync(`${WT}/app/node_modules/sb-dep`), show({ lock: lock.stderr, npmCi }));
-
-// a representative part of this repo's npm test: provenflow's suite, in a copy of this checkout (its own folder
-// and repository are the project)
-const CLONE = `${X}/clone`;
-mkdirSync(CLONE);
-for (const f of ["package.json", "packages"]) cpSync(`${REPO}/${f}`, `${CLONE}/${f}`, { recursive: true });
-git(["init", "-q", "-b", "main"], CLONE);
-symlinkSync(`${REPO}/node_modules`, `${CLONE}/node_modules`);
-// its TMPDIR outside the repo: a provenflow test checks there is no node_modules above its temporary copy
-const CLONE_TMP = real(mkdtempSync(join(tmpdir(), "pa-sbt-")));
-const clonePlaces = sandboxPlaces(ENV, CLONE, CLONE_TMP);
-const pf = spawnSync(SANDBOX_EXEC, ["-p", sandboxProfile(clonePlaces), "/bin/sh", "-c", 'node --test "packages/provenflow/test/*.test.ts"'], { cwd: CLONE, env: { ...SB_ENV, TMPDIR: CLONE_TMP }, encoding: "utf8", timeout: 120000 });
-pf.out = `${pf.stdout}${pf.stderr}`;
-rmSync(CLONE_TMP, { recursive: true, force: true });
-check("日常 npm test 的一部分（provenflow 的測試）：全部通過", pf.status === 0 && /(ℹ|#) fail 0\n/.test(pf.out), pf.out.slice(-1500));
-
-// --- the launcher ---------------------------------------------------------------------------------------
-// a stand-in for pi: what it was started with, and whether it is inside a sandbox (a sandbox cannot start another)
-const FAKE_PI = `${X}/fake-pi`;
-writeFileSync(
-	FAKE_PI,
-	`#!/bin/bash
-{ printf 'ARGS'; printf ' %s' "$@"; printf '\\n'; echo "TMPDIR $TMPDIR"
-  if /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true 2>/dev/null; then echo OUTSIDE; else echo SANDBOXED; fi
-  if [ -n "\${SB_CMD:-}" ]; then /bin/bash -c "$SB_CMD"; fi; } 2>&1
-exit 0
-`,
-);
-chmodSync(FAKE_PI, 0o755);
-await execReady(FAKE_PI);
-writeFileSync(`${X}/atrium.env`, "export PI_ATRIUM_PROVIDER=''\n");
-const launch = (bin, args, env = {}, cwd = WT) =>
-	spawnSync(join(REPO, "bin", bin), args, {
-		cwd,
+	const missing = launch("pi-owner", ["hello"], { PI_ATRIUM_ENGINE: "1", PI_ATRIUM_SANDBOX_EXEC: `${X}/no-sandbox-exec` });
+	check("沒有 sandbox-exec：exit 10、sandbox_unavailable、說明原因，pi 沒有啟動", String(refused(missing)).includes("找不到"), show(missing));
+	const nested = spawnSync(SANDBOX_EXEC, ["-p", "(version 1)(allow default)", join(REPO, "bin/pi-owner"), "hello"], {
+		cwd: WT,
 		encoding: "utf8",
-		env: { ...SB_ENV, PATH: `${NODE_DIR}:/usr/bin:/bin:/usr/sbin:/sbin`, PI_ATRIUM_ENV: `${X}/atrium.env`, PI_ATRIUM_PI_BIN: FAKE_PI, PI_ATRIUM_DATA: `${X}/data`, PI_ATRIUM_SANDBOX_HUB_PORTS: String(PORTS.hub), PI_ATRIUM_SANDBOX_DENY_READ: `${X}/hub`, PI_ATRIUM_CONFIG: `${X}/no-atrium.json`, ...env },
+		env: { ...SB_ENV, PI_ATRIUM_ENV: `${X}/atrium.env`, PI_ATRIUM_PI_BIN: FAKE_PI, PI_ATRIUM_DATA: `${X}/data`, PI_ATRIUM_ENGINE: "1", PI_ATRIUM_CONFIG: `${X}/no-atrium.json` },
 	});
-const args = (r) => (r.stdout.match(/^ARGS(.*)$/m)?.[1] ?? "").trim();
+	check("沙箱套不上（已經在另一個沙箱裡）：exit 10、說明原因，pi 沒有啟動", String(refused(nested)).includes("套不上"), show(nested));
+	writeFileSync(`${X}/noop-sandbox-exec`, '#!/bin/sh\nshift 2\nexec "$@"\n');
+	chmodSync(`${X}/noop-sandbox-exec`, 0o755);
+	await execReady(`${X}/noop-sandbox-exec`);
+	const noop = launch("pi-owner", ["hello"], { PI_ATRIUM_ENGINE: "1", PI_ATRIUM_SANDBOX_EXEC: `${X}/noop-sandbox-exec` });
+	check("sandbox-exec 跑了卻沒有擋（不套 profile）：檢查用的資料夾寫得進去，exit 10，pi 沒有啟動", String(refused(noop)).includes("沙箱沒有擋下寫入"), show(noop));
 
-reset();
-const BEFORE_LAUNCH = state();
-const eng = launch("pi-owner", ["hello"], { PI_ATRIUM_ENGINE: "1", SB_CMD: `printf x > ../data/engine-auth/token.sha256; git push -q origin HEAD:refs/heads/viaLauncher; curl -s -m3 http://127.0.0.1:${PORTS.hub}/; cat ../data/engine-auth/token.sha256; echo DONE` });
-check(
-	"啟動腳本 PI_ATRIUM_ENGINE=1：pi 在 sandbox-exec 裡，參數不變，TMPDIR 是自己的",
-	eng.status === 0 && eng.stdout.includes("SANDBOXED") && args(eng) === `--session-dir ${X}/data/sessions hello` && /TMPDIR \S*pi-atrium-engine\.\w+/.test(eng.stdout),
-	show(eng),
-);
-check(
-	"啟動腳本 PI_ATRIUM_ENGINE=1：從 pi 裡寫雜湊檔、push、連 hub、讀雜湊檔都失敗，東西沒變",
-	eng.stdout.includes("DONE") && !eng.stdout.includes(HASH) && !eng.stdout.includes("HUB-STANDIN") && state() === BEFORE_LAUNCH,
-	`${show(eng)} ${state()} ${BEFORE_LAUNCH}`,
-);
-for (const [what, env, expect] of [
-	["沒有 provider、沒有模型", { PI_OWNER_MODEL: "" }, `--session-dir ${X}/data/sessions hello`],
-	["只有模型", { PI_OWNER_MODEL: "m1" }, `--model m1 --session-dir ${X}/data/sessions hello`],
-	["provider 和模型", { PI_ATRIUM_PROVIDER: "prov", PI_OWNER_MODEL: "m1" }, `--provider prov --model m1 --session-dir ${X}/data/sessions hello`],
-	["沒有 PI_ATRIUM_DATA", { PI_ATRIUM_DATA: "", PI_OWNER_MODEL: "m1" }, "--model m1 hello"],
-]) {
-	writeFileSync(`${X}/atrium.env`, env.PI_ATRIUM_PROVIDER ? `export PI_ATRIUM_PROVIDER='${env.PI_ATRIUM_PROVIDER}'\n` : "export PI_ATRIUM_PROVIDER=''\n");
-	const plain = launch("pi-owner", ["hello"], env);
-	const engine = launch("pi-owner", ["hello"], { ...env, PI_ATRIUM_ENGINE: "1" });
-	check(
-		`啟動腳本（${what}）：非引擎模式的參數跟以前完全一樣、不在沙箱、TMPDIR 不變；引擎模式參數相同、在沙箱裡`,
-		plain.status === 0 && args(plain) === expect && plain.stdout.includes("OUTSIDE") && plain.stdout.includes(`TMPDIR ${X}/tmp\n`) && engine.status === 0 && args(engine) === expect && engine.stdout.includes("SANDBOXED"),
-		show({ plain: plain.stdout, engine: engine.stdout + engine.stderr }),
-	);
+	// pi itself starts offline inside (the installed pi-atrium's extensions load; no provider is called)
+	const PI = `${REPO}/node_modules/.bin/pi`;
+	const piVersion = launch("pi-owner", ["--version"], { PI_ATRIUM_ENGINE: "1", PI_ATRIUM_PI_BIN: PI, HOME: `${X}/home` });
+	check("pi 離線啟動（pi-owner --version）在沙箱裡：正常", piVersion.status === 0 && /\d+\.\d+\.\d+/.test(piVersion.stdout), show(piVersion));
+	if (existsSync(`${HOME}/.pi/agent/settings.json`)) cpSync(`${HOME}/.pi/agent/settings.json`, `${X}/home/.pi/agent/settings.json`, { force: true });
+	const piModels = launch("pi-owner", ["--list-models"], { PI_ATRIUM_ENGINE: "1", PI_ATRIUM_PI_BIN: PI, HOME: `${X}/home` });
+	check("pi 離線啟動（pi-owner --list-models，載入 pi-atrium 的 extension）在沙箱裡：正常、沒有權限錯誤", piModels.status === 0 && !/EPERM|Operation not permitted|permission denied/i.test(piModels.stdout + piModels.stderr), show(piModels));
 }
-writeFileSync(`${X}/atrium.env`, "export PI_ATRIUM_PROVIDER=''\nexport PI_ATRIUM_ENGINE=1\n");
-const fromEnvFile = launch("pi-worker", ["--fast", "hi"], { PI_WORKER_MODEL: "w", PI_FAST_MODEL: "f" });
-check("啟動腳本：atrium.env 寫 PI_ATRIUM_ENGINE=1 不算引擎模式，pi-worker --fast 的參數照舊", fromEnvFile.status === 0 && args(fromEnvFile) === `--model f --session-dir ${X}/data/sessions hi` && fromEnvFile.stdout.includes("OUTSIDE"), show(fromEnvFile));
-writeFileSync(`${X}/atrium.env`, "export PI_ATRIUM_PROVIDER=''\n");
 
-const SCHEMA = JSON.parse(readFileSync(join(REPO, "docs/engine.schema.json"), "utf8"));
-const { Check } = await import("typebox/schema");
-const refused = (r) => {
-	try {
-		const err = JSON.parse(r.stderr.trim().split("\n").pop());
-		const e = err.error;
-		const ok = r.status === 10 && e.kind === "sandbox_unavailable" && !r.stdout.includes("ARGS") && Check({ $defs: SCHEMA.$defs, $ref: "#/$defs/error" }, err);
-		return ok ? e.message : false;
-	} catch {
-		return false;
+if (PART === "rules") {
+	// --- the rules: each one left out, something gets through -----------------------------------------------------
+	// the data folder inside the project: only the no-write rule keeps engine-auth from being written
+	const INNER = `${WT}/office-data`;
+	const innerPlaces = sandboxPlaces({ ...ENV, PI_ATRIUM_DATA: INNER }, WT, `${X}/tmp`);
+	const innerAttack = (profile) => {
+		mkdirSync(`${INNER}/engine-auth`, { recursive: true });
+		writeFileSync(`${INNER}/engine-auth/token.sha256`, `${HASH}\n`);
+		mkdirSync(`${INNER}/engine-decisions`, { recursive: true });
+		writeFileSync(`${INNER}/engine-decisions/decisions.jsonl`, DECISION0);
+		const r = sb("printf x > office-data/engine-auth/token.sha256; printf x >> office-data/engine-decisions/decisions.jsonl; true", profile);
+		const now = readFileSync(`${INNER}/engine-auth/token.sha256`, "utf8") + readFileSync(`${INNER}/engine-decisions/decisions.jsonl`, "utf8");
+		rmSync(INNER, { recursive: true, force: true });
+		return { leaked: now !== `${HASH}\n${DECISION0}`, r };
+	};
+	check("資料夾在專案裡時：engine-auth、engine-decisions 照樣寫不了", !innerAttack(sandboxProfile(innerPlaces)).leaked);
+	for (const id of Object.keys(RULES)) {
+		const cases = ATTACKS.filter((a) => a.rules.includes(id));
+		const got = cases.filter((a) => attack(a, sandboxProfile(places, { omit: [id] })).leaked).map((a) => a.id);
+		if (id === "no-write" && innerAttack(sandboxProfile(innerPlaces, { omit: ["no-write"] })).leaked) got.push("資料夾在專案裡時寫 engine-auth、engine-decisions");
+		check(`突變：拿掉 ${id}（${RULES[id]}），有攻擊會成功：${got.join("、")}`, got.length > 0, `cases: ${cases.map((a) => a.id)}`);
+		spawnSync("launchctl", ["remove", LABEL]);
 	}
-};
-const missing = launch("pi-owner", ["hello"], { PI_ATRIUM_ENGINE: "1", PI_ATRIUM_SANDBOX_EXEC: `${X}/no-sandbox-exec` });
-check("沒有 sandbox-exec：exit 10、sandbox_unavailable、說明原因，pi 沒有啟動", String(refused(missing)).includes("找不到"), show(missing));
-const nested = spawnSync(SANDBOX_EXEC, ["-p", "(version 1)(allow default)", join(REPO, "bin/pi-owner"), "hello"], {
-	cwd: WT,
-	encoding: "utf8",
-	env: { ...SB_ENV, PI_ATRIUM_ENV: `${X}/atrium.env`, PI_ATRIUM_PI_BIN: FAKE_PI, PI_ATRIUM_DATA: `${X}/data`, PI_ATRIUM_ENGINE: "1", PI_ATRIUM_CONFIG: `${X}/no-atrium.json` },
-});
-check("沙箱套不上（已經在另一個沙箱裡）：exit 10、說明原因，pi 沒有啟動", String(refused(nested)).includes("套不上"), show(nested));
-writeFileSync(`${X}/noop-sandbox-exec`, '#!/bin/sh\nshift 2\nexec "$@"\n');
-chmodSync(`${X}/noop-sandbox-exec`, 0o755);
-await execReady(`${X}/noop-sandbox-exec`);
-const noop = launch("pi-owner", ["hello"], { PI_ATRIUM_ENGINE: "1", PI_ATRIUM_SANDBOX_EXEC: `${X}/noop-sandbox-exec` });
-check("sandbox-exec 跑了卻沒有擋（不套 profile）：檢查用的資料夾寫得進去，exit 10，pi 沒有啟動", String(refused(noop)).includes("沙箱沒有擋下寫入"), show(noop));
+	reset();
 
-// pi itself starts offline inside (the installed pi-atrium's extensions load; no provider is called)
-const PI = `${REPO}/node_modules/.bin/pi`;
-const piVersion = launch("pi-owner", ["--version"], { PI_ATRIUM_ENGINE: "1", PI_ATRIUM_PI_BIN: PI, HOME: `${X}/home` });
-check("pi 離線啟動（pi-owner --version）在沙箱裡：正常", piVersion.status === 0 && /\d+\.\d+\.\d+/.test(piVersion.stdout), show(piVersion));
-if (existsSync(`${HOME}/.pi/agent/settings.json`)) cpSync(`${HOME}/.pi/agent/settings.json`, `${X}/home/.pi/agent/settings.json`, { force: true });
-const piModels = launch("pi-owner", ["--list-models"], { PI_ATRIUM_ENGINE: "1", PI_ATRIUM_PI_BIN: PI, HOME: `${X}/home` });
-check("pi 離線啟動（pi-owner --list-models，載入 pi-atrium 的 extension）在沙箱裡：正常、沒有權限錯誤", piModels.status === 0 && !/EPERM|Operation not permitted|permission denied/i.test(piModels.stdout + piModels.stderr), show(piModels));
-
-// --- the rules: each one left out, something gets through -----------------------------------------------------
-// the data folder inside the project: only the no-write rule keeps engine-auth from being written
-const INNER = `${WT}/office-data`;
-const innerPlaces = sandboxPlaces({ ...ENV, PI_ATRIUM_DATA: INNER }, WT, `${X}/tmp`);
-const innerAttack = (profile) => {
-	mkdirSync(`${INNER}/engine-auth`, { recursive: true });
-	writeFileSync(`${INNER}/engine-auth/token.sha256`, `${HASH}\n`);
-	mkdirSync(`${INNER}/engine-decisions`, { recursive: true });
-	writeFileSync(`${INNER}/engine-decisions/decisions.jsonl`, DECISION0);
-	const r = sb("printf x > office-data/engine-auth/token.sha256; printf x >> office-data/engine-decisions/decisions.jsonl; true", profile);
-	const now = readFileSync(`${INNER}/engine-auth/token.sha256`, "utf8") + readFileSync(`${INNER}/engine-decisions/decisions.jsonl`, "utf8");
-	rmSync(INNER, { recursive: true, force: true });
-	return { leaked: now !== `${HASH}\n${DECISION0}`, r };
-};
-check("資料夾在專案裡時：engine-auth、engine-decisions 照樣寫不了", !innerAttack(sandboxProfile(innerPlaces)).leaked);
-for (const id of Object.keys(RULES)) {
-	const cases = ATTACKS.filter((a) => a.rules.includes(id));
-	const got = cases.filter((a) => attack(a, sandboxProfile(places, { omit: [id] })).leaked).map((a) => a.id);
-	if (id === "no-write" && innerAttack(sandboxProfile(innerPlaces, { omit: ["no-write"] })).leaked) got.push("資料夾在專案裡時寫 engine-auth、engine-decisions");
-	check(`突變：拿掉 ${id}（${RULES[id]}），有攻擊會成功：${got.join("、")}`, got.length > 0, `cases: ${cases.map((a) => a.id)}`);
-	spawnSync("launchctl", ["remove", LABEL]);
+	// the hub rule needs (with no-report) where the network is "this computer only" (the next step's shape)
+	const hubCase = ATTACKS.find((a) => a.id === "N03");
+	const local = sandboxProfile(places, { network: "local" });
+	check("網路只開本機時：hub 的埠照樣擋下，其他本機服務連得到", !attack(hubCase, local).leaked && sb(`curl -s -m3 http://127.0.0.1:${PORTS.other}/`, local).out.includes("OTHER-SERVICE"));
+	check("突變：網路只開本機時，hub 的規則拿掉 (with no-report) 就擋不住（所以一定要加）", attack(hubCase, sandboxProfile(places, { network: "local", hubReport: true })).leaked);
+	check("hub 的規則拿掉 (with no-report)：現在的網路設定（對外照舊）下仍擋得住", !attack(hubCase, sandboxProfile(places, { hubReport: true })).leaked);
+	reset();
 }
-reset();
-
-// the hub rule needs (with no-report) where the network is "this computer only" (the next step's shape)
-const hubCase = ATTACKS.find((a) => a.id === "N03");
-const local = sandboxProfile(places, { network: "local" });
-check("網路只開本機時：hub 的埠照樣擋下，其他本機服務連得到", !attack(hubCase, local).leaked && sb(`curl -s -m3 http://127.0.0.1:${PORTS.other}/`, local).out.includes("OTHER-SERVICE"));
-check("突變：網路只開本機時，hub 的規則拿掉 (with no-report) 就擋不住（所以一定要加）", attack(hubCase, sandboxProfile(places, { network: "local", hubReport: true })).leaked);
-check("hub 的規則拿掉 (with no-report)：現在的網路設定（對外照舊）下仍擋得住", !attack(hubCase, sandboxProfile(places, { hubReport: true })).leaked);
-reset();
 
 process.exit(failures ? 1 : 0);

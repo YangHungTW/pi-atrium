@@ -15,7 +15,7 @@ const script = fileURLToPath(new URL("../scripts/verify-fresh-install.sh", impor
 const r = spawnSync("bash", [script], {
 	encoding: "utf8",
 	env: { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH}` },
-	timeout: 300_000,
+	timeout: 500_000, // only if it hangs: on a busy Mac it alone has taken over 300 s (the gate allows 600)
 });
 const out = `${r.stdout ?? ""}${r.stderr ?? ""}`;
 process.stdout.write(out);

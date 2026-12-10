@@ -584,14 +584,14 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 1380 項：provenflow 102 項，加上 test/run.sh 的 1278 項（權限規則 338 項：rules 258、engine-guard 36、shell-env 44；設定檔 75 項；引擎介面 214 項；沙箱 130 項，不是 macOS 時略過；行為 521 項）
+npm test           # 1380 項：provenflow 102 項，加上 test/run.sh 的 1278 項（權限規則 338 項：rules 258、engine-guard 36、shell-env 44；設定檔 75 項；引擎介面 214 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 521 項）
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
 ```
 
 `npm test` 會在 repo 裡一個臨時的資料夾（`.test-work-*`，跑完就刪）當成 HOME，跑一次 `install.sh`，再用 pi 的 SDK 搭配腳本化的假模型、真的 git repo，以及假的 `gh`、`hc`、`herdr-app` 跑完整流程。不會碰到你自己的 `~/.pi`、AWS、GitHub 或 herdr：每個測試都把 HOME 和設定檔指到臨時資料夾，而且測試啟動的每個 node 行程都會載入 `test/home-guard.mjs`，記下任何指到真正 `~/.pi` 的檔案操作；最後的 `real-home` 檢查要求這份紀錄是空的。
 
-各組測試分成五條線同時跑，每條線有自己一份測試用 HOME（安裝完複製的），線和線之間不共用狀態；同一條線裡照順序跑。輸出照固定順序列出每組的項數和秒數。macOS 第一次直接執行新寫出來的檔案前會先檢查它，機器忙時可能卡 8 秒以上：`test/exec-ready.mjs` 在計時的部分之前，先把 checkout、安裝出來的啟動指令和測試寫的假 `hc`、`gh`、`pi` 各跑到不再卡。
+各組測試分成六條線同時跑（`sandbox` 分成三組各自一個行程：攻擊、`sandbox-rest` 日常和回答來源和啟動腳本、`sandbox-rules` 每條規則拿掉一次），每條線有自己一份測試用 HOME（安裝完複製的），線和線之間不共用狀態；同一條線裡照順序跑。輸出照固定順序列出每組的項數和秒數。macOS 第一次直接執行新寫出來的檔案前會先檢查它，機器忙時可能卡 8 秒以上：`test/exec-ready.mjs` 在計時的部分之前，先把 checkout、安裝出來的啟動指令和測試寫的假 `hc`、`gh`、`pi` 各跑到不再卡。
 
 | 測試 | 涵蓋 |
 | --- | --- |
