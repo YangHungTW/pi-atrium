@@ -27,6 +27,7 @@ end_groups() {
   done
   for g in "${PGIDS[@]}"; do kill -KILL -- "-$g" 2>/dev/null || true; done
 }
+# the groups first, then the work folder (large after a full run: removing it can take a while)
 trap 'end_groups; rm -rf "$WORK"' EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
@@ -78,131 +79,139 @@ export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$ROOT/test/home-gua
 # node processes a command starts in a test are watched too.
 export PI_ATRIUM_SHELL_ENV_ALLOW="NODE_OPTIONS:PIKIT_*"
 
-install_test_home() {
-  HOME="$PIKIT_TEST_HOME" PATH="$PIKIT_TEST_HOME/shim:$PATH" PI_ATRIUM_PROVIDER=amazon-bedrock AWS_PROFILE=test AWS_REGION=us-east-1 \
-    PI_OWNER_MODEL=test-owner PI_WORKER_MODEL=test-worker PI_ATRIUM_PROJECTS_ROOT="$PIKIT_TEST_TMP/projects" \
-    bash ./install.sh --yes --skip-herdr >"$WORK/install.log" 2>&1
-}
-in_group install_test_home
-if ! await "${PGIDS[${#PGIDS[@]} - 1]}"; then
-  echo "install.sh 失敗：" >&2
-  cat "$WORK/install.log" >&2
-  exit 1
-fi
-# everything the tests run directly is new here: let macOS check it now, all at once (test/exec-ready.mjs)
-"$NODE_BIN" test/exec-ready.mjs bin/pi-* "$PIKIT_TEST_HOME"/.pi/atrium/bin/pi-* "$ROOT/node_modules/.bin/pi"
-
 fail=0
 total=0
+# The install the tests run against, and the checks of the install itself. Not for a run of chosen lanes
+# (PIKIT_RUN_LANES): those bring their own (test/orphans.test.mjs runs fake lanes only).
+install_and_check() {
+  install_test_home() {
+    HOME="$PIKIT_TEST_HOME" PATH="$PIKIT_TEST_HOME/shim:$PATH" PI_ATRIUM_PROVIDER=amazon-bedrock AWS_PROFILE=test AWS_REGION=us-east-1 \
+      PI_OWNER_MODEL=test-owner PI_WORKER_MODEL=test-worker PI_ATRIUM_PROJECTS_ROOT="$PIKIT_TEST_TMP/projects" \
+      bash ./install.sh --yes --skip-herdr >"$WORK/install.log" 2>&1
+  }
+  in_group install_test_home
+  if ! await "${PGIDS[${#PGIDS[@]} - 1]}"; then
+    echo "install.sh 失敗：" >&2
+    cat "$WORK/install.log" >&2
+    exit 1
+  fi
+  # everything the tests run directly is new here: let macOS check it now, all at once (test/exec-ready.mjs)
+  "$NODE_BIN" test/exec-ready.mjs bin/pi-* "$PIKIT_TEST_HOME"/.pi/atrium/bin/pi-* "$ROOT/node_modules/.bin/pi"
 
-# moving from pi-kit: settings, approvals and the old package move to the new names
-printf '%-16s ' "migration"
-M="$WORK/migrate-home"
-mkdir -p "$M/.pi/kit/extensions" "$M/.pi/kit-state" "$M/shim"
-ln -s "$ROOT/node_modules/.bin/pi" "$M/shim/pi"
-printf "export PI_KIT_PROVIDER=''\nexport PI_KIT_PROJECTS_ROOT='%s'\n" "$PIKIT_TEST_TMP/old-projects" >"$M/.pi/kit.env"
-echo '{"x":"y"}' >"$M/.pi/kit-state/gate-approvals.json"
-if HOME="$M" PATH="$M/shim:$PATH" bash ./install.sh --yes --skip-herdr >"$WORK/migrate.log" 2>&1 \
-  && grep -q "PI_ATRIUM_PROJECTS_ROOT='$PIKIT_TEST_TMP/old-projects'" "$M/.pi/atrium.env" \
-  && ! grep -q PI_KIT_ "$M/.pi/atrium.env" \
-  && [ -f "$M/.pi/kit.env.migrated" ] && [ ! -e "$M/.pi/kit.env" ] \
-  && grep -q '"x"' "$M/.pi/atrium-state/gate-approvals.json" && [ ! -e "$M/.pi/kit-state" ] \
-  && [ ! -e "$M/.pi/kit" ] && [ -d "$M/.pi/atrium/extensions" ]; then
-  echo "ok"
-else
-  echo "FAILED"
-  cat "$WORK/migrate.log" >&2
-  ls -la "$M/.pi" >&2
-  fail=1
-fi
 
-# backpressure: a fresh install sets no limit; --reconfigure keeps a limit the person already set
-printf '%-16s ' "install-limit"
-echo "export PI_ATRIUM_MAX_AWAITING='2'" >>"$M/.pi/atrium.env"
-if grep -q "^export PI_ATRIUM_MAX_AWAITING=''$" "$PIKIT_TEST_HOME/.pi/atrium.env" \
-  && env -u PI_ATRIUM_MAX_AWAITING HOME="$M" PATH="$M/shim:$PATH" bash ./install.sh --yes --skip-herdr --reconfigure >"$WORK/reconfigure.log" 2>&1 \
-  && grep -q "^export PI_ATRIUM_MAX_AWAITING='2'$" "$M/.pi/atrium.env"; then
-  echo "ok"
-else
-  echo "FAILED"
-  cat "$WORK/reconfigure.log" >&2
-  grep -H MAX_AWAITING "$PIKIT_TEST_HOME/.pi/atrium.env" "$M/.pi/atrium.env" >&2
-  fail=1
-fi
+  # moving from pi-kit: settings, approvals and the old package move to the new names
+  printf '%-16s ' "migration"
+  M="$WORK/migrate-home"
+  mkdir -p "$M/.pi/kit/extensions" "$M/.pi/kit-state" "$M/shim"
+  ln -s "$ROOT/node_modules/.bin/pi" "$M/shim/pi"
+  printf "export PI_KIT_PROVIDER=''\nexport PI_KIT_PROJECTS_ROOT='%s'\n" "$PIKIT_TEST_TMP/old-projects" >"$M/.pi/kit.env"
+  echo '{"x":"y"}' >"$M/.pi/kit-state/gate-approvals.json"
+  if HOME="$M" PATH="$M/shim:$PATH" bash ./install.sh --yes --skip-herdr >"$WORK/migrate.log" 2>&1 \
+    && grep -q "PI_ATRIUM_PROJECTS_ROOT='$PIKIT_TEST_TMP/old-projects'" "$M/.pi/atrium.env" \
+    && ! grep -q PI_KIT_ "$M/.pi/atrium.env" \
+    && [ -f "$M/.pi/kit.env.migrated" ] && [ ! -e "$M/.pi/kit.env" ] \
+    && grep -q '"x"' "$M/.pi/atrium-state/gate-approvals.json" && [ ! -e "$M/.pi/kit-state" ] \
+    && [ ! -e "$M/.pi/kit" ] && [ -d "$M/.pi/atrium/extensions" ]; then
+    echo "ok"
+  else
+    echo "FAILED"
+    cat "$WORK/migrate.log" >&2
+    ls -la "$M/.pi" >&2
+    fail=1
+  fi
 
-# the old automatic limit: '3' is turned off with a notice, any other value stays,
-# atrium.json is created once and never overwritten
-printf '%-16s ' "install-migrate"
-O="$WORK/old-home"
-K="$WORK/keep-home"
-for h in "$O" "$K"; do
-  mkdir -p "$h/.pi" "$h/shim"
-  ln -s "$ROOT/node_modules/.bin/pi" "$h/shim/pi"
-done
-printf "export PI_ATRIUM_PROVIDER=''\nexport PI_ATRIUM_PROJECTS_ROOT='%s'\nexport PI_ATRIUM_MAX_AWAITING='3'\n" "$PIKIT_TEST_TMP/old-projects" >"$O/.pi/atrium.env"
-printf "export PI_ATRIUM_PROVIDER=''\nexport PI_ATRIUM_PROJECTS_ROOT='%s'\nexport PI_ATRIUM_MAX_AWAITING='4'\n" "$PIKIT_TEST_TMP/old-projects" >"$K/.pi/atrium.env"
-echo '{ "backpressure": { "maxAwaiting": 5 } }' >"$O/.pi/atrium.json"
-cp "$O/.pi/atrium.json" "$WORK/atrium.json.before"
-# install_in HOME [--reconfigure]
-install_in() { env -u PI_ATRIUM_MAX_AWAITING -u PI_ATRIUM_CONFIG HOME="$1" PATH="$1/shim:$PATH" bash ./install.sh --yes --skip-herdr ${2:+"$2"}; }
-if grep -q '"maxAwaiting": null' "$PIKIT_TEST_HOME/.pi/atrium.json" \
-  && install_in "$O" >"$WORK/old.log" 2>&1 \
-  && grep -q "^# export PI_ATRIUM_MAX_AWAITING='3'" "$O/.pi/atrium.env" \
-  && ! grep -q "^export PI_ATRIUM_MAX_AWAITING" "$O/.pi/atrium.env" \
-  && grep -q "已停用.*PI_ATRIUM_MAX_AWAITING='3'" "$WORK/old.log" \
-  && cmp -s "$O/.pi/atrium.json" "$WORK/atrium.json.before" \
-  && install_in "$O" --reconfigure >"$WORK/old-reconfigure.log" 2>&1 \
-  && grep -q "^export PI_ATRIUM_MAX_AWAITING=''$" "$O/.pi/atrium.env" \
-  && cmp -s "$O/.pi/atrium.json" "$WORK/atrium.json.before" \
-  && install_in "$K" >"$WORK/keep.log" 2>&1 \
-  && grep -q "^export PI_ATRIUM_MAX_AWAITING='4'$" "$K/.pi/atrium.env" \
-  && ! grep -q "已停用.*PI_ATRIUM_MAX_AWAITING" "$WORK/keep.log" \
-  && grep -q '"maxAwaiting": null' "$K/.pi/atrium.json"; then
-  echo "ok"
-else
-  echo "FAILED"
-  cat "$WORK/old.log" "$WORK/keep.log" >&2 2>/dev/null || true
-  grep -H MAX_AWAITING "$O/.pi/atrium.env" "$K/.pi/atrium.env" >&2 || true
-  cat "$O/.pi/atrium.json" >&2
-  fail=1
-fi
+  # backpressure: a fresh install sets no limit; --reconfigure keeps a limit the person already set
+  printf '%-16s ' "install-limit"
+  echo "export PI_ATRIUM_MAX_AWAITING='2'" >>"$M/.pi/atrium.env"
+  if grep -q "^export PI_ATRIUM_MAX_AWAITING=''$" "$PIKIT_TEST_HOME/.pi/atrium.env" \
+    && env -u PI_ATRIUM_MAX_AWAITING HOME="$M" PATH="$M/shim:$PATH" bash ./install.sh --yes --skip-herdr --reconfigure >"$WORK/reconfigure.log" 2>&1 \
+    && grep -q "^export PI_ATRIUM_MAX_AWAITING='2'$" "$M/.pi/atrium.env"; then
+    echo "ok"
+  else
+    echo "FAILED"
+    cat "$WORK/reconfigure.log" >&2
+    grep -H MAX_AWAITING "$PIKIT_TEST_HOME/.pi/atrium.env" "$M/.pi/atrium.env" >&2
+    fail=1
+  fi
 
-# macOS /bin/bash 3.2 reads non-ASCII bytes as part of a variable name: a variable written right
-# before a CJK character (e.g. "$var" then "、") turns into an unknown name and breaks under
-# set -u. Every variable right before non-ASCII text must be written ${var}.
-# perl, not grep -P: macOS grep has no -P, and an error there would read as "nothing found".
-printf '%-16s ' "shell-vars"
-if ! bad="$(perl -ne 'print "$ARGV:$.: $_" if /\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]/; close ARGV if eof' install.sh uninstall.sh bin/* test/run.sh scripts/*.sh)"; then
-  echo "FAILED：perl 無法執行"
-  fail=1
-elif [ -n "$bad" ]; then
-  echo "FAILED"
-  echo "$bad" >&2
-  fail=1
-else
-  echo "ok"
-fi
+  # the old automatic limit: '3' is turned off with a notice, any other value stays,
+  # atrium.json is created once and never overwritten
+  printf '%-16s ' "install-migrate"
+  O="$WORK/old-home"
+  K="$WORK/keep-home"
+  for h in "$O" "$K"; do
+    mkdir -p "$h/.pi" "$h/shim"
+    ln -s "$ROOT/node_modules/.bin/pi" "$h/shim/pi"
+  done
+  printf "export PI_ATRIUM_PROVIDER=''\nexport PI_ATRIUM_PROJECTS_ROOT='%s'\nexport PI_ATRIUM_MAX_AWAITING='3'\n" "$PIKIT_TEST_TMP/old-projects" >"$O/.pi/atrium.env"
+  printf "export PI_ATRIUM_PROVIDER=''\nexport PI_ATRIUM_PROJECTS_ROOT='%s'\nexport PI_ATRIUM_MAX_AWAITING='4'\n" "$PIKIT_TEST_TMP/old-projects" >"$K/.pi/atrium.env"
+  echo '{ "backpressure": { "maxAwaiting": 5 } }' >"$O/.pi/atrium.json"
+  cp "$O/.pi/atrium.json" "$WORK/atrium.json.before"
+  # install_in HOME [--reconfigure]
+  install_in() { env -u PI_ATRIUM_MAX_AWAITING -u PI_ATRIUM_CONFIG HOME="$1" PATH="$1/shim:$PATH" bash ./install.sh --yes --skip-herdr ${2:+"$2"}; }
+  if grep -q '"maxAwaiting": null' "$PIKIT_TEST_HOME/.pi/atrium.json" \
+    && install_in "$O" >"$WORK/old.log" 2>&1 \
+    && grep -q "^# export PI_ATRIUM_MAX_AWAITING='3'" "$O/.pi/atrium.env" \
+    && ! grep -q "^export PI_ATRIUM_MAX_AWAITING" "$O/.pi/atrium.env" \
+    && grep -q "已停用.*PI_ATRIUM_MAX_AWAITING='3'" "$WORK/old.log" \
+    && cmp -s "$O/.pi/atrium.json" "$WORK/atrium.json.before" \
+    && install_in "$O" --reconfigure >"$WORK/old-reconfigure.log" 2>&1 \
+    && grep -q "^export PI_ATRIUM_MAX_AWAITING=''$" "$O/.pi/atrium.env" \
+    && cmp -s "$O/.pi/atrium.json" "$WORK/atrium.json.before" \
+    && install_in "$K" >"$WORK/keep.log" 2>&1 \
+    && grep -q "^export PI_ATRIUM_MAX_AWAITING='4'$" "$K/.pi/atrium.env" \
+    && ! grep -q "已停用.*PI_ATRIUM_MAX_AWAITING" "$WORK/keep.log" \
+    && grep -q '"maxAwaiting": null' "$K/.pi/atrium.json"; then
+    echo "ok"
+  else
+    echo "FAILED"
+    cat "$WORK/old.log" "$WORK/keep.log" >&2 2>/dev/null || true
+    grep -H MAX_AWAITING "$O/.pi/atrium.env" "$K/.pi/atrium.env" >&2 || true
+    cat "$O/.pi/atrium.json" >&2
+    fail=1
+  fi
 
-# the guard itself: it sees named imports, fs/promises and child processes (checked against a stand-in
-# home, so this check does not touch the real ~/.pi either)
-printf '%-16s ' "home-guard"
-G="$WORK/guard-probe"
-mkdir -p "$G/.pi"
-if PIKIT_REAL_HOME="$G" PIKIT_HOME_GUARD_LOG="$G/log" "$NODE_BIN" --input-type=module -e "
-import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
-existsSync('$G/.pi/atrium.json');
-await readFile('$G/.pi/board/x.json').catch(() => {});
-execFileSync(process.execPath, ['-e', 'require(\"fs\").writeFileSync(\"$G/.pi/w\", \"x\")']);
-existsSync('$G/.pine'); existsSync('$G/elsewhere');
-" && [ "$(grep -c '' "$G/log")" = 3 ] && grep -q "existsSync $G/.pi/atrium.json" "$G/log" \
-  && grep -q "readFile $G/.pi/board/x.json" "$G/log" && grep -q "writeFileSync $G/.pi/w" "$G/log"; then
-  echo "ok"
-else
-  echo "FAILED"
-  cat "$G/log" >&2 2>/dev/null || true
-  fail=1
+  # macOS /bin/bash 3.2 reads non-ASCII bytes as part of a variable name: a variable written right
+  # before a CJK character (e.g. "$var" then "、") turns into an unknown name and breaks under
+  # set -u. Every variable right before non-ASCII text must be written ${var}.
+  # perl, not grep -P: macOS grep has no -P, and an error there would read as "nothing found".
+  printf '%-16s ' "shell-vars"
+  if ! bad="$(perl -ne 'print "$ARGV:$.: $_" if /\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]/; close ARGV if eof' install.sh uninstall.sh bin/* test/run.sh scripts/*.sh)"; then
+    echo "FAILED：perl 無法執行"
+    fail=1
+  elif [ -n "$bad" ]; then
+    echo "FAILED"
+    echo "$bad" >&2
+    fail=1
+  else
+    echo "ok"
+  fi
+
+  # the guard itself: it sees named imports, fs/promises and child processes (checked against a stand-in
+  # home, so this check does not touch the real ~/.pi either)
+  printf '%-16s ' "home-guard"
+  G="$WORK/guard-probe"
+  mkdir -p "$G/.pi"
+  if PIKIT_REAL_HOME="$G" PIKIT_HOME_GUARD_LOG="$G/log" "$NODE_BIN" --input-type=module -e "
+  import { existsSync } from 'node:fs';
+  import { readFile } from 'node:fs/promises';
+  import { execFileSync } from 'node:child_process';
+  existsSync('$G/.pi/atrium.json');
+  await readFile('$G/.pi/board/x.json').catch(() => {});
+  execFileSync(process.execPath, ['-e', 'require(\"fs\").writeFileSync(\"$G/.pi/w\", \"x\")']);
+  existsSync('$G/.pine'); existsSync('$G/elsewhere');
+  " && [ "$(grep -c '' "$G/log")" = 3 ] && grep -q "existsSync $G/.pi/atrium.json" "$G/log" \
+    && grep -q "readFile $G/.pi/board/x.json" "$G/log" && grep -q "writeFileSync $G/.pi/w" "$G/log"; then
+    echo "ok"
+  else
+    echo "FAILED"
+    cat "$G/log" >&2 2>/dev/null || true
+    fail=1
+  fi
+}
+# (an if, not ||: set -e stays on inside the function)
+if [ -z "${PIKIT_RUN_LANES:-}" ]; then
+  install_and_check
 fi
 
 # The tests run in lanes side by side (one after another took over 8 minutes), the slowest (sandbox,

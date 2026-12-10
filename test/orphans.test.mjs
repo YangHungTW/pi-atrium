@@ -1,7 +1,10 @@
 // test/run.sh leaves nothing behind (no orphans): a small run.sh (PIKIT_RUN_LANES, two lanes that each leave a
 // child, a shell ignoring TERM and a sleep behind, test/fixtures/orphan-lane.test.mjs), once those run:
-//   1. sent TERM: 2 s later none of its processes is left, in its own process group or the lanes';
-//   2. the one that started it killed (as `perl -e 'alarm …'` kills npm): 2 s later none left either.
+//   1. sent TERM: the lanes' processes are gone within 3 s, and then nothing of it is left at all, in its own
+//      process group or the lanes';
+//   2. the one that started it killed (as `perl -e 'alarm …'` kills npm): the same.
+// Waited for as events (looked at every 100 ms), not a fixed time: run.sh ends the groups first, then removes
+// its work folder, which on a busy Mac can take longer than any fixed wait.
 // Only the processes this test started are looked at and signalled: run.sh in a group of its own (detached).
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
@@ -60,6 +63,18 @@ async function start(name, wrap) {
 function stillThere(before) {
 	return table().filter((p) => before.pids.has(p.pid) || before.pgids.has(p.pgid));
 }
+/** Look every 100 ms until `left()` is empty or `ms` have passed; how long it took (or undefined) and what is left. */
+async function gone(left, ms) {
+	const t0 = Date.now();
+	for (;;) {
+		const now = left();
+		if (now.length === 0) return { ms: Date.now() - t0, left: now };
+		if (Date.now() - t0 > ms) return { ms: undefined, left: now };
+		await sleep(100);
+	}
+}
+/** The lanes' processes (their groups, not run.sh's own): the children, the shells ignoring TERM, the sleeps. */
+const laneProcs = (before, runPgid) => () => stillThere(before).filter((p) => p.pgid !== runPgid);
 
 /** run.sh's work folders (.test-work-*) in the checkout: the outer run's own is there too. */
 const works = () => new Set(readdirSync(ROOT).filter((f) => f.startsWith(".test-work-")));
@@ -72,14 +87,15 @@ const works = () => new Set(readdirSync(ROOT).filter((f) => f.startsWith(".test-
 	const lanes = [...before.pgids].filter((g) => g !== r.p.pid);
 	const ignoring = before.procs.filter((p) => p.cmd.startsWith("/bin/sh -c trap '' TERM"));
 	process.kill(r.p.pid, "SIGTERM");
+	const lanesGone = await gone(laneProcs(before, r.p.pid), 3000);
+	const all = await gone(() => stillThere(before), 30_000);
 	const how = await r.exited;
-	await sleep(2000);
-	const left = stillThere(before);
 	check(
-		"TERM to run.sh: 2 s later nothing of it is left, in its group or its lanes' groups (shells that ignore TERM too)",
-		!r.ended && lanes.length >= 2 && ignoring.length === 2 && before.pids.size >= 8 && left.length === 0,
-		JSON.stringify({ lanes, ignoring: ignoring.length, size: before.pids.size, left, out: r.out().slice(-500) }),
+		"TERM to run.sh: the lanes' processes (children, shells that ignore TERM, sleeps) are gone within 3 s",
+		!r.ended && lanes.length >= 2 && ignoring.length === 2 && before.pids.size >= 8 && lanesGone.ms !== undefined,
+		JSON.stringify({ lanes, ignoring: ignoring.length, size: before.pids.size, lanesGone, out: r.out().slice(-500) }),
 	);
+	check("TERM to run.sh: then nothing of it is left at all, its own group included", all.ms !== undefined, JSON.stringify({ all, out: r.out().slice(-500) }));
 	const newWork = [...works()].filter((f) => !had.has(f));
 	check("TERM to run.sh: it exits 143, its work folder removed", how.code === 143 && newWork.length === 0, JSON.stringify({ how, newWork }));
 }
@@ -90,13 +106,14 @@ const works = () => new Set(readdirSync(ROOT).filter((f) => f.startsWith(".test-
 	const before = tree(r.p.pid);
 	process.kill(r.p.pid, "SIGKILL");
 	await r.exited;
-	await sleep(2000);
-	const left = stillThere(before);
+	const lanesGone = await gone(laneProcs(before, r.p.pid), 3000);
+	const all = await gone(() => stillThere(before), 30_000);
 	check(
-		"the parent killed (like alarm killing npm): 2 s later run.sh and everything under it are gone",
-		!r.ended && before.pids.size >= 9 && left.length === 0,
-		JSON.stringify({ size: before.pids.size, left, out: r.out().slice(-500) }),
+		"the parent killed (like alarm killing npm): the lanes' processes are gone within 3 s",
+		!r.ended && before.pids.size >= 9 && lanesGone.ms !== undefined,
+		JSON.stringify({ size: before.pids.size, lanesGone, out: r.out().slice(-500) }),
 	);
+	check("the parent killed: then run.sh and everything under it are gone", all.ms !== undefined, JSON.stringify({ all, out: r.out().slice(-500) }));
 }
 
 process.exit(failures ? 1 : 0);
