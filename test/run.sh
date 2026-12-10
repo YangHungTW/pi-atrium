@@ -11,6 +11,9 @@ cd "$ROOT"
 WORK="$(mktemp -d "$ROOT/.test-work-XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 export PIKIT_TEST_HOME="$WORK/home" PIKIT_TEST_TMP="$WORK/tmp"
+# WORK is inside this checkout: git in a test folder that is not a repo itself must not find this one (a
+# folder in it would count as a project's main checkout, lib/main-checkout.ts). Repos the tests make still work.
+export GIT_CEILING_DIRECTORIES="$WORK"
 mkdir -p "$PIKIT_TEST_HOME/shim" "$PIKIT_TEST_TMP"
 ln -s "$ROOT/node_modules/.bin/pi" "$PIKIT_TEST_HOME/shim/pi"
 

@@ -171,18 +171,23 @@ mkdirSync(SHOP, { recursive: true });
 sh(`git init -q -b main && git remote add origin ${REMOTE}`, SHOP);
 writeFileSync(`${SHOP}/README.md`, "# shop\n");
 sh("git add . && git commit -qm init && git push -q origin main", SHOP);
+// the sessions run as a worker in a requirement's worktree (as the board records it): the owner has no bash
+const WT = `${T}/wt`;
+sh(`git worktree add -q ${WT} -b req/t1`, SHOP);
+mkdirSync(`${DATA}/board/shop`, { recursive: true });
+writeFileSync(`${DATA}/board/shop/t1.json`, show({ project: "shop", id: "t1", title: "t1", status: "implementing", branch: "req/t1", worktree: WT, projectPath: SHOP, created: "2026-12-10T00:00:00Z", updated: "2026-12-10T00:00:00Z", history: [] }));
 const refs = () => sh("git for-each-ref --format='%(refname) %(objectname)'", REMOTE);
 
 /** A session in `cwd`: the model calls the bash tool with each of `commands`, then each of `bangs` runs as a `!` command. */
 async function run(commands, bangs = [], answers = []) {
-	process.env.PI_ATRIUM_ROLE = "owner";
+	process.env.PI_ATRIUM_ROLE = "worker";
 	const asked = [];
 	const ui = new Proxy({ notify: () => undefined }, { get: (t, prop) => (prop === "confirm" ? async (title) => (asked.push(title), answers.shift() ?? false) : (t[prop] ?? (() => undefined))) });
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 	faux.setResponses([...commands.map((command) => fauxAssistantMessage(fauxToolCall("bash", { command }))), fauxAssistantMessage("done")]);
-	const loader = new DefaultResourceLoader({ cwd: SHOP, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider)] });
+	const loader = new DefaultResourceLoader({ cwd: WT, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider)] });
 	await loader.reload();
-	const { session } = await createAgentSession({ cwd: SHOP, agentDir: `${HOME}/.pi/agent`, resourceLoader: loader, sessionManager: SessionManager.inMemory(), model: faux.getModel() });
+	const { session } = await createAgentSession({ cwd: WT, agentDir: `${HOME}/.pi/agent`, resourceLoader: loader, sessionManager: SessionManager.inMemory(), model: faux.getModel() });
 	await session.bindExtensions({ uiContext: ui, mode: "interactive" });
 	const tools = [];
 	session.subscribe((e) => {
@@ -192,7 +197,7 @@ async function run(commands, bangs = [], answers = []) {
 	// as pi's interactive and rpc modes run `!`: user_bash first, then executeBash with what it returned
 	const user = [];
 	for (const command of bangs) {
-		const ev = await session.extensionRunner.emitUserBash({ type: "user_bash", command, excludeFromContext: false, cwd: SHOP });
+		const ev = await session.extensionRunner.emitUserBash({ type: "user_bash", command, excludeFromContext: false, cwd: WT });
 		const r = ev?.result ?? (await session.executeBash(command, undefined, { operations: ev?.operations }));
 		user.push(r.output);
 	}

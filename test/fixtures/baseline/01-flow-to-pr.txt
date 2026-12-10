@@ -233,6 +233,7 @@ exit 0
 [2] 已記錄 shop/20261208-cart「計畫」核准。已回報給 owner-shop
 [3] 已建立 worktree：<T>/herdr-worktrees/shop/req-20261208-cart
 分支：req/20261208-cart（從 origin/main），已在 Herdr App 開好 space
+已裝 pre-commit hook（主 checkout 的預設分支上不能 commit）。
 [4] 已完成關卡「實作」。下一個關卡：檢查
 [5] 已完成關卡「檢查」。下一個關卡：開 staging PR
 [6] 已開 staging PR：https://github.com/acme/shop/pull/1。已回報給 t1

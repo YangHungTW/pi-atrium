@@ -231,9 +231,10 @@ check("changed plugin asks again", a3.dialogs[0]?.title.includes("PR 外掛的�
 
 // 4. agents cannot plant plugins or read the tokens --------------------------------------
 settings("nope");
+// the worker in a requirement's worktree (one shipOne made): it does not start anywhere else
 const w = await run(
 	"worker",
-	SHOP,
+	`${WTS}/shop/req-20261207-gl`,
 	[call("write", { path: `${PLUGINS}/pr/evil`, content: "#!/bin/sh\n" }), call("bash", { command: `cp /bin/sh ${PLUGINS}/pr/evil` }), call("bash", { command: "cat ~/.pi/atrium-credentials.env" })],
 	{ answers: [false, false], terminal: "t3" },
 );

@@ -188,6 +188,7 @@ exit 0
 沒有自動檢查：驗證只能靠 review 與人工確認。
 [2] 已建立 worktree：<T>/herdr-worktrees/web/req-20261208-login
 分支：req/20261208-login（從 origin/main），已在 Herdr App 開好 space
+已裝 pre-commit hook（主 checkout 的預設分支上不能 commit）。
 [3] 已開 staging PR：https://github.com/acme/shop/pull/3。已回報給 t1
 下一個關卡：你驗證 staging
 目前有 1 個 PR 等你驗證：[web] 20261208-login staging

@@ -1,5 +1,5 @@
 // UI paths: approve/deny dialogs, blockedKind, memory write, hc report -> followUp.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 
@@ -10,6 +10,8 @@ process.env.PI_ATRIUM_ROLE = "owner";
 process.env.PI_ATRIUM_STATE = `${HOME}/.pi/atrium-state`;
 
 const REPO = `${TMP}/repo`;
+// the worktree test/security.test.mjs makes (req/t1): the worker asks there, the owner has no bash
+const WT = `${TMP}/repo.wt/t1`;
 const { rmSync } = await import("node:fs");
 rmSync(`${HOME}/.pi/atrium-state`, { recursive: true, force: true });
 rmSync(`${HOME}/.pi/memory/github.com__acme__shop/decisions.md`, { force: true });
@@ -26,10 +28,31 @@ const ui = new Proxy({}, {
 });
 
 writeFileSync(`${REPO}/.pi-task/gate.json`, JSON.stringify({ commands: ["test -f README.md", "echo gate-ok"] }));
+const results = [];
+
+// the worker, in its requirement's worktree: bash asks (sudo approved, rm -rf denied)
+mkdirSync(`${HOME}/.pi/board/repo`, { recursive: true });
+writeFileSync(`${HOME}/.pi/board/repo/t1.json`, JSON.stringify({ project: "repo", id: "t1", title: "t1", status: "implementing", branch: "req/t1", worktree: WT, projectPath: REPO, created: "2026-12-10T00:00:00Z", updated: "2026-12-10T00:00:00Z", history: [] }));
+{
+	process.env.PI_ATRIUM_ROLE = "worker";
+	const wf = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+	wf.setResponses([
+		fauxAssistantMessage(fauxToolCall("bash", { command: "sudo -n true 2>/dev/null; echo ran-after-approve" })),
+		fauxAssistantMessage(fauxToolCall("bash", { command: "rm -rf /tmp/pk-should-stay" })),
+		fauxAssistantMessage("end"),
+	]);
+	const wl = new DefaultResourceLoader({ cwd: WT, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(wf.provider)] });
+	await wl.reload();
+	const { session: ws } = await createAgentSession({ cwd: WT, agentDir: `${HOME}/.pi/agent`, resourceLoader: wl, sessionManager: SessionManager.inMemory(), model: wf.getModel() });
+	await ws.bindExtensions({ uiContext: ui, mode: "interactive" });
+	ws.subscribe((e) => { if (e.type === "tool_execution_end") results.push({ isError: e.isError, text: JSON.stringify(e.result?.content) }); });
+	await ws.prompt("go");
+	ws.dispose();
+	process.env.PI_ATRIUM_ROLE = "owner";
+}
+
 const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }], tokensPerSecond: 40 });
 faux.setResponses([
-	fauxAssistantMessage(fauxToolCall("bash", { command: "sudo -n true 2>/dev/null; echo ran-after-approve" })),
-	fauxAssistantMessage(fauxToolCall("bash", { command: "rm -rf /tmp/pk-should-stay" })),
 	fauxAssistantMessage(fauxToolCall("memory_propose", { file: "decisions.md", content: "# 決策\n訂單用 event sourcing。", reason: "架構決策" })),
 	fauxAssistantMessage(fauxToolCall("run_gate", {})),
 	fauxAssistantMessage(fauxToolCall("run_gate", {})),
@@ -50,13 +73,12 @@ const loader = new DefaultResourceLoader({
 await loader.reload();
 const { session } = await createAgentSession({ cwd: REPO, agentDir: `${HOME}/.pi/agent`, resourceLoader: loader, sessionManager: SessionManager.inMemory(), model: faux.getModel() });
 await session.bindExtensions({ uiContext: ui, mode: "interactive" });
-const results = [];
 session.subscribe((e) => { if (e.type === "tool_execution_end") results.push({ isError: e.isError, text: JSON.stringify(e.result?.content) }); });
 
 const run = session.prompt("go");
-// While the 4th (long) response streams, a herdr child report arrives as typed input.
+// While the 5th (long) response streams, a herdr child report arrives as typed input.
 const timer = setInterval(async () => {
-	if (faux.state.callCount >= 7 && session.isStreaming) {
+	if (faux.state.callCount >= 5 && session.isStreaming) {
 		clearInterval(timer);
 		await session.prompt('<hc from="t7 fix">done: /tmp/x/SUMMARY.md</hc>', { streamingBehavior: "steer" }).catch((e) => console.log("prompt err", e.message));
 	}
