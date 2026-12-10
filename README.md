@@ -119,7 +119,8 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
   "tasksRoot": "~/pi-tasks",
   "adminZones": [],
   "herdr": { "layout": null },
-  "confirm": { "gateCmdsWithPlan": true, "autoStagingPr": true, "doubleConfirm": "prod" }
+  "confirm": { "gateCmdsWithPlan": true, "autoStagingPr": true, "doubleConfirm": "prod" },
+  "shellEnv": { "allow": [] }
 }
 ```
 
@@ -135,6 +136,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | `confirm.gateCmdsWithPlan` | `true` | 核准計畫時，專案閘門和需求檢查指令一起核准；之後內容沒變就不再問。`false`：每組指令第一次執行時才問（舊行為） | `PI_ATRIUM_GATE_CMDS_WITH_PLAN`（`true` / `false`） |
 | `confirm.autoStagingPr` | `true` | 計畫已核准時，流程最後一個 PR（prod）以外的 PR 直接開，不再問。`false`：每個 PR 都問（舊行為） | `PI_ATRIUM_AUTO_STAGING_PR`（`true` / `false`） |
 | `confirm.doubleConfirm` | `"prod"` | 「跟總管說了，還要再按確認視窗」只留在進 prod 的那一步。`"all"`：每個核准和驗證都再按一次（舊行為） | `PI_ATRIUM_DOUBLE_CONFIRM`（`prod` / `all`） |
+| `shellEnv.allow` | `[]` | agent 執行的指令和你的 `!` 指令，除了內建清單以外還拿得到的環境變數：名稱，或結尾加 `*` 表示開頭相符（例如 `"MY_PREFIX_*"`）。名稱含 KEY、TOKEN、SECRET、PASSWORD、CREDENTIAL、AUTH，或是 `AWS_*`，會被拒絕。見〈agent 執行的指令只拿得到清單裡的環境變數〉 | `PI_ATRIUM_SHELL_ENV_ALLOW`（`:`、逗號或空白分隔） |
 
 - 優先順序：有設定的環境變數（包含 `atrium.env` export 的）> `atrium.json` > 預設。環境變數是空字串時當作沒設。
 - 路徑要用 `/` 或 `~/` 開頭。
@@ -366,13 +368,42 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 ### 用 Bedrock 時最重要的一件事：agent 只拿得到 Bedrock 權限
 
-用 Bedrock 時，agent 執行的所有指令都會帶著 `atrium.env` 裡的 `AWS_PROFILE`。確認閘是用 regex 比對指令，擋得住模型犯錯，擋不住刻意繞過（例如把指令寫進腳本再執行）。真正的防線是讓這個 profile 只能呼叫模型：
+用 Bedrock 時，pi 用 `atrium.env` 裡的 `AWS_PROFILE` 呼叫模型。agent 執行的指令拿不到 `AWS_*` 環境變數（見下一節），但讀得到 `~/.aws`，用 `aws --profile <名稱>` 就能用同一個 profile。確認閘是用 regex 比對指令，擋得住模型犯錯，擋不住刻意繞過（例如把指令寫進腳本再執行）。真正的防線是讓這個 profile 只能呼叫模型：
 
 1. 在 IAM Identity Center 建一個 permission set（或一個 IAM role），只掛 `aws/bedrock-only-policy.json`
 2. 在 `~/.aws/config` 建一個專用 profile（例如 `pi-bedrock`）指向它
 3. `./install.sh --reconfigure`，AWS profile 填 `pi-bedrock`
 
 安裝結束時會顯示 agent 實際用的 AWS 身分，請確認不是你平常的管理員帳號。混用 provider 時，只要有一個角色的模型是 `amazon-bedrock/…`，也一樣會問 profile、顯示這個身分。
+
+### agent 執行的指令只拿得到清單裡的環境變數
+
+bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會整包繼承 pi 的環境變數，只拿得到清單裡的，其他全部拿掉。引擎模式和非引擎模式都一樣（`extensions/shell-env.ts`、`extensions/lib/shell-env.ts`）。
+
+內建清單裡的每一項都不含 secret，而且少了會讓東西壞掉：
+
+| 變數 | 為什麼要留 |
+| --- | --- |
+| `HOME`、`PATH`、`USER`、`LOGNAME`、`SHELL`、`PWD`、`TMPDIR`、`TEMP`、`TMP` | 幾乎每個程式都要：你是誰、在哪裡、程式和暫存檔放哪 |
+| `TERM`、`COLORTERM`、`LANG`、`LANGUAGE`、`LC_*`、`TZ` | 輸出格式、排序、日期、中文檔名 |
+| `PI_SESSION_ID`、`PI_SESSION_FILE`、`PI_PROVIDER`、`PI_MODEL`、`PI_REASONING_LEVEL`、`PI_CODING_AGENT_DIR` | pi 自己交給 bash 工具的 session 和模型資訊（pi 告訴模型可以讀）；從指令啟動的 pi 讀同一份設定 |
+| `PI_ATRIUM_*` | pi-atrium 的資料夾、角色、office、引擎模式、hook 的需求資訊，都不含 secret。`PI_ATRIUM_ENGINE_TOKEN`（誤放的 token）、`PI_ATRIUM_CREDENTIALS` 會因為名稱被拿掉 |
+| `HC_*`、`HERDR_*`、`XDG_*` | `hc send`（worker、reviewer 回報）要知道自己的終端機和 socket；程式找設定檔的位置 |
+| `GIT_CONFIG_COUNT`、`GIT_CONFIG_KEY_<n>`、`GIT_CONFIG_VALUE_<n>` | 引擎模式推送的第二層（見〈引擎模式〉）。你自己用這些變數設的 git 設定照樣傳下去，但含憑證的那幾筆（`http.extraHeader`、`credential.*`、網址帶 `帳號:密碼@`）會拿掉 |
+
+- 名稱含 `KEY`、`TOKEN`、`SECRET`、`PASSWORD`、`CREDENTIAL`、`AUTH`（不分大小寫，另外也擋 `PASSWD`）的一律不放行，加進清單也一樣；`AWS_*` 也一律不放行。所以 `AWS_SECRET_ACCESS_KEY`、`AWS_PROFILE`、`SSH_AUTH_SOCK`、`GH_TOKEN`、`GITHUB_TOKEN`、各 provider 的 `*_API_KEY` 都到不了指令。唯一的例外是 `GIT_CONFIG_KEY_<n>`：這裡的 KEY 是 git 的「設定名稱」，裝的是第二層，所以改成逐筆檢查內容（有測試）。
+- 要多放行：`atrium.json` 的 `shellEnv.allow`，或環境變數 `PI_ATRIUM_SHELL_ENV_ALLOW`。例如公司網路要經過 proxy 時加 `HTTPS_PROXY`、`NO_PROXY`（proxy 網址裡有帳號密碼的話，就等於交給 agent）。上面那些字樣、`AWS_*`，以及會把 `AWS_*` 一起包進來的 `A*`、`AW*`、`AWS*` 會被拒絕：跟其他寫錯的設定一樣，設定檔整份先不採用、環境變數只有那一項不採用，每個 agent 啟動時顯示錯誤。
+- 影響：agent 的 git 走 ssh 時用不到 ssh-agent；`gh`、`aws` 這類 CLI 讀不到環境變數裡的 token（讀設定檔的照常可以，見下面）。`open_pr` 和流程的 `hook` 由 pi-atrium 自己執行，不受影響。透過 herdr 啟動的 agent（`hc run … pi-worker`）環境來自 herdr 的伺服器和 `atrium.env`，也不受影響。
+
+**擋得住**：`env`、`printenv`、`node -e 'console.log(process.env)'`、`sh -c env`，以及程式或 log 意外把環境變數裡的 secret 印出來。
+
+**擋不住。沒有保證，以下只是舉例，不是完整清單**：
+
+- `ps -E`：同一個 OS 使用者的程序，讀得到其他程序**啟動時**的環境變數，包括 pi 自己和它的父程序。pi 啟動之後才拿掉也一樣讀得到。
+- `launchctl getenv SSH_AUTH_SOCK`：就算沒傳下去，也找得回 ssh-agent 的 socket，而且是活的。
+- 讀檔：`~/.aws`、`~/.config/gh`、pi 的 `auth.json`（`~/.pi/agent/auth.json`）。確認閘只對其中一部分的讀取跳確認，而且只看字面。
+
+所以 **secret 要你自己從 shell 的 rc 檔（`~/.zshrc`、`~/.zprofile`、`~/.bash_profile`…）和 launchd 的環境（`launchctl setenv`）移走**：pi 和它的祖先程序（終端機、herdr、atrium）啟動時如果就帶著 secret，`ps -E` 讀得到，這一層幫不上忙。provider 的登入請用 pi 的 `/login`（存在 `auth.json`，仍然讀得到，但不會出現在每個程序的環境裡），或用有花費上限、只給 pi 用的專用 key。
 
 ### 確認閘會攔什麼
 
@@ -512,6 +543,7 @@ npm run lint:sh    # 需要 shellcheck
 | `admin` | 管理員：啟動前確認、每個寫入的 diff 與核准、備份、不能碰的位置、唯讀指令判斷、沒有 UI 時全部擋下 |
 | `confirm-policy` | 確認次數：計畫核准時列出並核准閘門和檢查指令，之後不再問、指令改了才問（只改參數也問）；計畫回報之後才改的檢查指令或專案閘門（例如多一行 `echo SNEAKY > sneaky.txt`），`stage_approve` 和 `open_pr` 都會跳視窗，同意前不會執行；計畫核准後 staging（和 qa）PR 自動開、回覆和通知寫「已自動開」和連結，prod PR 照舊要按；只有進 prod 的核准和驗證會再跳視窗；依政策通過的都在紀錄寫 `auto-approved`、`by: policy` 和政策名稱；三個設定改回舊值時每一處都照舊問，只改一個時只有那一處照舊 |
 | `confirm-sites` | 流程裡的 7 處確認（`open_pr`、`verify_env`、`kill`、`run_hook`、`approve_stage`、`approve_flow`、`approve_gate_cmds`）經過 provenflow：每一處的同意、拒絕，以及可以依政策通過的那幾處，都在 `flow/` 留下 `confirm.asked`（種類正確）和回答（person，或 pi-atrium 加政策名稱）；`flow/` 寫不進去、提交一直衝突、拿不到鎖、政策的回答寫不進去，或核心拒絕（`policy_not_allowed`）時，都不會依政策通過，改成問你，你拒絕就不執行；沒有互動介面時，確認會留著等；同一件事不重開確認、內容不同時舊的撤成 `superseded`，引擎模式和沒有互動介面時一直等到 `flow/` 出現回答，中斷時撤成 `cancelled`，pi 重新啟動時撤掉沒有人在等的確認，來源對不上的「你本人」回答不放行；`answer`、`decide`：跟你在視窗按下去的結果（看板、ledger、訊息）相同、只多了 `engine-decision` 來源，沒有開著的確認、雜湊不符、已經回答或撤回、沒有這個選項都回對應的錯誤而且不留來源，`decide kill` 先開確認、帶雜湊回答才生效，`decide accept` 讓等著的 `task_accept` 繼續，引擎介面的程式碼不送 `ask.autoAnswer` |
+| `shell-env` | 子程序的環境變數白名單：環境裡有假的 `AWS_SECRET_ACCESS_KEY`、`AWS_PROFILE`、`ANTHROPIC_API_KEY`、`GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`、`PI_ATRIUM_ENGINE_TOKEN` 等，真實 session 的 bash 工具和 `!` 指令執行 `env`、`printenv`、`node -e process.env`、`sh -c env`，兩種模式的輸出都沒有這些值；清單裡的（`LANG`、`HOME`、`PI_ATRIUM_*`、`PI_SESSION_ID`）和 `atrium.json` 加的（名稱、`前綴*`）照常傳入，沒列的拿掉；你自己的 git 設定照常、含憑證的那筆拿掉；確認閘照舊問；引擎模式的第二層（`GIT_CONFIG_*`）仍在，bash 工具和 `!` 推到 bare repo 都失敗、ref 不變；非引擎模式 `git push` 照舊問，同意才推；`shellEnv.allow` 和 `PI_ATRIUM_SHELL_ENV_ALLOW` 生效，含 KEY、TOKEN、SECRET、PASSWORD、CREDENTIAL、AUTH 或 `AWS_*`、`A*` 的名稱被拒絕並指出名稱 |
 | `engine-guard` | 直接擋下、不跳確認的規則（S4b）：引擎介面的寫入指令（`decide`、`answer`、`dispatch`、`report`、`engine pair`）直接執行、各種路徑、`node engine-cli.ts`、`bash -c`、`xargs`、`env` 等包裝共 27 種，在引擎模式和非引擎模式都擋下、ledger 記 blocked，唯讀指令照常；字面寫出 `engine-auth` 的 shell 讀寫刪，和 read、grep、find、ls、write、edit 碰 `engine-auth/` 都擋下；非引擎模式 `git push` 照舊問，引擎模式直接擋，字面上有 `pushurl`、`pushInsteadOf`、`GIT_CONFIG` 的指令也擋；`PI_ATRIUM_ENGINE=1` 時管理員和總管關閉；引擎模式的真實 session 裡，規則擋不到的 `g=git; $g push` 推到 bare remote（遠端名稱、路徑、`file://`）都失敗而且 ref 不變，fetch 照常，`open_pr` 照樣推得出去、PR 開得成；工具碰 token 雜湊檔換個名字也擋（S4b f1）：真的 `dd → DATA` symlink 之後、`ENGINE-AUTH` 等大小寫變體、從專案寫的 `../../data/engine-auth` 的 read、write、edit、grep、find、ls 共 19 種，兩種模式都直接擋、不跳確認（asked=[]）、雜湊檔不變；`ln -s ../shared x`、`git config user.email x`、`git remote set-url origin y` 兩種模式都不擋也不問 |
 | `install-elsewhere` | `scripts/verify-fresh-install.sh`：在暫存的 HOME 裡從 git clone 照 [docs/install-elsewhere.md](docs/install-elsewhere.md) 安裝，`engine info` 有沒有 pi 都是 exit 0、protocol 1，缺 atrium.env 時 exit 6，uninstall，沒有寫到暫存資料夾以外，你的 `~/.pi` 前後相同；混用 provider（`mixed`）：atrium.env 的 provider 是空的、模型字串照原樣，缺 `provider/` 前綴時 `--yes` 非 0 並指出變數、互動模式重問，只有 `amazon-bedrock/` 模型才寫 AWS 設定和做身分檢查，驗證對每個模型跑 `pi auth check`，每次都帶 `--no-refresh`，回 `invalid` 時警告認不出 provider，啟動腳本只帶 `--model`；單一 provider 和 skip 的 atrium.env 跟以前逐字相同；值有單引號（`anthropic/x'; touch …; echo '`、`anthropic/a'b`）、換行或 tab 時，mixed、單一 provider、provider 本身、`AWS_PROFILE`、`PI_ATRIUM_ADMIN_ZONES`，以及沿用既有 atrium.env 時補寫的專案根目錄都拒絕：非 0、指出變數、不寫壞 atrium.env、夾帶的 `touch` 沒有執行，互動模式重問；`$( )`、反引號原樣保存，source 後值相同 |
 | `baseline` | 現有行為的對照（給 provenflow 搬移時比對）：完整流程到 prod PR、殺掉、hook 被拒、背壓、無專案任務、多專案，六個情境各自比對事件序列、`engine status`、`engine board`、`engine req get`、看板 JSON 與工具回應，跟 `test/fixtures/baseline/` 逐位元組相同。每個情境跑兩次：`confirm` 設成舊值時比對原本的檔案；用新的預設時，有變的情境比對 `test/fixtures/baseline/default/`，沒變的比對同一份。時間用 `PI_ATRIUM_TEST_CLOCK` 固定；行為刻意改變時用 `BASELINE_UPDATE=1 npm test` 重新產生，再看 diff |

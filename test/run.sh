@@ -21,6 +21,9 @@ NODE_BIN="$(node -p process.execPath)" # resolved now: a version manager's shim 
 export PIKIT_REAL_HOME="$HOME" PIKIT_HOME_GUARD_LOG="$WORK/home-guard.log"
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$ROOT/test/home-guard.mjs"
 : >"$PIKIT_HOME_GUARD_LOG"
+# The bash tool passes on only the variables on its list (extensions/lib/shell-env.ts): add the guard's, so the
+# node processes a command starts in a test are watched too.
+export PI_ATRIUM_SHELL_ENV_ALLOW="NODE_OPTIONS:PIKIT_*"
 
 if ! HOME="$PIKIT_TEST_HOME" PATH="$PIKIT_TEST_HOME/shim:$PATH" PI_ATRIUM_PROVIDER=amazon-bedrock AWS_PROFILE=test AWS_REGION=us-east-1 \
   PI_OWNER_MODEL=test-owner PI_WORKER_MODEL=test-worker PI_ATRIUM_PROJECTS_ROOT="$PIKIT_TEST_TMP/projects" \
@@ -144,7 +147,7 @@ else
 fi
 
 # each test runs with HOME and the settings file in the test HOME
-for t in rules config engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store install-elsewhere confirm-policy confirm-sites engine-guard baseline; do
+for t in rules config engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store install-elsewhere confirm-policy confirm-sites engine-guard shell-env baseline; do
   printf '%-16s ' "$t"
   if out="$(HOME="$PIKIT_TEST_HOME" PI_ATRIUM_CONFIG="$PIKIT_TEST_HOME/.pi/atrium.json" "$NODE_BIN" --experimental-strip-types --no-warnings "test/$t.test.mjs" 2>&1)"; then
     n="$(grep -c '^PASS' <<<"$out" || true)"

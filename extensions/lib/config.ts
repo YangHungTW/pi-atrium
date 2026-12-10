@@ -12,6 +12,10 @@
  *       "gateCmdsWithPlan": true,    gate and check commands are approved with the plan; false: asked on first run
  *       "autoStagingPr": true,       a PR that is not the last (prod) one opens without asking once the plan is approved
  *       "doubleConfirm": "prod"      say it, then press it, only on the step into prod; "all": on every approve / verify
+ *     },
+ *     "shellEnv": {                                              what the bash tool's and `!` commands get (lib/shell-env.ts)
+ *       "allow": []                  more variables (a name, or a prefix ending in *) on top of the built-in list;
+ *                                    a name with KEY, TOKEN, SECRET, PASSWORD, CREDENTIAL or AUTH in it, or AWS_*, is refused
  *     }
  *   }
  *
@@ -29,6 +33,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { isEnvName, refusedName } from "./shell-env.ts";
 
 export interface AtriumConfig {
 	backpressure: {
@@ -55,6 +60,11 @@ export interface AtriumConfig {
 		/** Where approve and verify still pop a dialog after the person said it: only into prod, or everywhere. */
 		doubleConfirm: DoubleConfirm;
 	};
+	/** What the bash tool's and the person's `!` commands get from pi's environment (lib/shell-env.ts). */
+	shellEnv: {
+		/** Variables (a name, or a prefix ending in *) let through on top of the built-in list. */
+		allow: string[];
+	};
 }
 
 export const DOUBLE_CONFIRM = ["prod", "all"] as const;
@@ -80,6 +90,7 @@ export const ENV_VARS = {
 	"confirm.gateCmdsWithPlan": "PI_ATRIUM_GATE_CMDS_WITH_PLAN",
 	"confirm.autoStagingPr": "PI_ATRIUM_AUTO_STAGING_PR",
 	"confirm.doubleConfirm": "PI_ATRIUM_DOUBLE_CONFIRM",
+	"shellEnv.allow": "PI_ATRIUM_SHELL_ENV_ALLOW",
 } as const;
 
 type Env = Record<string, string | undefined>;
@@ -143,6 +154,7 @@ export function defaults(env: Env = process.env): AtriumConfig {
 		adminZones: [],
 		herdr: { layout: null },
 		confirm: { gateCmdsWithPlan: true, autoStagingPr: true, doubleConfirm: "prod" },
+		shellEnv: { allow: [] },
 	};
 }
 
@@ -197,13 +209,15 @@ type Fields = {
 	gateCmdsWithPlan?: boolean;
 	autoStagingPr?: boolean;
 	doubleConfirm?: DoubleConfirm;
+	shellAllow?: string[];
 };
 
 const FIELDS: Record<string, readonly string[]> = {
-	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "confirm"],
+	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "confirm", "shellEnv"],
 	backpressure: ["maxAwaiting", "remindAt"],
 	herdr: ["layout"],
 	confirm: ["gateCmdsWithPlan", "autoStagingPr", "doubleConfirm"],
+	shellEnv: ["allow"],
 };
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -280,7 +294,26 @@ function parseFile(raw: unknown): Fields | { error: string } {
 			out.doubleConfirm = c.doubleConfirm;
 		}
 	}
+	if (raw.shellEnv !== undefined) {
+		const e = raw.shellEnv;
+		if (!isObject(e)) return { error: 'shellEnv 要是物件，例如 { "allow": ["MY_VAR", "MY_PREFIX_*"] }' };
+		const bad2 = unknownFields(e, "shellEnv");
+		if (bad2) return { error: bad2 };
+		if (e.allow !== undefined) {
+			const why = allowError(e.allow);
+			if (why) return { error: `shellEnv.allow ${why}` };
+			out.shellAllow = e.allow as string[];
+		}
+	}
 	return out;
+}
+
+/** Why a list for shellEnv.allow is refused, or undefined when it is fine. */
+function allowError(v: unknown): string | undefined {
+	if (!Array.isArray(v) || !v.every(isEnvName)) return '要是環境變數名稱的陣列（英數和 _，結尾可以加 * 表示開頭相符），例如 ["MY_VAR", "MY_PREFIX_*"]';
+	const refused = v.map((n) => [n, refusedName(n)] as const).filter(([, why]) => why);
+	if (refused.length) return `不能加：${refused.map(([n, why]) => `${n}（${why}）`).join("、")}`;
+	return undefined;
 }
 
 /**
@@ -330,6 +363,13 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 		if (isDoubleConfirm(double)) out.doubleConfirm = double;
 		else errors.push(`${ENV_VARS["confirm.doubleConfirm"]}=${double} 不對：要是 ${DOUBLE_CONFIRM.join(" 或 ")}`);
 	}
+	const allow = get(ENV_VARS["shellEnv.allow"]);
+	if (allow !== undefined) {
+		const list = allow.split(/[\s,:]+/).filter(Boolean);
+		const why = allowError(list);
+		if (why) errors.push(`${ENV_VARS["shellEnv.allow"]}=${allow} 不對：${why}`);
+		else out.shellAllow = list;
+	}
 	return { fields: out, errors };
 }
 
@@ -344,6 +384,7 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.gateCmdsWithPlan !== undefined) c.confirm.gateCmdsWithPlan = p.gateCmdsWithPlan;
 	if (p.autoStagingPr !== undefined) c.confirm.autoStagingPr = p.autoStagingPr;
 	if (p.doubleConfirm !== undefined) c.confirm.doubleConfirm = p.doubleConfirm;
+	if (p.shellAllow !== undefined) c.shellEnv.allow = p.shellAllow;
 }
 
 function isDoubleConfirm(v: unknown): v is DoubleConfirm {

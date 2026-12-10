@@ -503,6 +503,15 @@ pi-atrium <子指令> [參數...]
   - 第二層擋得住 `g=git; $g push` 這類一般的繞道，**擋不住刻意的拆除**，沒有保證；已實測推得出去的類型舉例見下面〈目前還沒有保證的兩項〉第 2 點，不是完整清單。
   - 確認改由 atrium 回答：工具等到 `flow/` 裡出現有來源的回答才繼續。
 
+### 子程序的環境變數
+
+- agent 用 bash 工具執行的指令，和使用者在 pi 裡打的 `!`、`!!` 指令，只拿得到清單裡的環境變數，其他全部拿掉。引擎模式和非引擎模式都一樣（`extensions/shell-env.ts`、`extensions/lib/shell-env.ts`）。清單和每一項的理由見 README〈agent 執行的指令只拿得到清單裡的環境變數〉。
+- 名稱含 `KEY`、`TOKEN`、`SECRET`、`PASSWORD`、`CREDENTIAL`、`AUTH` 的一律不放行，`AWS_*`、`SSH_AUTH_SOCK`、`GH_TOKEN`、`GITHUB_TOKEN`、`*_API_KEY` 都在內；使用者用 `atrium.json` 的 `shellEnv.allow` 或 `PI_ATRIUM_SHELL_ENV_ALLOW` 加這些名稱會被拒絕。`PI_ATRIUM_ENGINE_TOKEN`、`ATRIUM_ENGINE_TOKEN` 就算被誤放進環境，也不會傳給指令。
+- 引擎模式推送的第二層（`GIT_CONFIG_COUNT`、`GIT_CONFIG_KEY_<n>`、`GIT_CONFIG_VALUE_<n>`）照樣傳下去，跟 `blockAgentPush` 放進去的一樣；只拿掉含憑證的 git 設定（`http.extraHeader`、`credential.*`、網址帶 `帳號:密碼@`），其餘重新編號，不推送的那一筆一定留著。
+- **擋得住**：`env`、`printenv`，以及程式或 log 意外把環境變數裡的 secret 印出來。
+- **沒有保證，以下只是舉例，不是完整清單**：`ps -E` 讀得到同一個使用者其他程序啟動時的環境變數（包括 pi 自己和它的父程序，啟動後才刪掉也一樣）；`launchctl getenv SSH_AUTH_SOCK` 找得回 ssh-agent 的 socket；讀檔（`~/.aws`、`~/.config/gh`、pi 的 `auth.json`）。
+- 所以 atrium 啟動 pi 和 `pi-atrium` 時不要帶 secret（engine-cli 已經只傳白名單），使用者也要自己把 secret 從 shell 的 rc 檔和 launchd 的環境（`launchctl setenv`）移走：pi 和它的祖先程序啟動時如果就帶著 secret，`ps -E` 讀得到。
+
 ### agent 擋不到的部分
 
 - 確認閘（`extensions/lib/rules.ts`）不管是不是引擎模式，都直接擋下 agent 執行 `pi-atrium decide`、`answer`、`dispatch`、`report`、`engine pair`（`engine-write`，包括 `node engine-cli.ts`、`bash -c`、`xargs`、`env` 等包裝），也擋下讀寫 `engine-auth` 的指令（`engine-auth`）。不跳確認，你核准也不行。**兩條都只擋字面寫法**。引擎模式下 token 雜湊檔和推送都**沒有保證**；以下只是已實測過的類型舉例，**不是完整清單**；保證要等沙箱計畫：

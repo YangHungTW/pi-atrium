@@ -89,7 +89,7 @@ const empty = loadConfig({ ...fileEnv, PI_ATRIUM_MAX_AWAITING: "", PI_ATRIUM_PRO
 check("env: empty variables count as not set (file wins)", empty.config.backpressure.maxAwaiting === 5 && show(empty.config.projectsRoot) === show(f.config.projectsRoot), show(empty));
 const envOnly = loadConfig({ PI_ATRIUM_CONFIG: `${T}/missing.json`, PI_ATRIUM_MAX_AWAITING: "2" });
 check("env beats defaults when there is no file", envOnly.config.backpressure.maxAwaiting === 2 && envOnly.config.backpressure.remindAt === 1, show(envOnly));
-check("every field has an environment variable", Object.keys(ENV_VARS).length === 10 && Object.values(ENV_VARS).every((v) => v.startsWith("PI_ATRIUM_")));
+check("every field has an environment variable", Object.keys(ENV_VARS).length === 11 && Object.values(ENV_VARS).every((v) => v.startsWith("PI_ATRIUM_")));
 
 // 4. mistakes are reported, never silently ignored ------------------------------------------
 const unknownTop = loadConfig(withFile({ backpressure: { maxAwaiting: 5 }, maxAwaiting: 3 }));
