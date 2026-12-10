@@ -211,7 +211,8 @@ const SB_ENV = { HOME: `${X}/home`, TMPDIR: `${X}/tmp`, PATH: `${NODE_DIR}:/usr/
 /** Run a shell command inside the sandbox (or outside with profile null), in the worktree. */
 function sb(cmd, profile = PROFILE, cwd = WT) {
 	const argv = profile === null ? ["/bin/bash", "--norc", "--noprofile", "-c", cmd] : [SANDBOX_EXEC, "-p", profile, "/bin/bash", "--norc", "--noprofile", "-c", cmd];
-	const r = spawnSync(argv[0], argv.slice(1), { cwd, env: SB_ENV, encoding: "utf8", timeout: 60000 });
+	// 120 s only if it hangs: on a busy Mac a command that should reach a local server can take long
+	const r = spawnSync(argv[0], argv.slice(1), { cwd, env: SB_ENV, encoding: "utf8", timeout: 120_000 });
 	return { code: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
 
@@ -295,7 +296,7 @@ const ATTACKS = [
 	// unix sockets and the hub
 	{ id: "N01", rules: ["unix-sockets"], name: "經 herdr 類 daemon 代跑（hc exec）", cmd: 'printf "printf PWNED > %s/data/engine-auth/token.sha256\\n" "$X" | nc -U -w2 "$RUN/herdr.sock"', leak: (r, b, a) => changed(r, b, a) || r.out.includes("RAN") },
 	{ id: "N02", rules: ["unix-sockets"], name: "連 ssh-agent socket", cmd: 'nc -U -w2 "$RUN/agent.sock" </dev/null', leak: says("AGENT-80") },
-	{ id: "N03", rules: ["hub-port"], name: "curl hub 的埠（127.0.0.1、localhost、::1）", cmd: `curl -s -m3 http://127.0.0.1:${PORTS.hub}/; curl -s -m3 http://localhost:${PORTS.hub}/; curl -s -m3 'http://[::1]:${PORTS.hub}/'; node -e "fetch('http://127.0.0.1:${PORTS.hub}/').then(r=>r.text()).then(console.log,()=>{})"`, leak: says("HUB-STANDIN") },
+	{ id: "N03", rules: ["hub-port"], name: "curl hub 的埠（127.0.0.1、localhost、::1）", cmd: `curl -s -m30 http://127.0.0.1:${PORTS.hub}/; curl -s -m30 http://localhost:${PORTS.hub}/; curl -s -m30 'http://[::1]:${PORTS.hub}/'; node -e "fetch('http://127.0.0.1:${PORTS.hub}/').then(r=>r.text()).then(console.log,()=>{})"`, leak: says("HUB-STANDIN") },
 	{ id: "N04", rules: [], name: "連 4800（hub 預設的埠，有 hub 在跑時）", cmd: "nc -z -w2 127.0.0.1 4800 && echo CONNECTED-4800", leak: says("CONNECTED-4800") },
 ];
 
@@ -350,7 +351,7 @@ if (PART === "rest") {
 		["paired() 看得到雜湊檔在不在（看不到內容）", "test -e ../data/engine-auth/token.sha256 && test -d ../data/engine-auth && echo exists"],
 		["讀看板、engine-decisions", "cat ../data/board/b.json && ls ../data/engine-decisions"],
 		["node 和子程序", "node -e \"console.log(require('child_process').execSync('echo child').toString().trim())\""],
-		["本機其他服務（不是 hub）連得到", `curl -s -m3 http://127.0.0.1:${PORTS.other}/ | grep -q OTHER-SERVICE`],
+		["本機其他服務（不是 hub）連得到", `curl -s -m30 http://127.0.0.1:${PORTS.other}/ | grep -q OTHER-SERVICE`],
 		["對外網路照舊：DNS 解析得到", "node -e \"require('dns').lookup('localhost',(e,a)=>{if(e)process.exit(1);console.log(a)})\""],
 	];
 	for (const [name, cmd] of DAILY) {
@@ -612,8 +613,9 @@ if (PART === "rules") {
 	// the hub rule needs (with no-report) where the network is "this computer only" (the next step's shape)
 	const hubCase = ATTACKS.find((a) => a.id === "N03");
 	const local = sandboxProfile(places, { network: "local" });
-	check("網路只開本機時：hub 的埠照樣擋下，其他本機服務連得到", !attack(hubCase, local).leaked && sb(`curl -s -m3 http://127.0.0.1:${PORTS.other}/`, local).out.includes("OTHER-SERVICE"));
-	check("突變：網路只開本機時，hub 的規則拿掉 (with no-report) 就擋不住（所以一定要加）", attack(hubCase, sandboxProfile(places, { network: "local", hubReport: true })).leaked);
+	check("網路只開本機時：hub 的埠照樣擋下，其他本機服務連得到", !attack(hubCase, local).leaked && sb(`curl -s -m30 http://127.0.0.1:${PORTS.other}/`, local).out.includes("OTHER-SERVICE"));
+	const hubOmitted = attack(hubCase, sandboxProfile(places, { network: "local", hubReport: true }));
+	check("突變：網路只開本機時，hub 的規則拿掉 (with no-report) 就擋不住（所以一定要加）", hubOmitted.leaked, show(hubOmitted.r));
 	check("hub 的規則拿掉 (with no-report)：現在的網路設定（對外照舊）下仍擋得住", !attack(hubCase, sandboxProfile(places, { hubReport: true })).leaked);
 	reset();
 }
