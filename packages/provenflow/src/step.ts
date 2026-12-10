@@ -187,16 +187,13 @@ function askAnswer(state: FlowState, cmd: Command, _env: StepEnv): Applied | Ref
 		if (!p.note?.trim()) return { refused: "note_required" };
 		choice = null;
 	} else {
-		if (typeof p.choice !== "string" || !ask.choices.some((c) => c.id === p.choice)) {
-			return { refused: "unknown_choice", detail: { choice: p.choice ?? null, choices: ask.choices.map((c) => c.id) } };
-		}
+		const wrong = choiceProblem(ask, p.choice);
+		if (wrong) return wrong;
 		if (p.note !== undefined && !ask.allowNote) return { refused: "note_not_allowed" };
-		choice = p.choice;
+		choice = p.choice as string;
 	}
-	const { [ask.id]: _answered, ...asks } = state.asks;
-	const { [ask.effectId]: _done, ...pending } = state.pending;
 	return {
-		state: { ...state, asks, pending, closedAsks: [...(state.closedAsks ?? []), ask.id] },
+		state: closeAsk(state, ask),
 		events: [{ type: "confirm.answered", id: ask.id, choice, by: cmd.by, ...(p.note !== undefined ? { note: p.note } : {}) }],
 		effects: [],
 		data: { id: ask.id, choice },
@@ -215,13 +212,10 @@ function askAutoAnswer(state: FlowState, cmd: Command, _env: StepEnv): Applied |
 	if (!isText(p.policy)) return { refused: "bad_payload", detail: { problem: "policy" } };
 	if (!ask.autoPolicies?.includes(p.policy)) return { refused: "policy_not_allowed", detail: { policy: p.policy, allowed: ask.autoPolicies ?? [] } };
 	if (ask.kind === "free_text") return { refused: "person_only", detail: { kind: ask.kind } };
-	if (typeof p.choice !== "string" || !ask.choices.some((c) => c.id === p.choice)) {
-		return { refused: "unknown_choice", detail: { choice: p.choice ?? null, choices: ask.choices.map((c) => c.id) } };
-	}
-	const { [ask.id]: _answered, ...asks } = state.asks;
-	const { [ask.effectId]: _done, ...pending } = state.pending;
+	const wrong = choiceProblem(ask, p.choice);
+	if (wrong) return wrong;
 	return {
-		state: { ...state, asks, pending, closedAsks: [...(state.closedAsks ?? []), ask.id] },
+		state: closeAsk(state, ask),
 		events: [{ type: "confirm.answered", id: ask.id, choice: p.choice, by: cmd.by, policy: p.policy }],
 		effects: [],
 		data: { id: ask.id, choice: p.choice, policy: p.policy },
@@ -233,9 +227,20 @@ function askWithdraw(state: FlowState, cmd: Command, _env: StepEnv): Applied | R
 	if (!(WITHDRAW_REASONS as readonly unknown[]).includes(p.reason)) return { refused: "bad_reason", detail: { reason: p.reason ?? null, reasons: [...WITHDRAW_REASONS] } };
 	if (typeof p.id !== "string" || !Object.hasOwn(state.asks, p.id)) return { refused: "unknown_ask", detail: { id: p.id } };
 	const ask = state.asks[p.id]!;
-	const { [ask.id]: _withdrawn, ...asks } = state.asks;
+	return { state: closeAsk(state, ask), events: [{ type: "confirm.withdrawn", id: ask.id, reason: p.reason }], effects: [] };
+}
+
+/** The state without the ask and its pending effect; its id kept in closedAsks so it is never reused. */
+function closeAsk(state: FlowState, ask: Ask): FlowState {
+	const { [ask.id]: _closed, ...asks } = state.asks;
 	const { [ask.effectId]: _done, ...pending } = state.pending;
-	return { state: { ...state, asks, pending, closedAsks: [...(state.closedAsks ?? []), ask.id] }, events: [{ type: "confirm.withdrawn", id: ask.id, reason: p.reason }], effects: [] };
+	return { ...state, asks, pending, closedAsks: [...(state.closedAsks ?? []), ask.id] };
+}
+
+/** An answer's choice must be one the ask offered. */
+function choiceProblem(ask: Ask, choice: unknown): Refused | undefined {
+	if (typeof choice === "string" && ask.choices.some((c) => c.id === choice)) return undefined;
+	return { refused: "unknown_choice", detail: { choice: choice ?? null, choices: ask.choices.map((c) => c.id) } };
 }
 
 function effectReport(state: FlowState, cmd: Command, env: StepEnv): Applied | Refused {

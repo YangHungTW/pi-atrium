@@ -530,7 +530,7 @@ say "驗證"
 mixed_env=0; if any_model "$QUALIFIED" $MODEL_VARS; then mixed_env=1; fi
 if [ -n "${PI_ATRIUM_PROVIDER:-}" ]; then
   models="$("$PI" --list-models "$PI_ATRIUM_PROVIDER" 2>/dev/null || true)"
-  for var in PI_OWNER_MODEL PI_DISPATCHER_MODEL PI_WORKER_MODEL PI_FAST_MODEL PI_REVIEW_MODEL PI_ASSISTANT_MODEL PI_ADMIN_MODEL; do
+  for var in $MODEL_VARS; do
     val="${!var:-}"
     [ -z "$val" ] && continue
     if grep -qiF "$val" <<<"$models"; then ok "$var=$val"

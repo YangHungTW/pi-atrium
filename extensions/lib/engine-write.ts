@@ -22,15 +22,15 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { askDigest } from "../../packages/provenflow/src/digest.ts";
-import { initialState, step } from "../../packages/provenflow/src/step.ts";
+import { step } from "../../packages/provenflow/src/step.ts";
 import type { FlowStore } from "../../packages/provenflow/src/store.ts";
 import type { Actor, Ask, Command, ConfirmKind, FlowState } from "../../packages/provenflow/src/types.ts";
-import { APPROVE, awaitingChangedEvent, DENY } from "./ask-bridge.ts";
+import { APPROVE, awaitingChangedEvent, CONFIRM_CHOICES, HOST, newFlowId, startState, TRIES } from "./ask-bridge.ts";
 import { ENGINE_DECISION, hasSource, waitedOn } from "./ask-view.ts";
 import { DecisionError, recordDecision } from "./engine-decisions.ts";
 import { isOpen, readReq } from "./board-store.ts";
 import { appendLedger, clock, getRole, LEDGER_DIR } from "./common.ts";
-import { config, engineMode } from "./config.ts";
+import { engineMode } from "./config.ts";
 import { FileStore } from "./flow-store.ts";
 import { hcSendWith } from "./herdr.ts";
 import { applyKill, killConfirm, recordKillDecision } from "./kill.ts";
@@ -55,9 +55,6 @@ export const DECISIONS: Record<string, ConfirmKind> = { verify: "verify_env", ap
 export const ENGINE_OPEN = "engine-open";
 
 const PERSON: Actor = { kind: "person" };
-const HOST: Actor = { kind: "host", name: "pi-atrium" };
-/** Commits that lose to another process's commit are tried again on the new state, this many times. */
-const TRIES = 5;
 
 export interface Answered {
 	answered: true;
@@ -80,7 +77,7 @@ export async function answer(askId: string, p: { choice?: string; note?: string;
 		const now = clock().toISOString();
 		const payload = { id: askId, ...(p.choice !== undefined ? { choice: p.choice } : {}), ...(p.note !== undefined ? { note: p.note } : {}) };
 		const cmd = { type: "ask.answer", at: now, by: PERSON, cmdId: randomUUID(), payload } as Command;
-		const out = step(state!, cmd, { now, newId: (prefix) => `${prefix}-${randomUUID().slice(0, 8)}` });
+		const out = step(state!, cmd, { now, newId: newFlowId });
 		if (!out.reply.ok) throw new WriteError("refused", `核心不接受這個回答：${out.reply.code}`, { askId, reason: out.reply.code });
 		const choice = p.choice ?? null;
 		if (!sourced) {
@@ -150,17 +147,14 @@ async function openKill(r: NonNullable<ReturnType<typeof readReq>>, reason: stri
 		kind: "kill",
 		title,
 		detail,
-		choices: [
-			{ id: APPROVE, label: "同意" },
-			{ id: DENY, label: "拒絕" },
-		],
+		choices: CONFIRM_CHOICES,
 		subject: { project: r.project, req: r.id },
 	};
 	for (let i = 0; i < TRIES; i++) {
 		const { state, rev } = await load(store);
 		const now = clock().toISOString();
 		const cmd = { type: "ask.open", at: now, by: HOST, cmdId: randomUUID(), payload } as Command;
-		const out = step(state ?? initialState({ maxAwaiting: config().backpressure.maxAwaiting }), cmd, { now, newId: (prefix) => `${prefix}-${randomUUID().slice(0, 8)}` });
+		const out = step(state ?? startState(), cmd, { now, newId: newFlowId });
 		if (!out.reply.ok) throw new WriteError("refused", `核心不接受這個確認：${out.reply.code}`, { reason: out.reply.code });
 		let done: Awaited<ReturnType<FlowStore["commit"]>>;
 		try {

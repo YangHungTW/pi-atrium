@@ -6,7 +6,9 @@ import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { config, dataPath } from "./config.ts";
+import { config, dataPath, expandHome } from "./config.ts";
+
+export { expandHome };
 
 export type Role = "dispatcher" | "owner" | "worker" | "reviewer" | "assistant" | "admin" | "solo";
 
@@ -48,7 +50,6 @@ export const TASKS_ROOT = config().tasksRoot;
 /** Board key for tasks. slug() never produces a leading "_", so no project can collide with it. */
 export const TASKS_PROJECT = "_tasks";
 
-/** Folders that hold projects (each git repo directly inside is a project): `projectsRoot` in atrium.json. */
 /**
  * The office this pi-atrium belongs to (PI_ATRIUM_OFFICE, set by the front end, e.g. atrium's office id): its
  * agents' herdr names start with it, so two offices on one machine never share one. Unset or not a valid
@@ -76,6 +77,7 @@ export const QUICK_CMD_MS = 30_000;
 /** The herdr name of a project's owner. */
 export const ownerOf = (project: string) => agentName(`owner-${project}`);
 
+/** Folders that hold projects (each git repo directly inside is a project): `projectsRoot` in atrium.json. */
 export function projectRoots(): string[] {
 	return config().projectsRoot;
 }
@@ -123,10 +125,6 @@ export function slug(text: string): string {
 
 /** Per-task scratch folder inside a checkout or worktree. Kept out of git via .git/info/exclude. */
 export const TASK_DIR = ".pi-task";
-
-export function expandHome(p: string): string {
-	return p === "~" || p.startsWith("~/") ? join(homedir(), p.slice(1)) : p;
-}
 
 export function absPath(cwd: string, p: string): string {
 	const e = expandHome(p.replace(/^@/, ""));

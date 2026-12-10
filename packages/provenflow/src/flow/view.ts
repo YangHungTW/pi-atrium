@@ -75,9 +75,10 @@ export function attention(reqs: Requirement[], daysLeft: DaysLeft, say: Say): At
 	const all: Attention[] = [
 		{
 			kind: "verify",
-			items: open
-				.filter((r) => awaitingPerson(r).length)
-				.map((r) => item(r, say({ code: "attention.verify", prs: awaitingPerson(r).map((env) => ({ env, url: r.prs[env]!.url })) }))),
+			items: open.flatMap((r) => {
+				const envs = awaitingPerson(r);
+				return envs.length ? [item(r, say({ code: "attention.verify", prs: envs.map((env) => ({ env, url: r.prs[env]!.url })) }))] : [];
+			}),
 		},
 		{
 			kind: "overdue_experiment",

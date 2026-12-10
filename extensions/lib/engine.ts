@@ -82,8 +82,8 @@ export function engineInfo() {
 	};
 }
 
-/** What waits for the person (awaiting PRs, attention) and the board. `all` adds closed requirements to `requirements` only. */
 /**
+ * What waits for the person (awaiting PRs, attention) and the board. `all` adds closed requirements to `requirements` only.
  * eventsSeq: the last event seq. Read it before listing the board (bin/pi-atrium does): a reader that
  * follows events from it may then see a change the status already shows, but never misses one.
  */

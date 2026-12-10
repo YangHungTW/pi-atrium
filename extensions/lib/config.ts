@@ -114,7 +114,7 @@ type Env = Record<string, string | undefined>;
  */
 export function dataDir(env: Env = process.env): string | undefined {
 	const v = env.PI_ATRIUM_DATA?.trim();
-	return v ? resolve(expand(v)) : undefined;
+	return v ? resolve(expandHome(v)) : undefined;
 }
 
 /**
@@ -122,7 +122,7 @@ export function dataDir(env: Env = process.env): string | undefined {
  * else `home` (the place under ~ it always had).
  */
 export function dataPath(own: string | undefined, name: string, home: string, env: Env = process.env): string {
-	if (own) return expand(own);
+	if (own) return expandHome(own);
 	const data = dataDir(env);
 	return data ? join(data, name) : home;
 }
@@ -428,17 +428,17 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 function apply(c: AtriumConfig, p: Fields): void {
 	if (p.maxAwaiting !== undefined) c.backpressure.maxAwaiting = p.maxAwaiting;
 	if (p.remindAt !== undefined) c.backpressure.remindAt = p.remindAt;
-	if (p.projectsRoot !== undefined) c.projectsRoot = p.projectsRoot.map((x) => resolve(expand(x)));
-	if (p.worktrees !== undefined) c.worktrees = p.worktrees === null ? null : resolve(expand(p.worktrees));
-	if (p.tasksRoot !== undefined) c.tasksRoot = resolve(expand(p.tasksRoot));
-	if (p.adminZones !== undefined) c.adminZones = p.adminZones.map((x) => resolve(homedir(), expand(x)));
+	if (p.projectsRoot !== undefined) c.projectsRoot = p.projectsRoot.map((x) => resolve(expandHome(x)));
+	if (p.worktrees !== undefined) c.worktrees = p.worktrees === null ? null : resolve(expandHome(p.worktrees));
+	if (p.tasksRoot !== undefined) c.tasksRoot = resolve(expandHome(p.tasksRoot));
+	if (p.adminZones !== undefined) c.adminZones = p.adminZones.map((x) => resolve(homedir(), expandHome(x)));
 	if (p.layout !== undefined) c.herdr.layout = p.layout;
 	if (p.gateCmdsWithPlan !== undefined) c.confirm.gateCmdsWithPlan = p.gateCmdsWithPlan;
 	if (p.autoStagingPr !== undefined) c.confirm.autoStagingPr = p.autoStagingPr;
 	if (p.doubleConfirm !== undefined) c.confirm.doubleConfirm = p.doubleConfirm;
 	if (p.shellAllow !== undefined) c.shellEnv.allow = p.shellAllow;
 	if (p.hubPorts !== undefined) c.sandbox.hubPorts = p.hubPorts;
-	if (p.denyRead !== undefined) c.sandbox.denyRead = p.denyRead.map((x) => resolve(expand(x)));
+	if (p.denyRead !== undefined) c.sandbox.denyRead = p.denyRead.map((x) => resolve(expandHome(x)));
 }
 
 function isDoubleConfirm(v: unknown): v is DoubleConfirm {
@@ -461,7 +461,7 @@ function isLayoutName(v: unknown): v is string {
 	return typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v);
 }
 
-// Same as common.ts expandHome; kept here so common.ts can import this file without a cycle.
-function expand(p: string): string {
+/** A leading ~ is the home folder. common.ts re-exports it (common.ts imports this file, not the other way). */
+export function expandHome(p: string): string {
 	return p === "~" || p.startsWith("~/") ? join(homedir(), p.slice(1)) : p;
 }

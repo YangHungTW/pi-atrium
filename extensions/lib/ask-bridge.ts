@@ -57,11 +57,19 @@ import { FileStore } from "./flow-store.ts";
 export const APPROVE = "approve";
 export const DENY = "deny";
 
-const HOST: Actor = { kind: "host", name: "pi-atrium" };
+/** The choices of every confirm. Part of askDigest: the front end's --expect digests depend on these labels. */
+export const CONFIRM_CHOICES = [
+	{ id: APPROVE, label: "同意" },
+	{ id: DENY, label: "拒絕" },
+];
+
+export const HOST: Actor = { kind: "host", name: "pi-atrium" };
 /** Only after ctx.ui.confirm returned: see the top of this file. */
 const PERSON: Actor = { kind: "person" };
 /** Commits that lose to another process's commit are tried again on the new state, this many times. */
-const TRIES = 5;
+export const TRIES = 5;
+/** step()'s newId: a short random id with the core's prefix. */
+export const newFlowId = (prefix: string): string => `${prefix}-${randomUUID().slice(0, 8)}`;
 
 export interface ConfirmViaOptions {
 	/** What is being confirmed, in the core's words (default "choice"). */
@@ -118,10 +126,7 @@ export async function confirmVia(ctx: ConfirmCtx, title: string, detail: string,
 		kind,
 		title,
 		detail,
-		choices: [
-			{ id: APPROVE, label: "同意" },
-			{ id: DENY, label: "拒絕" },
-		],
+		choices: CONFIRM_CHOICES,
 		...(opts.subject ? { subject: opts.subject } : {}),
 		...(opts.autoPolicies?.length ? { autoPolicies: [...opts.autoPolicies] } : {}),
 	});
@@ -305,7 +310,7 @@ async function record(store: FlowStore, type: string, by: Actor, payload: Record
 			const { state, rev } = await store.load();
 			const now = clock().toISOString();
 			const cmd: Command = { type, at: now, by, cmdId: randomUUID(), payload } as Command;
-			const out = step(state ?? startState(), cmd, { now, newId: (prefix) => `${prefix}-${randomUUID().slice(0, 8)}` });
+			const out = step(state ?? startState(), cmd, { now, newId: newFlowId });
 			if (!out.reply.ok) {
 				appendLedger({ type: "flow-ask-error", command: type, code: out.reply.code });
 				return undefined;
@@ -353,6 +358,7 @@ export function markSourcesSince() {
 	}
 }
 
-function startState(): FlowState {
+/** The state of a flow store nothing has written yet. */
+export function startState(): FlowState {
 	return initialState({ maxAwaiting: config().backpressure.maxAwaiting });
 }
