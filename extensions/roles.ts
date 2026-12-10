@@ -3,7 +3,8 @@
  *
  * - Active tools per role.
  * - Appends roles/<role>.md to the system prompt.
- * - Dispatcher writes nothing; owner and reviewer may only `write` inside .pi-task/.
+ * - Dispatcher only reads and hands on: no bash, edit or write; read, grep, find, ls and the dispatch tools
+ *   (extensions/dispatch.ts). Owner and reviewer may only `write` inside .pi-task/.
  * - Dispatcher and owner: herdr reports (`<hc from=...>`) that arrive while busy are
  *   queued as follow-ups instead of steering the current turn.
  */
@@ -35,14 +36,34 @@ const ATRIUM_TOOLS = [
 	"task_start",
 	"task_update",
 	"task_accept",
+	"owner_dispatch",
+	"agent_send",
+	"terminals",
 ];
 
-/** Which pi-atrium tools each role gets; `edit` / `write` handled separately. */
-const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean; noWrite: boolean }> = {
+/** pi's own tools that only read: all the dispatcher has besides the dispatch tools. */
+const READ_TOOLS = ["read", "grep", "find", "ls"];
+
+/** Which pi-atrium tools each role gets; `edit` / `write` handled separately; readOnly: pi's read tools only, no bash. */
+const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean; noWrite: boolean; readOnly?: boolean }> = {
 	dispatcher: {
-		kit: ["projects_list", "board", "req_verify", "stage_approve", "req_kill", "metrics", "impossible", "task_start", "task_accept"],
+		kit: [
+			"projects_list",
+			"board",
+			"req_verify",
+			"stage_approve",
+			"req_kill",
+			"metrics",
+			"impossible",
+			"task_start",
+			"task_accept",
+			"owner_dispatch",
+			"agent_send",
+			"terminals",
+		],
 		noEdit: true,
 		noWrite: true,
+		readOnly: true,
 	},
 	owner: {
 		kit: ["board", "req_update", "req_define", "req_worktree", "open_pr", "stage_done", "memory_read", "memory_propose", "run_gate", "impossible"],
@@ -84,6 +105,10 @@ export default function roles(pi: ExtensionAPI) {
 			for (const name of spec.kit) if (available.has(name)) next.add(name);
 			if (spec.noEdit) next.delete("edit");
 			if (spec.noWrite) next.delete("write");
+			if (spec.readOnly) {
+				next.delete("bash");
+				for (const name of READ_TOOLS) if (available.has(name)) next.add(name);
+			}
 			pi.setActiveTools([...next]);
 		}
 		try {
@@ -112,6 +137,10 @@ export default function roles(pi: ExtensionAPI) {
 		}
 		if (!ROLE_TOOLS[role].kit.includes(event.toolName) && ATRIUM_TOOLS.includes(event.toolName)) {
 			return { block: true, reason: `${LABEL[role]} 不能使用 ${event.toolName}。` };
+		}
+		// a second lock: the tool is not active for it either (session_start)
+		if (role === "dispatcher" && event.toolName === "bash") {
+			return { block: true, reason: "總管不執行指令。專案的事用 owner_dispatch 交給負責人，不屬於任何專案的事用 task_start。" };
 		}
 		if (role === "owner" && event.toolName === "bash" && /\bgit\s+worktree\s+add\b/.test(String((event.input as { command?: unknown }).command ?? ""))) {
 			return { block: true, reason: "請用 req_worktree 建立需求的 worktree，位置和分支才會一致，也會記錄到看板。" };

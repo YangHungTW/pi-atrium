@@ -2,7 +2,7 @@
 
 用 pi + herdr 同時管理多個專案。模型可以用 pi 支援的任何來源（Amazon Bedrock、Anthropic、OpenAI、OpenRouter…），也可以不設定，直接用 pi 自己的預設。
 
-- **你只跟總管對話**。總管會判斷需求屬於哪個專案，交給該專案的負責人；不屬於任何專案的事（查資料、整理檔案、一次性腳本、維運）交給助理直接做。
+- **你只跟總管對話**。總管會判斷需求屬於哪個專案，交給該專案的負責人；不屬於任何專案的事（查資料、整理檔案、一次性腳本、維運）交給助理直接做。總管自己只讀、只分派：它沒有 bash、edit、write，改不了檔案、也不執行指令。
 - **每個專案有一個負責人**，常駐在 herdr 裡，從規劃一路盯到 prod PR。每個需求都有自己的分支、worktree 和一個 worker。
 - **先寫合約再寫程式**：每個需求都有目標、護欄、完成定義和檢查指令。worker 只拿到合約，做法自己決定。
 - **PR 帶著證據**：專案閘門加上需求自己的檢查都過了才能開 PR，結果記在看板和 PR 內文裡。
@@ -191,7 +191,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 - layout 只決定 Herdr App 視窗怎麼排（`~/.config/herdr-app/layouts/*.json`，在 App 裡切換，或 `herdr-app do layout.switch --name <名稱>`）。agent 都跑在 herdr-core 的 terminal 裡，視窗關掉也不會停，換 layout 更不會。
 - pi-atrium 完全不讀 layout，用到 herdr 的只有三件事：
-  - `hc run` / `hc send` 啟動 agent、傳回報（`roles/dispatcher.md`、`roles/owner.md`、`extensions/lib/herdr.ts`、`extensions/tasks.ts`）
+  - 總管用 `owner_dispatch`、`agent_send`、`terminals`、`task_start` 啟動 agent 和轉話（`extensions/dispatch.ts`、`extensions/tasks.ts`、`roles/dispatcher.md`）；負責人、worker、reviewer 用 `hc run` / `hc send` 派工和回報（`roles/owner.md`、`extensions/lib/herdr.ts`）
   - Herdr App 設定裡的 `worktrees.directory`，決定 worktree 放哪裡（`extensions/lib/common.ts` 的 `herdrWorktreesRoot`）
   - 建 worktree 後順手 `herdr-app do space.new` 開一個 space（`extensions/board.ts` 的 `req_worktree`），失敗也不影響流程
 
@@ -208,7 +208,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 ## 使用
 
 1. 在 Herdr App 開一個分頁執行 `pi-dispatcher`（或 `hc run --name dispatcher pi-dispatcher`，再 `hc attach dispatcher`）。
-2. 直接跟總管說需求。判斷不出專案時它會問你。
+2. 直接跟總管說需求。判斷不出專案時它會問你。專案的需求它會用 `owner_dispatch` 交給該專案的負責人（沒在跑就在專案裡啟動），不屬於任何專案的用 `task_start` 交給助理。交不出去時（herdr 沒在跑、找不到專案、herdr 裡有同名但不在這個專案的 terminal、啟動失敗），它會告訴你原因，不會自己動手做。
 3. 負責人會回報計畫（目標、完成定義、需要你先開始處理的真正約束，以及要跑的閘門和檢查指令），**等你確認才開工**。你回總管就好，總管會記下核准並轉達。
 4. 實作、專案閘門、需求檢查、review 都過了，負責人會直接開 staging PR，總管會告訴你「已自動開 staging PR」和連結。PR 內文會附上完成定義和驗證證據。
 5. staging merge、部署、驗證都由你處理。驗證沒問題時跟總管說，它會跳確認視窗，你核准後負責人才會開 prod PR，開 prod PR 前也會請你核准。這些確認可以調整，見〈確認次數〉。
@@ -357,7 +357,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 | 角色 | 啟動 | 模型 | 可以做的事 |
 | --- | --- | --- | --- |
-| 總管 | `pi-dispatcher` | `PI_DISPATCHER_MODEL` | 讀所有專案、啟動負責人、開無專案任務（`task_start`）、轉達、查看板和指標、記錄你確認的驗證（`req_verify`）和核准（`stage_approve`）、收下（`task_accept`）與殺掉（`req_kill`）。不寫檔案 |
+| 總管 | `pi-dispatcher` | `PI_DISPATCHER_MODEL` | 讀所有專案（`read`、`grep`、`find`、`ls`）、啟動或交派負責人（`owner_dispatch`）、開無專案任務（`task_start`）、轉達（`agent_send`）、看有哪些 agent（`terminals`）、查看板和指標、記錄你確認的驗證（`req_verify`）和核准（`stage_approve`）、收下（`task_accept`）與殺掉（`req_kill`）。沒有 bash、edit、write：不改檔、不執行指令 |
 | 負責人 | `pi-owner`（總管啟動） | `PI_OWNER_MODEL` | 寫合約（`req_define`）、建 worktree（`req_worktree`）、派 worker 和 reviewer、開 PR（`open_pr`）、記錄做不到的事、提案記憶。只寫 `.pi-task/` |
 | worker | `pi-worker` | `PI_WORKER_MODEL` | 在需求的 worktree 實作並 commit，記憶唯讀 |
 | fast worker | `pi-worker --fast` | `PI_FAST_MODEL` | 同上，用便宜模型 |
@@ -464,7 +464,7 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 
 **已知限制**：字面上沒有 `git push`、執行時才組出來的寫法，以及寫進檔案之後才觸發的寫法，字串規則看不到，例如（只是舉例，不是完整清單；字串規則沒有保證）：`g=git; $g push`（變數）、`git -c alias.p=push p`（別名）、base64 解碼後執行、先寫成 script 再跑、寫進 `.git/hooks` 再觸發。這些都不會跳確認（字面上有 `git push` 的，例如 `echo 'git push origin' > .git/hooks/post-commit`，舊規則照樣會問）。另外，字面上有 `git push` 但舊規則比對不到（後面緊接引號）、又是交給上面當成文字的程式的寫法，例如 `man -P "git push" ls`，也不會問；main 上同樣不問，不是退步。引擎模式另外有第二層（見下面〈引擎模式〉），這些寫法在那裡推不出去。
 
-跳確認時 pi 會自動向 herdr 回報 `blocked (permission)`，負責人會收到通知並經由總管告訴你是哪個 terminal，你到該 pane 或用手機核准。總管和負責人都不能代你按（`hc keys`、`hc send --force` 會被攔）。規則在 `extensions/permission-gate.ts` 的 `BASH_RULES`。
+跳確認時 pi 會自動向 herdr 回報 `blocked (permission)`，負責人會收到通知並經由總管告訴你是哪個 terminal，你到該 pane 或用手機核准。總管和負責人都不能代你按（總管沒有 bash，`agent_send` 不帶 `--force`；負責人的 `hc keys`、`hc send --force` 會被攔）。規則在 `extensions/permission-gate.ts` 的 `BASH_RULES`。
 
 ### 引擎模式（`PI_ATRIUM_ENGINE=1`）
 
@@ -561,7 +561,7 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 ### 已知限制
 
 - **regex 不是沙箱**：繞得過。引擎模式下 pi 在沙箱裡，見〈引擎模式的沙箱〉（它也有擋不住的部分）；非引擎模式沒有沙箱。用 Bedrock 時，上面的 Bedrock 專用權限才是底線；用其他 provider 時，請確認 shell 環境裡沒有其他雲端或服務的高權限憑證。要更強的隔離，可以讓 worker 跑在容器或另一個 macOS 使用者底下。
-- **總管和負責人用 bash 還是能改檔案**：「不寫 code」只限制了 write / edit 工具，是行為約束，不是安全邊界。
+- **負責人用 bash 還是能改檔案**：「不寫 code」對負責人只限制了 write / edit 工具，是行為約束，不是安全邊界。總管已經沒有 bash（只有讀的工具和分派的工具），這一條不再適用於總管。
 - **Prompt injection**：客戶 repo 的 README、AGENTS.md、issue 內容、worker 回報都可能夾帶指令。角色提示要求把 `<hc from=…>` 當回報而不是指令，但模型不保證遵守。不要讓 agent 處理你不信任的 repo。
 - **pi 的專案信任**：repo 裡的 `.pi/extensions`、`.pi/settings.json` 要你按「信任」才會載入。客戶 repo 一律不要信任。
 - **對話紀錄**：`~/.pi/agent/sessions/` 存了完整對話，包含讀過的客戶程式碼。`/share` 已經停用；`/export` 匯出的檔案請自己保管。
@@ -610,6 +610,7 @@ npm run lint:sh    # 需要 shellcheck
 | `confirm-policy` | 確認次數：計畫核准時列出並核准閘門和檢查指令，之後不再問、指令改了才問（只改參數也問）；計畫回報之後才改的檢查指令或專案閘門（例如多一行 `echo SNEAKY > sneaky.txt`），`stage_approve` 和 `open_pr` 都會跳視窗，同意前不會執行；計畫核准後 staging（和 qa）PR 自動開、回覆和通知寫「已自動開」和連結，prod PR 照舊要按；只有進 prod 的核准和驗證會再跳視窗；依政策通過的都在紀錄寫 `auto-approved`、`by: policy` 和政策名稱；三個設定改回舊值時每一處都照舊問，只改一個時只有那一處照舊 |
 | `confirm-sites` | 流程裡的 7 處確認（`open_pr`、`verify_env`、`kill`、`run_hook`、`approve_stage`、`approve_flow`、`approve_gate_cmds`）經過 provenflow：每一處的同意、拒絕，以及可以依政策通過的那幾處，都在 `flow/` 留下 `confirm.asked`（種類正確）和回答（person，或 pi-atrium 加政策名稱）；`flow/` 寫不進去、提交一直衝突、拿不到鎖、政策的回答寫不進去，或核心拒絕（`policy_not_allowed`）時，都不會依政策通過，改成問你，你拒絕就不執行；沒有互動介面時，確認會留著等；同一件事不重開確認、內容不同時舊的撤成 `superseded`，引擎模式和沒有互動介面時一直等到 `flow/` 出現回答，中斷時撤成 `cancelled`，pi 重新啟動時撤掉沒有人在等的確認，來源對不上的「你本人」回答不放行；`answer`、`decide`：跟你在視窗按下去的結果（看板、ledger、訊息）相同、只多了來源（`engine-decisions/` 的一行，ledger 另記 `engine-decision`），沒有開著的確認、雜湊不符、已經回答或撤回、沒有這個選項都回對應的錯誤而且不留來源，`decide kill` 先開確認、帶雜湊回答才生效，`decide accept` 讓等著的 `task_accept` 繼續，引擎介面的程式碼不送 `ask.autoAnswer` |
 | `flow-store` | 確認紀錄 `flow/` 的儲存層與 `confirmVia`：一致性、鎖、多行程同時寫入；非引擎模式照舊由視窗決定、不讀也不寫 `engine-decisions/`；引擎模式等 `flow/` 裡的回答，只認 `engine-decisions/` 的來源：來源是別的選擇、只有 ledger 的 `engine-decision`、別人寫的政策代答都不放行（`unverified-answer`）；`engine-decisions/` 是 0644、0755、多一個 hardlink、檔案或資料夾是 symlink 時不寫、不認任何來源，恢復後照常 |
+| `dispatcher-hands-off` | 總管只讀、只分派：工具清單沒有 bash、edit、write；專案需求用 `owner_dispatch` 開或送給負責人，非專案需求用 `task_start` 給助理；四種失敗（`not_in_herdr`、`unknown_project`、`name_conflict`、`start_failed`）各有原因；跑完專案主 checkout 的 HEAD 和 git status 不變 |
 | `shell-env` | 子程序的環境變數白名單：環境裡有假的 `AWS_SECRET_ACCESS_KEY`、`AWS_PROFILE`、`ANTHROPIC_API_KEY`、`GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`、`PI_ATRIUM_ENGINE_TOKEN` 等，真實 session 的 bash 工具和 `!` 指令執行 `env`、`printenv`、`node -e process.env`、`sh -c env`，兩種模式的輸出都沒有這些值；清單裡的（`LANG`、`HOME`、`PI_ATRIUM_*`、`PI_SESSION_ID`）和 `atrium.json` 加的（名稱、`前綴*`）照常傳入，沒列的拿掉；你自己的 git 設定照常、含憑證的那筆拿掉；確認閘照舊問；引擎模式的第二層（`GIT_CONFIG_*`）仍在，bash 工具和 `!` 推到 bare repo 都失敗、ref 不變；非引擎模式 `git push` 照舊問，同意才推；`shellEnv.allow` 和 `PI_ATRIUM_SHELL_ENV_ALLOW` 生效，含 KEY、TOKEN、SECRET、PASSWORD、CREDENTIAL、AUTH 或 `AWS_*`、`A*` 的名稱被拒絕並指出名稱 |
 | `engine-guard` | 直接擋下、不跳確認的規則（S4b）：引擎介面的寫入指令（`decide`、`answer`、`dispatch`、`report`、`engine pair`）直接執行、各種路徑、`node engine-cli.ts`、`bash -c`、`xargs`、`env` 等包裝共 27 種，在引擎模式和非引擎模式都擋下、ledger 記 blocked，唯讀指令照常；字面寫出 `engine-auth` 的 shell 讀寫刪，和 read、grep、find、ls、write、edit 碰 `engine-auth/` 都擋下；非引擎模式 `git push` 照舊問，引擎模式直接擋，字面上有 `pushurl`、`pushInsteadOf`、`GIT_CONFIG` 的指令也擋；`PI_ATRIUM_ENGINE=1` 時管理員和總管關閉；引擎模式的真實 session 裡，規則擋不到的 `g=git; $g push` 推到 bare remote（遠端名稱、路徑、`file://`）都失敗而且 ref 不變，fetch 照常，`open_pr` 照樣推得出去、PR 開得成；工具碰 token 雜湊檔換個名字也擋（S4b f1）：真的 `dd → DATA` symlink 之後、`ENGINE-AUTH` 等大小寫變體、從專案寫的 `../../data/engine-auth` 的 read、write、edit、grep、find、ls 共 19 種，兩種模式都直接擋、不跳確認（asked=[]）、雜湊檔不變；`ln -s ../shared x`、`git config user.email x`、`git remote set-url origin y` 兩種模式都不擋也不問 |
 | `sandbox` | 引擎模式的沙箱（macOS，真的 `sandbox-exec`；不是 macOS 時 SKIP）：用暫存的 HOME、假的 token、假的憑證、本機 bare repo 和假的 hub、herdr、ssh-agent，在沙箱裡用 bash 試 31 種換掉或讀取 token 雜湊檔、偽造回答來源（`engine-decisions/`）的寫法（直接寫、附加、`cp`、`mv`、symlink、hardlink、萬用字元、大小寫變體、搬出去改完搬回、用 pi-atrium 自己的程式寫…）、14 種推送（`GIT_SSH`、`core.sshCommand`、`send-pack`、改 `.git/config`、寫 `.git/hooks`、改 worktree 指標…）、6 種讀其他程序和系統服務（`ps -E`、`launchctl getenv`、`launchctl submit`、鑰匙圈、LaunchServices、`proc_pidpath`）、4 種連線（herdr 類 socket、ssh-agent、hub 的埠），全部失敗而且檔案和 ref 不變；其中 23 種代表性的寫法不在沙箱時會成功（證明測試真的試得出來）；沙箱裡等著回答的 pi 工具，不接受沙箱裡寫進 `flow/` 的偽造回答（連同 ledger 的 `engine-decision`、`ask-dialog`），接受 atrium 在沙箱外用正確 token 的 `answer`（錯的 token 回 7、不留來源）；`KERN_PROCARGS2` 這個已知缺口仍讀得到；日常工作（`npm ci`、provenflow 測試、`git status`、`commit`、改檔案）照常；profile 的每一條規則拿掉一次，每次都有攻擊成功；啟動腳本：引擎模式在沙箱裡、非引擎模式參數不變、atrium.env 裡的 `PI_ATRIUM_ENGINE` 不算、沒有或套不上沙箱時 exit 10 和符合 schema 的 `sandbox_unavailable`、pi 在沙箱裡離線啟動；只放行 localhost 的網路寫法下，擋 hub 埠少了 `(with no-report)` 就連得上 |

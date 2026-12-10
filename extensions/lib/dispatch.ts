@@ -164,7 +164,7 @@ function newTask(p: { id?: string; title?: string }, text: string) {
 }
 
 /** The project's checkout: a git repo directly in a projects root whose name makes this key (as projects_list). */
-function projectPath(project: string): string | undefined {
+export function projectPath(project: string): string | undefined {
 	for (const root of projectRoots()) {
 		if (!existsSync(root)) continue;
 		for (const name of readdirSync(root)) {

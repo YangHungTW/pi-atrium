@@ -1,0 +1,194 @@
+// The dispatcher only reads and hands on (extensions/dispatch.ts, extensions/roles.ts): no bash, edit or write;
+// a project's request goes to its owner, one that belongs to no project to an assistant; when that cannot be
+// done the tool says why, and nothing in the project changes.
+import { execSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
+import { execReady } from "./exec-ready.mjs";
+
+const HOME = process.env.PIKIT_TEST_HOME;
+const TMP = process.env.PIKIT_TEST_TMP;
+const T = `${TMP}/hands-off`;
+const ROOT = `${T}/projects`;
+const SHOP = `${ROOT}/shop`;
+const TASKS = `${T}/pi-tasks`;
+const HCLOG = `${T}/hc.log`;
+// the fake herdr: one file per running terminal (its name), holding its folder
+const TERMS = `${T}/terms`;
+const DOWN = `${T}/hc-down`;
+const RUNFAIL = `${T}/hc-runfail`;
+
+rmSync(T, { recursive: true, force: true });
+for (const d of ["atrium-state", "ledger", "board"]) rmSync(`${HOME}/.pi/${d}`, { recursive: true, force: true });
+for (const d of [`${T}/bin`, `${T}/nohc`, TERMS, SHOP, `${ROOT}/web`, `${T}/elsewhere`]) mkdirSync(d, { recursive: true });
+for (const repo of [SHOP, `${ROOT}/web`]) {
+	execSync("git init -q -b main && git config user.email t@t && git config user.name t && echo a > app.rb && git add . && git commit -qm init", { cwd: repo });
+}
+delete process.env.PI_ATRIUM_OFFICE;
+// without any hc (also not a real one further down PATH: the test never reaches a real herdr)
+const BASE_PATH = process.env.PATH.split(":").filter((d) => d && !existsSync(`${d}/hc`)).join(":");
+Object.assign(process.env, {
+	HOME,
+	PI_ATRIUM_HOME: `${HOME}/.pi/atrium`,
+	PI_ATRIUM_MEMORY: `${HOME}/.pi/memory`,
+	PI_ATRIUM_LEDGER: `${HOME}/.pi/ledger`,
+	PI_ATRIUM_STATE: `${HOME}/.pi/atrium-state`,
+	PI_ATRIUM_BOARD: `${HOME}/.pi/board`,
+	PI_ATRIUM_TASKS_ROOT: TASKS,
+	PI_ATRIUM_PROJECTS_ROOT: ROOT,
+});
+writeFileSync(
+	`${T}/bin/hc`,
+	`#!/bin/bash
+printf 'hc' >> ${HCLOG}; printf ' %s' "$@" >> ${HCLOG}; echo >> ${HCLOG}
+if [ -e ${DOWN} ]; then echo '{"error":{"kind":"unavailable","message":"herdr server is not running"}}' >&2; exit 1; fi
+case "$1" in
+  get) if [ -e "${TERMS}/$2" ]; then printf '{"name":"%s","cwd":"%s"}\\n' "$2" "$(cat "${TERMS}/$2")"; exit 0; fi
+       printf '{"error":{"kind":"not_found","message":"no terminal \\\\"%s\\\\""}}\\n' "$2" >&2; exit 3 ;;
+  send) [ -e "${TERMS}/$2" ] && exit 0
+        printf '{"error":{"kind":"not_found","message":"no terminal \\\\"%s\\\\""}}\\n' "$2" >&2; exit 3 ;;
+  run) if [ -e ${RUNFAIL} ]; then echo '{"error":{"kind":"spawn_failed","message":"pi-owner: command not found"}}' >&2; exit 1; fi
+       name=""; cwd=""; while [ $# -gt 0 ]; do case "$1" in --name) name="$2"; shift ;; --cwd) cwd="$2"; shift ;; esac; shift; done
+       printf '%s' "$cwd" > "${TERMS}/$name"; exit 0 ;;
+  ls) printf '{"terminals":['; sep=""; for f in ${TERMS}/*; do [ -e "$f" ] || continue; printf '%s{"name":"%s","address":"t9","status":"working","cwd":"%s"}' "$sep" "$(basename "$f")" "$(cat "$f")"; sep=","; done; echo ']}' ;;
+esac
+exit 0
+`,
+);
+chmodSync(`${T}/bin/hc`, 0o755);
+await execReady(`${T}/bin/hc`);
+
+let failures = 0;
+const check = (name, cond, extra = "") => {
+	console.log(`${cond ? "PASS" : "FAIL"}  ${name}${cond ? "" : `  ${extra}`}`);
+	if (!cond) failures++;
+};
+const show = (x) => JSON.stringify(x);
+const log = () => (existsSync(HCLOG) ? readFileSync(HCLOG, "utf8") : "");
+const ledger = () =>
+	readdirSync(`${HOME}/.pi/ledger`)
+		.flatMap((f) => readFileSync(`${HOME}/.pi/ledger/${f}`, "utf8").split("\n").filter(Boolean))
+		.map((l) => JSON.parse(l));
+const git = (repo) => execSync("git rev-parse HEAD; git status --porcelain --untracked-files=all", { cwd: repo, encoding: "utf8" });
+const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
+
+async function run(steps, { terminal = "t1", path = `${T}/bin` } = {}) {
+	process.env.PI_ATRIUM_ROLE = "dispatcher";
+	process.env.PATH = `${path}:${BASE_PATH}`;
+	if (terminal) process.env.HC_TERMINAL_ID = terminal;
+	else delete process.env.HC_TERMINAL_ID;
+	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+	faux.setResponses([...steps, fauxAssistantMessage("done")]);
+	const loader = new DefaultResourceLoader({ cwd: ROOT, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider)] });
+	await loader.reload();
+	const { session } = await createAgentSession({ cwd: ROOT, agentDir: `${HOME}/.pi/agent`, resourceLoader: loader, sessionManager: SessionManager.inMemory(), model: faux.getModel() });
+	await session.bindExtensions({});
+	const active = session.agent.state.tools.map((t) => t.name);
+	const results = [];
+	session.subscribe((e) => {
+		if (e.type === "tool_execution_end") results.push({ isError: e.isError, text: show(e.result?.content ?? e.result) });
+	});
+	await session.prompt("go");
+	session.dispose();
+	return { active, results };
+}
+
+const shopBefore = git(SHOP);
+const webBefore = git(`${ROOT}/web`);
+
+// 1. what the dispatcher has ----------------------------------------------------------------------
+const t = await run([
+	call("bash", { command: "printf x >> app.rb && git -C shop commit -qam 'dispatcher did it'" }),
+	call("write", { path: `${SHOP}/new.rb`, content: "x" }),
+	call("edit", { path: `${SHOP}/app.rb`, edits: [{ oldText: "a", newText: "b" }] }),
+]);
+check(
+	"dispatcher: tools are read, grep, find, ls and the dispatch tools; no bash, edit or write",
+	!["bash", "edit", "write"].some((x) => t.active.includes(x)) &&
+		["read", "grep", "find", "ls", "owner_dispatch", "agent_send", "terminals", "task_start", "projects_list"].every((x) => t.active.includes(x)),
+	t.active.join(","),
+);
+check("dispatcher: bash, write and edit calls all fail", t.results.length === 3 && t.results.every((r) => r.isError), show(t.results));
+
+// 2. a project's request goes to its owner ----------------------------------------------------------
+const REQ = "購物車加上優惠券：結帳頁可以輸入代碼";
+const d1 = await run([call("owner_dispatch", { project: "shop", request: REQ })]);
+const started = log().split("\n").find((l) => l.startsWith("hc run "));
+check(
+	"project request: owner-shop started in the project with the request (hc run --bg --outlive-parent … pi-owner)",
+	!d1.results[0]?.isError && started === `hc run --bg --outlive-parent --name owner-shop --cwd ${SHOP} pi-owner ${REQ}` && d1.results[0].text.includes("owner-shop"),
+	`${show(d1.results)}\n${log()}`,
+);
+writeFileSync(HCLOG, "");
+const d2 = await run([call("owner_dispatch", { project: "shop", request: "再加上到期日" })]);
+check(
+	"project request, owner already running: sent to it (hc send), no second owner",
+	!d2.results[0]?.isError && log().includes("hc send owner-shop 再加上到期日") && !log().includes("hc run"),
+	`${show(d2.results)}\n${log()}`,
+);
+check(
+	"ledger: each dispatch recorded (started, then sent)",
+	show(ledger().filter((e) => e.type === "dispatch").map((e) => [e.project, e.to, e.action, e.ok])) === show([["shop", "owner-shop", "started", true], ["shop", "owner-shop", "sent", true]]),
+	show(ledger().filter((e) => e.type === "dispatch")),
+);
+
+// 3. a request that belongs to no project goes to an assistant ----------------------------------------
+writeFileSync(HCLOG, "");
+const ID = "20261210-nas-disk-report";
+const k = await run([call("task_start", { title: "NAS 硬碟健康報告", brief: "查 NAS 的硬碟狀態，寫成報告", kind: "research", id: ID })]);
+check(
+	"non-project request: an assistant (pi-assistant) started in the task folder",
+	!k.results[0]?.isError && log().includes(`hc run --bg --outlive-parent --name a-${ID} --cwd ${TASKS}/${ID} pi-assistant`) && existsSync(`${TASKS}/${ID}/TASK.md`),
+	`${show(k.results)}\n${log()}`,
+);
+const s = await run([call("agent_send", { name: `a-${ID}`, text: "報告加上 SMART 數值" }), call("agent_send", { name: "w-shop-x", text: "直接改" }), call("terminals", {})]);
+check(
+	"agent_send: to the assistant sent; to a worker refused (only owners, assistants, the admin); terminals lists them",
+	!s.results[0]?.isError && log().includes(`hc send a-${ID} 報告加上 SMART 數值`) && s.results[1]?.isError && !log().includes("hc send w-shop-x") && s.results[2]?.text.includes("owner-shop") && s.results[2].text.includes(`a-${ID}`),
+	`${show(s.results)}\n${log()}`,
+);
+
+// 4. the four ways a dispatch fails: each says why, and nothing is started --------------------------
+writeFileSync(HCLOG, "");
+const f1 = await run([call("owner_dispatch", { project: "nope", request: "x" })]);
+check("failure unknown_project: no such project, nothing asked of herdr", f1.results[0]?.isError && f1.results[0].text.includes("unknown_project") && f1.results[0].text.includes("找不到專案") && log() === "", show(f1.results));
+
+const f2 = await run([call("owner_dispatch", { project: "web", request: "x" })], { terminal: null });
+writeFileSync(DOWN, "");
+const f2b = await run([call("owner_dispatch", { project: "web", request: "x" })]);
+rmSync(DOWN);
+const f2c = await run([call("owner_dispatch", { project: "web", request: "x" })], { path: `${T}/nohc` });
+check(
+	"failure not_in_herdr: outside herdr, herdr's server down, or no hc at all; each says so",
+	[f2, f2b, f2c].every((r) => r.results[0]?.isError && r.results[0].text.includes("not_in_herdr") && r.results[0].text.includes("不要自己做")),
+	show([f2.results, f2b.results, f2c.results]),
+);
+
+writeFileSync(`${TERMS}/owner-web`, `${T}/elsewhere`);
+const f3 = await run([call("owner_dispatch", { project: "web", request: "x" })]);
+rmSync(`${TERMS}/owner-web`);
+check(
+	"failure name_conflict: owner-web runs in another folder; not sent to it, not started again",
+	f3.results[0]?.isError && f3.results[0].text.includes("name_conflict") && f3.results[0].text.includes(`${T}/elsewhere`) && !log().includes("hc send owner-web") && !log().includes("hc run"),
+	`${show(f3.results)}\n${log()}`,
+);
+
+writeFileSync(RUNFAIL, "");
+const f4 = await run([call("owner_dispatch", { project: "web", request: "x" })]);
+rmSync(RUNFAIL);
+check(
+	"failure start_failed: hc run fails; the error says why (hc's own message)",
+	f4.results[0]?.isError && f4.results[0].text.includes("start_failed") && f4.results[0].text.includes("pi-owner: command not found") && !existsSync(`${TERMS}/owner-web`),
+	show(f4.results),
+);
+check(
+	"ledger: the failed dispatches recorded with ok false",
+	ledger().filter((e) => e.type === "dispatch" && e.ok === false).length === 6,
+	show(ledger().filter((e) => e.type === "dispatch" && e.ok === false)),
+);
+
+// 5. after all of it the projects' main checkouts are as they were ----------------------------------
+check("main checkout unchanged: HEAD and git status of both projects as before", git(SHOP) === shopBefore && git(`${ROOT}/web`) === webBefore, `${git(SHOP)}\n${git(`${ROOT}/web`)}`);
+
+process.exit(failures ? 1 : 0);
