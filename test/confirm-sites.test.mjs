@@ -632,6 +632,11 @@ const answersIn = async (store) => (await store.readEvents(0)).filter((e) => e.t
 	);
 	check("decide's result is the dialog's: board, ledger and message the same", killed("kill-decide") === killed("kill-dialog") && hcLines("kill-dialog").length === 1, `${killed("kill-decide")}\n${killed("kill-dialog")}`);
 	check("...only the source differs: engine-decision from atrium with the token's fingerprint (8)", show(sourceOf(ask.id)) === show([{ type: "engine-decision", source: "atrium", choice: "approve", fp: 8 }]), show(sourceOf(ask.id)));
+	const decisionsOf = (askId) =>
+		existsSync(`${DATA}/engine-decisions/decisions.jsonl`)
+			? readFileSync(`${DATA}/engine-decisions/decisions.jsonl`, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.askId === askId).map((e) => ({ source: e.source, choice: e.choice, fp: e.fingerprint?.length }))
+			: [];
+	check("...and the source the waiting tool took is in <DATA>/engine-decisions (the ledger's is a record only)", show(decisionsOf(ask.id)) === show([{ source: "atrium", choice: "approve", fp: 8 }]), show(decisionsOf(ask.id)));
 	const again = pcli(["answer", ask.id, "--choice", "deny", "--expect", askDigest(ask)]);
 	const answered = answerOf(ask.id);
 	check(

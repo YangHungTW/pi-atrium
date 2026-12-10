@@ -16,8 +16,8 @@
  * Before any check, pair or rotate, the folder and the file must be as store() leaves them (insecure()): the
  * folder a real folder, 0700, the file a regular file with one link, 0600, both the person's own. A link, a
  * second name or a looser mode means something other than this program has been at them: unauthorized, and
- * the reason in the ledger. This does not stop an agent of the same OS user from writing a new hash in place
- * (README, "引擎模式"): that waits for the sandbox.
+ * the reason in the ledger. This does not stop an agent of the same OS user from writing a new hash in place;
+ * in engine mode the sandbox does (lib/sandbox.ts: the folder is neither readable nor writable there).
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, type Stats, writeSync } from "node:fs";
@@ -99,14 +99,22 @@ function lstatOrNone(path: string): Stats | undefined {
  * nothing yet). Never followed through a link (lstat). The mode and the owner only where there are uids (not Windows).
  */
 export function insecure(): string | undefined {
+	return notAsStored(engineAuthDir(), tokenFile());
+}
+
+/**
+ * insecure() for any folder and file kept the same way (0700, 0600, one link, the person's own; also
+ * lib/engine-decisions.ts): why they are not so, or undefined (also when there is nothing yet).
+ */
+export function notAsStored(dirPath: string, filePath: string): string | undefined {
 	const uid = process.getuid?.();
-	const dir = lstatOrNone(engineAuthDir());
+	const dir = lstatOrNone(dirPath);
 	if (!dir) return undefined;
 	if (dir.isSymbolicLink()) return "dir_symlink";
 	if (!dir.isDirectory()) return "dir_not_directory";
 	if (uid !== undefined && (dir.mode & 0o777) !== 0o700) return "dir_mode";
 	if (uid !== undefined && dir.uid !== uid) return "dir_owner";
-	const file = lstatOrNone(tokenFile());
+	const file = lstatOrNone(filePath);
 	if (!file) return undefined;
 	if (file.isSymbolicLink()) return "file_symlink";
 	if (!file.isFile()) return "file_not_regular";

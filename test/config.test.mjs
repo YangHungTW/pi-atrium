@@ -89,7 +89,7 @@ const empty = loadConfig({ ...fileEnv, PI_ATRIUM_MAX_AWAITING: "", PI_ATRIUM_PRO
 check("env: empty variables count as not set (file wins)", empty.config.backpressure.maxAwaiting === 5 && show(empty.config.projectsRoot) === show(f.config.projectsRoot), show(empty));
 const envOnly = loadConfig({ PI_ATRIUM_CONFIG: `${T}/missing.json`, PI_ATRIUM_MAX_AWAITING: "2" });
 check("env beats defaults when there is no file", envOnly.config.backpressure.maxAwaiting === 2 && envOnly.config.backpressure.remindAt === 1, show(envOnly));
-check("every field has an environment variable", Object.keys(ENV_VARS).length === 11 && Object.values(ENV_VARS).every((v) => v.startsWith("PI_ATRIUM_")));
+check("every field has an environment variable", Object.keys(ENV_VARS).length === 13 && Object.values(ENV_VARS).every((v) => v.startsWith("PI_ATRIUM_")));
 
 // 4. mistakes are reported, never silently ignored ------------------------------------------
 const unknownTop = loadConfig(withFile({ backpressure: { maxAwaiting: 5 }, maxAwaiting: 3 }));
@@ -165,6 +165,36 @@ check(
 	"wrong confirm environment variables: reported, left out",
 	badConfirmEnv.error?.includes("PI_ATRIUM_AUTO_STAGING_PR=yes") && badConfirmEnv.error.includes("PI_ATRIUM_DOUBLE_CONFIRM=never") && badConfirmEnv.config.confirm.autoStagingPr === true,
 	show(badConfirmEnv),
+);
+
+// 4c. sandbox: engine mode's sandbox (lib/sandbox.ts) only gets more limits from here ------------------------
+check("no file: sandbox adds nothing (4800 and the built-in secrets are in lib/sandbox.ts)", show(none.config.sandbox) === show({ hubPorts: [], denyRead: [] }), show(none.config.sandbox));
+const sb = loadConfig(withFile({ sandbox: { hubPorts: [4801, 9000], denyRead: ["~/atrium/data", "/srv/hub"] } }));
+check(
+	"file: sandbox.hubPorts and sandbox.denyRead, ~ expanded",
+	sb.error === undefined && show(sb.config.sandbox) === show({ hubPorts: [4801, 9000], denyRead: [join(HOME, "atrium", "data"), "/srv/hub"] }),
+	show(sb),
+);
+const sbEnv = loadConfig({ ...withFile({ sandbox: { hubPorts: [4801] } }), PI_ATRIUM_SANDBOX_HUB_PORTS: "4802, 4803", PI_ATRIUM_SANDBOX_DENY_READ: "~/hub:/srv/x" });
+check(
+	"env beats file: PI_ATRIUM_SANDBOX_HUB_PORTS (commas or colons), PI_ATRIUM_SANDBOX_DENY_READ (colons)",
+	sbEnv.error === undefined && show(sbEnv.config.sandbox) === show({ hubPorts: [4802, 4803], denyRead: [join(HOME, "hub"), "/srv/x"] }),
+	show(sbEnv),
+);
+for (const [what, bad] of [
+	["a port out of range", { hubPorts: [70000] }],
+	["a port as text", { hubPorts: ["4801"] }],
+	["a relative folder", { denyRead: ["data"] }],
+	["an unknown field", { allowWrite: ["/"] }],
+]) {
+	const r = loadConfig(withFile({ sandbox: bad }));
+	check(`file: sandbox with ${what} refused, the whole file left out`, r.error?.includes("sandbox") && show(r.config.sandbox) === show({ hubPorts: [], denyRead: [] }), show(r));
+}
+const sbBadEnv = loadConfig({ ...withFile({ sandbox: { hubPorts: [4801] } }), PI_ATRIUM_SANDBOX_HUB_PORTS: "hub", PI_ATRIUM_SANDBOX_DENY_READ: "rel/x" });
+check(
+	"wrong sandbox variables: reported, left out alone (the file's value stays)",
+	sbBadEnv.error?.includes("PI_ATRIUM_SANDBOX_HUB_PORTS=hub") && sbBadEnv.error.includes("PI_ATRIUM_SANDBOX_DENY_READ=rel/x") && show(sbBadEnv.config.sandbox) === show({ hubPorts: [4801], denyRead: [] }),
+	show(sbBadEnv),
 );
 
 // 5. the rest of pi-atrium reads its folders from the settings --------------------------------

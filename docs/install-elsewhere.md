@@ -183,6 +183,8 @@ AWS_PROFILE=bedrock-only AWS_REGION=us-east-1 \
 
 一台機器上有好幾份資料（例如 atrium 的每個 office 各一份）時，設定 `PI_ATRIUM_DATA=<資料夾>`。看板、紀錄、事件、記憶、無專案任務、`impossible.json`、`atrium.json` 和 pi 的對話紀錄，都會改放在那個資料夾底下，不會寫進 `~/.pi`。完整對照見 [engine-protocol.md](engine-protocol.md) 的〈資料位置〉。
 
+引擎模式（`PI_ATRIUM_ENGINE=1`）的 pi 一定在 macOS 的 `sandbox-exec` 裡執行：Linux、容器裡或沒有 `/usr/bin/sandbox-exec` 的機器，啟動腳本會回 `sandbox_unavailable`（exit 10）而不啟動 pi。`pi-atrium` 的唯讀子指令不受影響。見 [engine-protocol.md](engine-protocol.md) 的〈引擎模式的沙箱〉。
+
 install.sh 和 `uninstall.sh --purge` 用同樣的規則決定位置（跟 `extensions/lib/config.ts` 的 `dataPath` 一致）：個別的環境變數優先，其次是 `PI_ATRIUM_DATA` 底下，最後才是 `~/.pi`。
 
 | 資料 | 個別的環境變數 | 有 `PI_ATRIUM_DATA` | 都沒有 |

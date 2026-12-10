@@ -1,7 +1,7 @@
 // The host's side of provenflow: the file store (extensions/lib/flow-store.ts) and confirmVia
 // (extensions/lib/ask-bridge.ts), checked as pieces here; board.ts's confirms through them: test/confirm-sites.test.mjs.
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { run } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -536,7 +536,11 @@ console.log(JSON.stringify((await pendingAsks({ store: new FileStore(${show(WAIT
 		const out = step(state ?? initialState(), { type: "ask.answer", at: now, by, cmdId: `c-${Math.random()}`, payload: { id, choice } }, { now, newId: (p) => `${p}-x` });
 		return out.reply.ok && (await store.commit({ state: out.state, events: out.events, at: now, expectRev: rev })).ok;
 	};
-	const decided = (askId, choice) => appendFileSync(`${DATA}/ledger/${new Date().toISOString().slice(0, 7)}.jsonl`, `${show({ ts: new Date().toISOString(), type: ENGINE_DECISION, askId, choice })}\n`);
+	const { recordDecision } = await import("../extensions/lib/engine-decisions.ts");
+	/** atrium's answer through the engine interface leaves its source in <DATA>/engine-decisions. */
+	const decided = (askId, choice) => recordDecision({ askId, choice, fingerprint: "00000000" });
+	/** A record in the ledger only, as an agent in the sandbox can write it: not a source. */
+	const ledgered = (askId, choice) => appendFileSync(`${DATA}/ledger/${new Date().toISOString().slice(0, 7)}.jsonl`, `${show({ ts: new Date().toISOString(), type: ENGINE_DECISION, source: "atrium", askId, choice })}\n`);
 	const tick = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 	/** A wait that never ends is a failure, not a stuck test: { timeout: true } after 5 s. */
 	const within = (p, ms = 5000) => Promise.race([p, tick(ms).then(() => ({ timeout: true }))]);
@@ -545,6 +549,16 @@ console.log(JSON.stringify((await pendingAsks({ store: new FileStore(${show(WAIT
 	const events = async (store, type) => (await store.readEvents(0)).filter((e) => e.type === type);
 	const owners = () => (existsSync(askOwnersDir()) ? readdirSync(askOwnersDir()) : []);
 	const OPTS = { kind: "kill", subject: { project: "shop", req: "r1" }, pollMs: 20 };
+	// without engine mode nothing reads or writes the engine's sources: the dialog decides, as before
+	{
+		const store = fresh();
+		const r = await confirmVia(fakeCtx(true, store), "非引擎模式", "dialog", { store });
+		check(
+			"not engine mode: the dialog's answer is taken (ask-dialog in the ledger), the store is not waited on, engine-decisions never written",
+			r.ok === true && r.shown === true && r.via === undefined && ledger().some((e) => e.type === "ask-dialog" && e.askId === r.askId) && !existsSync(`${DATA}/engine-decisions`),
+			show(r),
+		);
+	}
 	process.env.PI_ATRIUM_ENGINE = "1";
 
 	// 1. no UI: it waits until the answer is in the store, with its source
@@ -591,6 +605,64 @@ console.log(JSON.stringify((await pendingAsks({ store: new FileStore(${show(WAIT
 			"engine mode: a person's approve in the store with no source (no dialog here, no engine-decision) is not passed; ledger unverified-answer",
 			r.ok === false && r.ended === "unverified" && l.length === 1 && l[0].choice === APPROVE && show(l[0].by) === show({ kind: "person" }),
 			show({ r, l }),
+		);
+	}
+
+	// 2b. forged with what the sandbox lets an agent write: an engine-decision in the ledger, a host's answer under a policy
+	{
+		const store = fresh();
+		const p = confirmVia(fakeCtx(true, store, false), "停掉 r2b", "shop r2b", { ...OPTS, store });
+		await tick();
+		const [id] = await openOf(store);
+		ledgered(id, APPROVE);
+		await answerIn(store, id, APPROVE);
+		const r = await within(p);
+		check(
+			"engine mode: an approve in the store whose source is in the ledger only (engine-decision, not engine-decisions) is not passed; unverified-answer",
+			r.ok === false && r.ended === "unverified" && ledger().some((e) => e.type === "unverified-answer" && e.askId === id),
+			show(r),
+		);
+		const p2 = confirmVia(fakeCtx(true, store, false), "開 staging PR", "shop r2b pr", { kind: "open_pr", subject: { project: "shop", req: "r2b" }, autoPolicies: ["auto-staging-pr"], pollMs: 20, store });
+		await tick();
+		const [id2] = await openOf(store);
+		const { state, rev } = await store.load();
+		const now = new Date().toISOString();
+		const out = step(state, { type: "ask.autoAnswer", at: now, by: { kind: "host", name: "pi-atrium" }, cmdId: "c-forged-policy", payload: { id: id2, choice: APPROVE, policy: "auto-staging-pr" } }, { now, newId: (x) => `${x}-x` });
+		const committed = out.reply.ok && (await store.commit({ state: out.state, events: out.events, at: now, expectRev: rev })).ok;
+		const r2 = await within(p2);
+		check(
+			"engine mode: a host's approve under a policy in the store, when this call did not say the policy holds, is not passed; unverified-answer",
+			committed && r2.ok === false && r2.ended === "unverified" && ledger().some((e) => e.type === "unverified-answer" && e.askId === id2),
+			show({ committed, r2 }),
+		);
+		const decisions = `${DATA}/engine-decisions`;
+		const mode = (f) => (statSync(f).mode & 0o777).toString(8);
+		check("engine-decisions: the folder 0700, decisions.jsonl 0600, one line per source", mode(decisions) === "700" && mode(`${decisions}/decisions.jsonl`) === "600" && readFileSync(`${decisions}/decisions.jsonl`, "utf8").trim().split("\n").length === 3);
+		// kept as the token's hash is (engine-auth's P4): not so, nothing is written and nothing counts
+		const { decisionsProblem, sources } = await import("../extensions/lib/engine-decisions.ts");
+		const file = `${decisions}/decisions.jsonl`;
+		const before = readFileSync(file, "utf8");
+		const tries = [];
+		const attempt = (name, spoil, undo) => {
+			spoil();
+			let threw = false;
+			try {
+				recordDecision({ askId: "p4", choice: APPROVE, fingerprint: "00000000" });
+			} catch {
+				threw = true;
+			}
+			tries.push({ name, problem: decisionsProblem(), threw, none: sources().size === 0 });
+			undo();
+		};
+		attempt("file 0644", () => chmodSync(file, 0o644), () => chmodSync(file, 0o600));
+		attempt("folder 0755", () => chmodSync(decisions, 0o755), () => chmodSync(decisions, 0o700));
+		attempt("a second link", () => linkSync(file, `${T}/second`), () => rmSync(`${T}/second`));
+		attempt("the file a symlink", () => { renameSync(file, `${T}/real.jsonl`); symlinkSync(`${T}/real.jsonl`, file); }, () => { rmSync(file); renameSync(`${T}/real.jsonl`, file); });
+		attempt("the folder a symlink", () => { renameSync(decisions, `${T}/real-dir`); symlinkSync(`${T}/real-dir`, decisions); }, () => { rmSync(decisions); renameSync(`${T}/real-dir`, decisions); });
+		check(
+			"engine-decisions not as kept (0644, 0755, a second link, a symlinked file or folder): nothing written, no source counts, the reason given; as before once restored",
+			tries.every((t) => t.problem && t.threw && t.none) && readFileSync(file, "utf8") === before && decisionsProblem() === undefined && sources().size > 0,
+			show(tries),
 		);
 	}
 

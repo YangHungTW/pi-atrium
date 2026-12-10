@@ -147,12 +147,14 @@ else
 fi
 
 # each test runs with HOME and the settings file in the test HOME
-for t in rules config engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store install-elsewhere confirm-policy confirm-sites engine-guard shell-env baseline; do
+for t in rules config engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store install-elsewhere confirm-policy confirm-sites engine-guard shell-env sandbox baseline; do
   printf '%-16s ' "$t"
   if out="$(HOME="$PIKIT_TEST_HOME" PI_ATRIUM_CONFIG="$PIKIT_TEST_HOME/.pi/atrium.json" "$NODE_BIN" --experimental-strip-types --no-warnings "test/$t.test.mjs" 2>&1)"; then
     n="$(grep -c '^PASS' <<<"$out" || true)"
     total=$((total + n))
     echo "$n passed"
+    # a test that cannot run here says why (sandbox: not macOS)
+    grep '^SKIP' <<<"$out" >&2 || true
   else
     echo "FAILED"
     grep -v '^PASS' <<<"$out" >&2

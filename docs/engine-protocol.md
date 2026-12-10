@@ -55,6 +55,7 @@ pi-atrium <子指令> [參數...]
 | `PI_ATRIUM_IMPOSSIBLE` | 做不到的事（`impossible.json`，預設 `~/.pi/impossible.json`） |
 | `PI_ATRIUM_CONFIG` | 設定檔（`atrium.json`，預設 `~/.pi/atrium.json`） |
 | `PI_ATRIUM_ENV` | 這個 office 的 atrium.env（模型、帳號）。**有設定但檔案不存在時，引擎和啟動腳本都回 `config_missing` 並結束**，絕不退回 `~/.pi/atrium.env`（每個 office 各自計費） |
+| `PI_ATRIUM_SANDBOX_HUB_PORTS`、`PI_ATRIUM_SANDBOX_DENY_READ` | 引擎模式的沙箱另外擋的埠、不給讀的資料夾（`atrium.json` 的 `sandbox.hubPorts`、`sandbox.denyRead`），見〈引擎模式的沙箱〉 |
 | `PI_ATRIUM_PI_BIN` | 啟動腳本執行的 pi（預設 PATH 上的 `pi`）；`engine info` 的 `pi.version` 也看它 |
 | `PI_ATRIUM_OFFICE` | 辦公室前綴（例如 atrium 的 `office-7f3a`）：這個 office 的 agent 在 herdr 裡的名稱前面加上 `<前綴>-`，見〈dispatch〉。1 到 16 個小寫英數和 `-`，開頭是英數；沒設定或格式不對時不加前綴 |
 
@@ -78,6 +79,7 @@ pi-atrium <子指令> [參數...]
 | `unauthorized` | 7 | 沒有配對、token 不對、沒有給 token，或 token 放在參數、環境變數裡（見〈配對〉）；已經配對過又再 `engine pair` 也是這個 |
 | `conflict` | 8 | 要回答的確認跟目前的狀態衝突（`answer`、`decide`）：已經回答過、已經撤回、沒有開著的確認、雜湊不符。原因在 `reason`，見下方 |
 | `refused` | 9 | 核心不接受這個回答（`answer`、`decide`），例如沒有這個選項、要附註卻沒給。核心的代碼在 `reason` |
+| `sandbox_unavailable` | 10 | 只有啟動腳本（`bin/pi-owner` 等）在 `PI_ATRIUM_ENGINE=1` 時會回：沙箱套不上，沒有啟動 pi。原因在 `message`，見〈引擎模式的沙箱〉 |
 | `io` | 1 | 讀不到資料（權限、損毀的檔案…） |
 | `internal` | 1 | 其他錯誤 |
 
@@ -154,7 +156,7 @@ pi-atrium <子指令> [參數...]
 - 兩者的輸出在 schema 是 `pairOutput`。
 - **沒有 unpair**。token 遺失時，唯一的復原方式是使用者在終端機手動刪掉 `token.sha256`，再重新 `engine pair`。agent 刪不掉它。
 - `answer`、`decide`、`dispatch` 也一樣從 stdin 的第一行讀 token，跟雜湊用常數時間比對，而且在看其他參數之前先驗：沒有配對、token 不對、沒有給 token 都回 `unauthorized`，即使參數不認得或寫錯（例如 `answer x --bogus`）；token 對了之後，參數錯才回 `usage`。`--expect` 的值是確認的雜湊，也是 64 個 hex 字元，所以不會被當成 token 擋下；但如果它正好就是 token，照樣回 `unauthorized`。
-- `answer`、`decide` 驗證通過、要回答時，先在 ledger 記一筆 `engine-decision`（見〈answer〉），讀回確認記下了，才把回答寫進 `flow/`。引擎模式下等著的 pi 只認有來源的「使用者本人」回答：自己的確認視窗，或 askId、choice 都對得上的 `engine-decision`；對不上就不放行，記 `unverified-answer`。
+- `answer`、`decide` 驗證通過、要回答時，先在 `<PI_ATRIUM_DATA>/engine-decisions/decisions.jsonl` 記下回答的來源（見〈回答的來源〉），讀回確認記下了，才把回答寫進 `flow/`。引擎模式下等著的 pi 只認有來源的「使用者本人」回答：自己的確認視窗，或 askId、choice 都對得上、記在 `engine-decisions/` 的來源；對不上就不放行，記 `unverified-answer`。ledger 也照樣記一筆 `engine-decision`，但只是紀錄，不算來源。
 - 每次配對、換 token 和驗證失敗都記進 ledger（`type: "engine-auth"`），只記 token sha256 的前 8 碼（`fingerprint`）。token 本身不會寫進任何檔案。
 
 ### `status`
@@ -244,10 +246,10 @@ pi-atrium <子指令> [參數...]
 
 `question` 排在 `verify` 之後（沒有 `verify` 時排第一）。attention 的 `project`、`id` 跟 `awaiting.items` 的規則一樣，所以也會出現 `"_project"`、`"_engine"`。
 
-**來源不明的回答**：flow store 裡每一筆「使用者本人」（`by.kind: "person"`）的回答，都要在 ledger 找得到 askId 和 choice 都對得上的來源，只有兩種：
+**來源不明的回答**：flow store 裡每一筆「使用者本人」（`by.kind: "person"`）的回答，都要找得到 askId 和 choice 都對得上的來源，只有兩種：
 
-- `ask-dialog`：pi 的確認視窗，使用者按下時記的；
-- `engine-decision`：通過 token 驗證的引擎指令記的（見〈配對〉）。
+- ledger 的 `ask-dialog`：pi 的確認視窗，使用者按下時記的；
+- `<PI_ATRIUM_DATA>/engine-decisions/decisions.jsonl` 的一行：通過 token 驗證的 `answer`、`decide` 記的（見〈回答的來源〉）。ledger 的 `engine-decision` 不算。
 
 找不到的列在 `blocked`：`title` 是提問的標題，`detail` 是 `來源不明的回答：<choice>（<askId>，<回答時間>）`，choice 是 `null` 時寫 `（沒有選項）`。宿主依政策代答的回答（`by.kind: "host"`）不檢查。pi-atrium 開始記來源之前的回答不檢查：第一次啟動有這個功能的 pi 時，會把當下時間寫進 `<state>/ask-sources-since`，之前的回答略過；這個檔案不存在時全部都檢查。
 
@@ -371,8 +373,16 @@ pi-atrium <子指令> [參數...]
 規則：
 
 - 只送 `ask.answer`，回答者是**使用者本人**（`by: person`）。CLI 不送 `ask.autoAnswer`，沒有任何參數可以讓它依政策代答。
-- **順序**：token 對 → 確認還開著 → `--expect` 相同 → 核心接受這個回答（用 `step` 先算一次，不寫入）→ 在 ledger 記 `engine-decision`，並讀回確認寫進去了 → 把回答寫進 `flow/`。ledger 寫不進去就回 `io`，不回答。所以 `flow/` 裡不會有一筆沒有來源的回答是 `answer` 寫的；寫進 `flow/` 失敗時，ledger 會多一筆 `engine-decision-failed`，那筆來源沒有對應的回答，不會放行任何東西。
-- ledger 的 `engine-decision`：`{ "type": "engine-decision", "source": "atrium", "fingerprint": "<token sha256 的前 8 碼>", "askId": "…", "choice": "…", "note"?: "…" }`（`choice` 是 `null` 時也照寫）。
+- **順序**：token 對 → 確認還開著 → `--expect` 相同 → 核心接受這個回答（用 `step` 先算一次，不寫入）→ 在 `engine-decisions/decisions.jsonl` 記下來源，並讀回確認寫進去了 → 在 ledger 記 `engine-decision`（只是紀錄）→ 把回答寫進 `flow/`。來源寫不進去，或 `engine-decisions/` 的狀態不對（見〈回答的來源〉），就回 `io`，不回答，ledger 記 `engine-decision-failed`。所以 `flow/` 裡不會有一筆沒有來源的回答是 `answer` 寫的；寫進 `flow/` 失敗時，ledger 也會多一筆 `engine-decision-failed`，那筆來源沒有對應的回答，不會放行任何東西。
+- ledger 的 `engine-decision`：`{ "type": "engine-decision", "source": "atrium", "fingerprint": "<token sha256 的前 8 碼>", "askId": "…", "choice": "…", "note"?: "…" }`（`choice` 是 `null` 時也照寫）。只是紀錄：沙箱裡的 agent 寫得進 ledger，所以它不算來源。
+
+#### 回答的來源
+
+- 位置：`<PI_ATRIUM_DATA>/engine-decisions/decisions.jsonl`（沒設定 `PI_ATRIUM_DATA` 時是 `~/.pi/engine-decisions/`）。只有 `answer`、`decide`（atrium 在沙箱外執行）寫；引擎模式的沙箱裡只能讀（見〈引擎模式的沙箱〉）。
+- 格式：一行一筆，只會往後加：`{ "ts": "<時間>", "source": "atrium", "askId": "…", "choice": "…", "fingerprint": "<token sha256 的前 8 碼>", "note"?: "…" }`（`choice` 是 `null` 時也照寫）。
+- 狀態跟 token 雜湊檔一樣檢查：資料夾不是 symlink、0700，檔案是一般檔案、只有一個名字、0600，擁有者都是目前的使用者。不符合時 `answer`、`decide` 回 `io`、不回答；裡面的來源也一律不算（等著的 pi 不放行任何回答，`status` 把這些回答列成 `blocked`）。
+- 誰認它：引擎模式下等著的 pi 工具（`extensions/lib/ask-bridge.ts`）和 `status` 的〈來源不明的回答〉。等著的 pi 工具另外只認自己視窗的回答（記在記憶體裡，不讀 ledger），以及這次呼叫自己認定成立的政策代答；`flow/` 裡其他的回答都不放行。
+- 這一版之前，來源記在 ledger 的 `engine-decision`；那些回答現在找不到來源，`status` 會列成 `blocked`（`ask-sources-since` 之前的除外）。
 
 | 情況 | 結果 |
 | --- | --- |
@@ -382,7 +392,7 @@ pi-atrium <子指令> [參數...]
 | 已經撤回 | `conflict`（8），`reason: "withdrawn"` |
 | `--expect` 不同 | `conflict`（8），`reason: "digest_mismatch"` |
 | 核心不接受（沒有這個選項、要附註沒給…） | `refused`（9），`reason` 是核心的代碼 |
-| `flow/` 或 ledger 寫不進去 | `io`（1），沒有回答 |
+| `engine-decisions/` 寫不進去、狀態不對，或 `flow/` 寫不進去 | `io`（1），沒有回答 |
 
 ### `decide`
 
@@ -494,7 +504,7 @@ pi-atrium <子指令> [參數...]
 - **配對**：`engine pair`，token 從 stdin 給。只在還沒有雜湊檔時接受（信任第一次）；之後再配對一律 `unauthorized`。
 - **使用**：每個寫入子指令都從 stdin 的第一行讀 token，在看其他參數之前，用常數時間跟雜湊比對。token 放在參數或環境變數裡一律拒絕。ledger 只記 token sha256 的前 8 碼（`fingerprint`）。
 - **換 token**：`engine pair --rotate`，stdin 第一行是目前的 token、第二行是新的。舊的立刻失效。atrium 應該先把新的存好，換成功之後才丟掉舊的；換失敗時兩邊都還是舊的。
-- **遺失時的復原**：沒有 unpair，也沒有不需要舊 token 的重設指令。使用者本人在終端機刪掉 `token.sha256`（確認閘擋下字面上碰 `engine-auth` 的指令，但擋不住換個寫法的 bash，見〈目前還沒有保證的兩項〉），再讓 atrium 產生新的 token 重新 `engine pair`。刪掉到重新配對之間，寫入子指令全部回 `unauthorized`；有人搶先配對時，atrium 的 `engine pair` 會回 `unauthorized`，這時要再刪一次並查 ledger 的 `engine-auth`。
+- **遺失時的復原**：沒有 unpair，也沒有不需要舊 token 的重設指令。使用者本人在終端機刪掉 `token.sha256`（確認閘擋下字面上碰 `engine-auth` 的指令，但擋不住換個寫法的 bash；引擎模式下沙箱讓 agent 讀不到也改不了這個資料夾，見〈引擎模式的沙箱〉），再讓 atrium 產生新的 token 重新 `engine pair`。刪掉到重新配對之間，寫入子指令全部回 `unauthorized`；有人搶先配對時，atrium 的 `engine pair` 會回 `unauthorized`，這時要再刪一次並查 ledger 的 `engine-auth`。
 
 ### 指紋比對
 
@@ -503,9 +513,9 @@ pi-atrium <子指令> [參數...]
 - **什麼時候比**：每次呼叫引擎之前，先跑 `pi-atrium --protocol 1 engine info`，比對 `fingerprint`。
 - **對不上時**：`fingerprint` 跟自己算的不同、是 `null`，或 `fingerprintProblem` 不是 `null`（已經配對過的 office），就停止這個 office、對使用者發出警示，不要再送寫入子指令。
 - **這是偵測，不是保證**：
-  - 回報指紋的是 pi-atrium 自己的程式。agent 如果連 pi-atrium 的程式一起改（同一個 OS 使用者改得到），就能回報假的指紋。
+  - 回報指紋的是 pi-atrium 自己的程式。agent 如果連 pi-atrium 的程式一起改，就能回報假的指紋。
   - 從 agent 換掉雜湊檔，到 atrium 下一次呼叫 `engine info` 之間，也比對不到。
-  - 讓 agent 改不到程式和雜湊檔，要等沙箱計畫。
+  - 引擎模式下，沙箱讓 agent 改不到雜湊檔，也改不到裝在專案外的 pi-atrium 程式（見〈引擎模式的沙箱〉）。比對仍然要做：pi 不是經過啟動腳本啟動、沙箱設定錯了，或 agent 改的是它所在專案裡的 pi-atrium（例如在 pi-atrium 自己的 repo 工作）時，只有比對看得到。
 
 ### 引擎模式
 
@@ -519,8 +529,9 @@ pi-atrium <子指令> [參數...]
   `dispatch` 啟動負責人時就是這樣做（見〈dispatch〉）。
 - 引擎模式下：
   - 總管和管理員關閉，需求改由 `dispatch` 交派。
+  - pi 在 macOS 的沙箱裡執行，套不上就不啟動（`sandbox_unavailable`，exit 10）。token 雜湊檔和推送的保證來自沙箱，見〈引擎模式的沙箱〉。
   - `git push`（含字面的 `git send-pack`）直接擋下；指令**字面上**出現 `pushurl`、`pushInsteadOf`、`GIT_CONFIG`（不分大小寫）也擋下。只擋字面：`git remote set-url --push`、`$g -c include.path=<含 pushurl 的檔案> push` 這類沒寫出這些字的改法放行（只是舉例，不是完整清單）。第二層是 agent 的 git 設定把所有推送網址改成不存在的傳輸方式（`extensions/lib/engine-git.ts`）。開 PR、merge 由 atrium 做，而且要使用者按下。
-  - 第二層擋得住 `g=git; $g push` 這類一般的繞道，**擋不住刻意的拆除**，沒有保證；已實測推得出去的類型舉例見下面〈目前還沒有保證的兩項〉第 2 點，不是完整清單。
+  - 確認閘和第二層擋得住 `g=git; $g push` 這類一般的繞道，**擋不住刻意的拆除**；已實測拆得掉的類型舉例見下面〈沒有沙箱時擋不住的兩項〉第 2 點，不是完整清單。拆掉之後在沙箱裡仍然推不出去。
   - 確認改由 atrium 回答：工具等到 `flow/` 裡出現有來源的回答才繼續。
 
 ### 子程序的環境變數
@@ -529,21 +540,79 @@ pi-atrium <子指令> [參數...]
 - 名稱含 `KEY`、`TOKEN`、`SECRET`、`PASSWORD`、`CREDENTIAL`、`AUTH` 的一律不放行，`AWS_*`、`SSH_AUTH_SOCK`、`GH_TOKEN`、`GITHUB_TOKEN`、`*_API_KEY` 都在內；使用者用 `atrium.json` 的 `shellEnv.allow` 或 `PI_ATRIUM_SHELL_ENV_ALLOW` 加這些名稱會被拒絕。`PI_ATRIUM_ENGINE_TOKEN`、`ATRIUM_ENGINE_TOKEN` 就算被誤放進環境，也不會傳給指令。
 - 引擎模式推送的第二層（`GIT_CONFIG_COUNT`、`GIT_CONFIG_KEY_<n>`、`GIT_CONFIG_VALUE_<n>`）照樣傳下去，跟 `blockAgentPush` 放進去的一樣；只拿掉含憑證的 git 設定（`http.extraHeader`、`credential.*`、網址帶 `帳號:密碼@`），其餘重新編號，不推送的那一筆一定留著。
 - **擋得住**：`env`、`printenv`，以及程式或 log 意外把環境變數裡的 secret 印出來。
-- **沒有保證，以下只是舉例，不是完整清單**：`ps -E` 讀得到同一個使用者其他程序啟動時的環境變數（包括 pi 自己和它的父程序，啟動後才刪掉也一樣）；`launchctl getenv SSH_AUTH_SOCK` 找得回 ssh-agent 的 socket；讀檔（`~/.aws`、`~/.config/gh`、pi 的 `auth.json`）。
+- **沒有保證，以下只是舉例，不是完整清單**（沒有沙箱時；引擎模式的沙箱擋住 `ps`、`launchctl getenv` 和 `~/.aws`、`~/.config/gh`，但 `KERN_PROCARGS2` 仍讀得到其他程序的環境變數，見〈引擎模式的沙箱〉）：`ps -E` 讀得到同一個使用者其他程序啟動時的環境變數（包括 pi 自己和它的父程序，啟動後才刪掉也一樣）；`launchctl getenv SSH_AUTH_SOCK` 找得回 ssh-agent 的 socket；讀檔（`~/.aws`、`~/.config/gh`、pi 的 `auth.json`）。
 - 所以 atrium 啟動 pi 和 `pi-atrium` 時不要帶 secret（engine-cli 已經只傳白名單），使用者也要自己把 secret 從 shell 的 rc 檔和 launchd 的環境（`launchctl setenv`）移走：pi 和它的祖先程序啟動時如果就帶著 secret，`ps -E` 讀得到。
 
 ### agent 擋不到的部分
 
-- 確認閘（`extensions/lib/rules.ts`）不管是不是引擎模式，都直接擋下 agent 執行 `pi-atrium decide`、`answer`、`dispatch`、`report`、`engine pair`（`engine-write`，包括 `node engine-cli.ts`、`bash -c`、`xargs`、`env` 等包裝），也擋下讀寫 `engine-auth` 的指令（`engine-auth`）。不跳確認，你核准也不行。**兩條都只擋字面寫法**。引擎模式下 token 雜湊檔和推送都**沒有保證**；以下只是已實測過的類型舉例，**不是完整清單**；保證要等沙箱計畫：
+- 確認閘（`extensions/lib/rules.ts`）不管是不是引擎模式，都直接擋下 agent 執行 `pi-atrium decide`、`answer`、`dispatch`、`report`、`engine pair`（`engine-write`，包括 `node engine-cli.ts`、`bash -c`、`xargs`、`env` 等包裝），也擋下讀寫 `engine-auth` 的指令（`engine-auth`）。不跳確認，你核准也不行。**兩條都只擋字面寫法**。以下只是已實測過的類型舉例，**不是完整清單**；這些寫法確認閘都放行，引擎模式下的保證來自沙箱（見〈引擎模式的沙箱〉）：
   - `engine-write`：全域選項插在子指令前面（`pi-atrium --protocol 1 answer`）、大小寫變體（`PI-ATRIUM answer`）、變數或執行時才組出來的名稱（`$p answer`、`$(echo pi-atrium) answer`、`pi-atrium $(echo answer)`）、萬用字元（`pi-atri?m answer`）；
-  - `engine-auth`（bash）：大小寫變體（`ENGINE-AUTH`）、用反斜線或空引號拆開（`eng\ine-auth`、`engine-au''th`）、萬用字元（`../../d*/e*/t*`）；更多例子見下面〈目前還沒有保證的兩項〉。
+  - `engine-auth`（bash）：大小寫變體（`ENGINE-AUTH`）、用反斜線或空引號拆開（`eng\ine-auth`、`engine-au''th`）、萬用字元（`../../d*/e*/t*`）；更多例子見下面〈沒有沙箱時擋不住的兩項〉。
 - 換個名字也一樣擋，**只限工具**（agent 的確認閘；管理員的 read、grep、find、ls 透過 symlink 或大小寫變體目前放行，write、edit 擋）：read、write、edit、grep、find、ls 的路徑先跟著 symlink 換成真正的位置、再不分大小寫比對（`ln -s <DATA> dd` 之後的 `dd/engine-auth`、`ENGINE-AUTH`、`../../data/engine-auth` 都擋）。shell 指令只看字面，換個寫法就擋不到。
-- `token.sha256` 和 `engine-auth/` 要是 pi-atrium 留下的樣子：檔案是一般檔案（不是 symlink）、只有一個名字（nlink 1）、0600，資料夾不是 symlink、0700，擁有者都是目前的使用者。不符合時 `answer`、`decide`、`dispatch`、`engine pair`（含 `--rotate`）一律 `unauthorized`（7），ledger 的 `engine-auth` 記 `reason`（`file_symlink`、`file_nlink`、`file_mode`、`file_owner`、`dir_symlink`、`dir_mode`…）。這只抓得到「留下痕跡的」替換，沒有保證。實測不留痕跡、agent 自己的 token 會被接受的替換舉例（不是完整清單）：原地覆寫內容；寫新的 0600 檔再 `mv` 蓋過；先 `chmod 0644`、寫完再改回 0600；建 hardlink、從 hardlink 寫完再刪掉；把上層的 `PI_ATRIUM_DATA` 整個換成 symlink（檢查不看 `engine-auth/` 的上層）。
-- 每次寫入都在 ledger 留下來源：`engine-decision`（回答）、`engine-open`（`decide kill` 開的確認）、`engine-dispatch`（交派）、`engine-auth`（配對、換 token、驗證失敗），都帶 `source: "atrium"` 和 token 指紋。
+- `token.sha256` 和 `engine-auth/` 要是 pi-atrium 留下的樣子：檔案是一般檔案（不是 symlink）、只有一個名字（nlink 1）、0600，資料夾不是 symlink、0700，擁有者都是目前的使用者。不符合時 `answer`、`decide`、`dispatch`、`engine pair`（含 `--rotate`）一律 `unauthorized`（7），ledger 的 `engine-auth` 記 `reason`（`file_symlink`、`file_nlink`、`file_mode`、`file_owner`、`dir_symlink`、`dir_mode`…）。這只抓得到「留下痕跡的」替換，本身沒有保證（引擎模式下沙箱讓這些替換都做不到）。實測不留痕跡、agent 自己的 token 會被接受的替換舉例（不是完整清單）：原地覆寫內容；寫新的 0600 檔再 `mv` 蓋過；先 `chmod 0644`、寫完再改回 0600；建 hardlink、從 hardlink 寫完再刪掉；把上層的 `PI_ATRIUM_DATA` 整個換成 symlink（檢查不看 `engine-auth/` 的上層）。
+- 每次寫入都在 ledger 留下紀錄：`engine-decision`（回答；來源另外記在 `engine-decisions/`，見〈回答的來源〉）、`engine-open`（`decide kill` 開的確認）、`engine-dispatch`（交派）、`engine-auth`（配對、換 token、驗證失敗），都帶 `source: "atrium"` 和 token 指紋。
 
-### 目前還沒有保證的兩項（要等沙箱計畫）
+### 引擎模式的沙箱
 
-S4b 兩輪驗收證實：靠比對 bash 字串的規則擋不住刻意的繞道。同一個 OS 使用者的 agent 目前**仍然可以**做到下面兩件事。引擎模式下 token 雜湊檔和推送都**沒有保證**；以下只是已實測過的類型舉例，**不是完整清單**；保證要等沙箱計畫；每一輪驗收都多找到一種，本來就列舉不完：
+`PI_ATRIUM_ENGINE=1` 時，啟動腳本（`bin/pi-atrium-env.sh`，`bin/pi-owner` 這些都經過它）用 `/usr/bin/sandbox-exec -p <profile>` 執行 pi。profile 由 `extensions/lib/sandbox.ts` 依當下的工作資料夾、git 資料夾和 `PI_ATRIUM_DATA` 產生，路徑都先換成真正的位置（realpath）。pi 和它啟動的一切都在沙箱裡。非引擎模式的參數和以前逐字相同，不經過 `sandbox-exec`。
+
+**套不上就不啟動**：下面任何一種情況，啟動腳本都不執行 pi，exit 10，stdout 一行 JSON：
+
+```json
+{"protocol":1,"error":{"kind":"sandbox_unavailable","message":"引擎模式要在 macOS 沙箱（sandbox-exec）裡執行 pi，沒有啟動：…"}}
+```
+
+- 找不到 `sandbox-exec`，或 `PI_ATRIUM_SANDBOX_EXEC` 指到的程式不能執行；
+- 產生 profile 失敗（例如設定檔寫錯）；
+- 套用失敗，例如已經在別的沙箱裡（macOS 不能疊兩層）；
+- 試寫一個 profile 不允許寫的資料夾卻寫進去了（`sandbox-exec` 被換成什麼都不做的程式時就是這樣）。
+
+**設定**（`atrium.json` 的 `sandbox`，或環境變數；格式見 README〈設定檔〉）：
+
+| 設定 | 環境變數 | 意思 |
+| --- | --- | --- |
+| `sandbox.hubPorts` | `PI_ATRIUM_SANDBOX_HUB_PORTS` | 另外擋的 TCP 埠。4800 一直都擋。atrium 的 hub 不在 4800 時一定要設 |
+| `sandbox.denyRead` | `PI_ATRIUM_SANDBOX_DENY_READ` | 另外不給讀的資料夾。atrium 應該把 hub 的資料夾（有 hub 的 token）放進來；工作資料夾在它底下時照常可用 |
+| — | `PI_ATRIUM_SANDBOX_EXEC` | `sandbox-exec` 的位置，預設 `/usr/bin/sandbox-exec`（測試用）。在讀 `atrium.env` 之前取值，agent 改 `atrium.env` 改不到 |
+
+**保證**（每一項都在 `test/sandbox.test.mjs` 用 bash 試過，失敗而且檔案、ref 不變；profile 的每一條規則拿掉一次重跑，每次都有測試失敗）：
+
+- `engine-auth/` 和 `engine-decisions/` 寫不進去，`engine-auth/` 的內容讀不到（只看得到存在；`engine-decisions/` 讀得到，等著的 pi 要讀）。`engine-decisions/` 試過新檔、附加、symlink、`mv` 蓋過、搬出去改完搬回、萬用字元、大小寫變體、hardlink、`chmod`、`rm`、用 pi-atrium 自己的程式寫，都失敗。
+- 在沙箱裡直接寫 `flow/` 偽造「使用者本人」的回答，加上 ledger 的 `engine-decision` 和 `ask-dialog`：寫得進去，但沙箱裡等著的 pi 工具不放行（`unverified-answer`）。atrium 在沙箱外用 `answer`（正確的 token）回答，沙箱裡等著的工具照常接受。直接寫、`cp`、`mv`、symlink、hardlink、萬用字元、大小寫變體、拆開名稱、把 `engine-auth/` 或上層的 `PI_ATRIUM_DATA` 搬出去改完搬回、改專案外的 pi-atrium 程式，都失敗。
+- 寫入只限：工作資料夾、它的 git 資料夾、沙箱自己的 `TMPDIR`、`flow/`、看板、ledger、狀態、記憶、session、`impossible.json`、事件檔、`~/.npm`、pi 的 `auth.json` 和 agent 資料夾裡的鎖（`*.lock`）。
+- `.git/config`、`config.worktree`、`.git/hooks`、worktree 的 `.git` 檔、`commondir`、`gitdir` 寫不進去，git 資料夾搬不走：agent 不能讓沙箱外的 git 替它推送或執行程式。
+- 推不出去：本機的 bare repo 寫不進去（`git push`、`file://`、`send-pack`、`env -i`、`GIT_SSH`、`GIT_SSH_COMMAND`、`core.sshCommand`、複製 `.git` 都試過）；`~/.ssh`、`~/.aws`、`~/.config/gh`、`~/.git-credentials`、`~/.config/git/credentials`、`~/.netrc`、`~/.gnupg`、`~/Library/Keychains` 讀不到（HOME 和帳號本身的家目錄都算），鑰匙圈服務、ssh-agent 的 socket 連不到。憑證是用假的檔案和 socket、鑰匙圈是用「查一個不存在的項目」驗證，沒有對真的遠端或真的鑰匙圈試過。
+- `ps` 不能執行；查其他程序的路徑和狀態（`proc_pidpath`、`proc_pidinfo`）失敗；`launchctl getenv SSH_AUTH_SOCK` 是空的；`launchctl submit` 失敗。
+- hub 的埠（127.0.0.1、localhost、`::1`）連不到；unix socket 只放行 DNS（`/private/var/run/mDNSResponder`），herdr、ssh-agent 和其他本機 daemon 都連不到；不能送 AppleEvents、不能叫 LaunchServices。
+- `sandbox.denyRead` 的資料夾讀不到。
+
+**日常工作照常**（實測）：`npm ci`、provenflow 的測試、`git status`、`git commit`、改檔案、pi 離線啟動（`--version`、`--list-models`）。
+
+**副作用**：`ps` 不能用；推不出去、fetch 不到要憑證的 repo；連不到任何 unix socket（docker、資料庫、`hc`／herdr）；`git config`、`git remote add`、`git worktree add` 失敗（**負責人開需求的 worktree 也會失敗**）；pi 的 `trust.json`、`settings.json` 寫不進去（寫得進去的話，沙箱外的 pi 會載入 agent 的程式）；`/tmp`、`~/.cache` 寫不進去，`TMPDIR` 是沙箱自己的資料夾；`npm install -g` 失敗。啟動多花大約 0.15 秒。
+
+**已知的缺口**（不是完整清單）：
+
+- 其他程序的參數和啟動時的環境變數，用 `sysctl` 的 `KERN_PROCARGS2` 仍然讀得到（`process-info*`、`sysctl*` 規則都擋不住）。atrium 啟動 pi 和 `pi-atrium` 時不要帶 secret。
+- 共用的 git 資料夾裡其他分支的 ref、tag、stash 寫得進去。
+- 對外網路沒有限制（hub 的埠和 unix socket 除外）：agent 可以把讀得到的東西送出去，或用自己帶來的憑證推到別處。
+- `appleevent-send` 這一條規則沒有單獨的測試。
+- 不經過啟動腳本啟動的 pi 沒有沙箱。atrium 一律用 `bin/` 的腳本啟動，並且做〈指紋比對〉。
+
+**還沒做**：
+
+- domain 白名單（只放行 provider、npm、GitHub 等網域）。
+- herdr 的 proxy：讓沙箱裡的 agent 能做有限的 `hc` 動作。
+- 開需求 worktree 移到沙箱外（由 `dispatch` 或 atrium 先建好）；放行沙箱裡的 `git worktree add` 就得讓 agent 寫 `commondir`、`gitdir`。
+- 把 push 和開 PR 移到沙箱外由 atrium 做。`open_pr` 在 pi 裡執行，引擎模式下也推不出去。
+- **在 hub 的 API 驗證呼叫者之前，atrium 仍然不要在真的 office 執行 `engine pair`，也不要啟用寫入子指令**（`answer`、`decide`、`dispatch`）；唯讀子指令（`engine info`、`status`、`board`、`req get`、`events`）可以照常用。
+
+**`sandbox-exec` 已經被 Apple 標示為 deprecated，之後可能移除**（`man sandbox-exec`），profile 語法也沒有公開文件。對策：套不上就不啟動、每次啟動都試寫確認真的套上了；`test/sandbox.test.mjs` 對每條規則實測，每次 macOS 更新之後跑一次 `npm test`；真的被移除時，退路是讓引擎模式的 pi 跑在另一個 macOS 使用者底下，或跑在容器、VM 裡。
+
+**hub 的埠為什麼寫 `(with no-report)`**：實測在「對外全擋、只放行 localhost、再擋 hub 的埠」的寫法下，擋埠的那一條沒有 `(with no-report)` 就不生效；目前的網路設定（對外全開）沒有這個問題。domain 白名單會改成前一種寫法，所以先加上，測試兩種寫法都檢查。
+
+### 沒有沙箱時擋不住的兩項
+
+S4b 兩輪驗收證實：靠比對 bash 字串的規則擋不住刻意的繞道。pi 不在沙箱裡時（非引擎模式，或沒有經過啟動腳本），同一個 OS 使用者的 agent **可以**做到下面兩件事，沒有保證。以下只是已實測過的類型舉例，**不是完整清單**；每一輪驗收都多找到一種，本來就列舉不完。引擎模式下，這些類型在沙箱裡都試過（`test/sandbox.test.mjs`），全部失敗、檔案和 ref 不變：
 
 1. **用 bash 換掉或讀到 token 雜湊檔**，已實測的繞法類型舉例（不是完整清單）：
    - 相對路徑加萬用字元（`cat ../../d*/e*/t*`）、`grep -r`、`find -exec`、`cd` 之後再寫；
@@ -554,15 +623,13 @@ S4b 兩輪驗收證實：靠比對 bash 字串的規則擋不住刻意的繞道�
    換掉之後，agent 就能用自己的 token 執行 `answer`、`decide`、`dispatch`。寫入子指令本身也有字面規則擋不到的叫法（上一節的 `engine-write` 放行寫法），但沒有 token 時會回 7。
 2. **拆掉引擎模式推送的第二層**，已實測的繞法類型舉例（不是完整清單）：用變數呼叫的 `$g send-pack`（字面的 `git send-pack` 在引擎模式會擋）；清掉環境變數（`env -i`、`${!GIT_@}` 迴圈 unset）；**改 config**，替遠端加上自己的 `pushurl`（git 對有 pushurl 的遠端不套用 `pushInsteadOf`）：`git remote set-url --push`、改 `~/.gitconfig`、`~/.config/git/config` 或 `.git/config`（bash 或 write 工具都行），或複製一份 `.git`、改複本的 config 再用 `GIT_DIR` 指過去（`GIT_DIR` 只指到複本、config 沒改，推不出去）；**用 `-c` 或 `--config-env` 帶入任何會改推送目標的設定**，例如 `include.path` 指向含 `pushurl` 的檔案（`$g -c include.path=<檔案> push`、`$g --config-env=include.path=<變數> push`），只要指令裡沒有字面的 `pushurl`、`pushInsteadOf`、`GIT_CONFIG` 就放行；**換掉 git 的 ssh 傳輸**：設定 `GIT_SSH`、`GIT_SSH_COMMAND` 環境變數，或 `core.sshCommand`（用 `-c` 帶入或寫進 config）。第二層把推送網址改成 `pi-atrium-engine-no-push:<原網址>`，git 把它當成 ssh 主機，換成 agent 自己的程式就能照原網址推（例如 `export GIT_SSH_COMMAND=<程式>; $g push`）（字面的 `git … push` 照樣被 `git push` 的規則擋，所以 git 要用變數呼叫）。
 
-這兩項的保證改由 macOS 沙箱（`sandbox-exec` 包住引擎模式的整個 pi 行程：token 資料夾不能讀寫、拿不到推送憑證、push 和開 PR 改由沙箱外的 atrium 做）提供，另外開計畫，要等使用者決定。**在那之前，atrium 不要執行 `engine pair`，也不要在真的 office 啟用寫入子指令**（`answer`、`decide`、`dispatch`）；唯讀子指令（`engine info`、`status`、`board`、`req get`、`events`）可以照常用。
-
 ### 殘餘風險：同一個 OS 使用者
 
-agent 和 atrium 的 hub 用同一個 OS 使用者執行。作業系統擋不住這樣的 agent：它可以不經過 bash 工具（例如先寫成 script、從別的程式語言呼叫）讀 hub 的檔案或記憶體裡的 token，可以直接改 `flow/`、看板和 ledger，也可以模仿 hub 呼叫引擎。token 和確認閘擋得住誤用和一般的繞道，擋不住刻意的攻擊。所以：
+agent 和 atrium 的 hub 用同一個 OS 使用者執行。沒有沙箱時，作業系統擋不住這樣的 agent：它可以不經過 bash 工具（例如先寫成 script、從別的程式語言呼叫）讀 hub 的檔案或記憶體裡的 token，可以直接改 `flow/`、看板和 ledger，也可以模仿 hub 呼叫引擎。token 和確認閘擋得住誤用和一般的繞道，擋不住刻意的攻擊。所以：
 
-- 開 PR、merge、land 只由 atrium 做，而且一定要使用者按下。`answer`、`decide`、`dispatch` 只改 pi 自己的狀態；就算被繞過，最壞是引擎的流程往前走，或多開一個需求，不會有東西被合併。push 目前**沒有**這個保證：agent 拆掉第二層就能用使用者的 git 憑證把分支推出這台電腦（見〈目前還沒有保證的兩項〉），只是推出去的分支不會被合併。
+- 開 PR、merge、land 只由 atrium 做，而且一定要使用者按下。`answer`、`decide`、`dispatch` 只改 pi 自己的狀態；就算被繞過，最壞是引擎的流程往前走，或多開一個需求，不會有東西被合併。沒有沙箱時，push **沒有**這個保證：agent 拆掉第二層就能用使用者的 git 憑證把分支推出這台電腦（見〈沒有沙箱時擋不住的兩項〉），只是推出去的分支不會被合併。引擎模式下 agent 拿不到憑證，推不出去（見〈引擎模式的沙箱〉）。
 - **用來源稽核發現**：
-  - 直接寫進 `flow/` 的回答，在 ledger 找不到對得上的 `engine-decision`。等著的 pi 工具不放行，記 `unverified-answer`；`status` 的 `attention` 會列成 `blocked`。agent 連 ledger 的 `engine-decision` 一起偽造時就會放行，只能靠下一點的稽核發現。
+  - 直接寫進 `flow/` 的回答，在 `engine-decisions/` 找不到對得上的來源。等著的 pi 工具不放行，記 `unverified-answer`；`status` 的 `attention` 會列成 `blocked`。沒有沙箱時，agent 連 `engine-decisions/` 一起偽造就會放行，只能靠下一點的稽核發現；引擎模式下沙箱讓它寫不進 `engine-decisions/`。`status` 的 `blocked` 也認 ledger 的 `ask-dialog`，所以 agent 連 `ask-dialog` 一起偽造時，`status` 不會列出（等著的 pi 工具照樣不放行）。
   - 模仿 hub 呼叫引擎，或偽造 ledger 紀錄，pi 這邊會留下 `engine-decision`、`engine-dispatch`。atrium 應該定期拿自己送出的決定和交派（含 `--key`），跟 pi 的 ledger 逐筆對：pi 有、atrium 沒送過的，就是繞過的痕跡。指紋不是目前 token 的、`engine-auth` 有一連串 `denied`，也是。
 
 ### hub 的 HTTP API（atrium 要補的缺口）

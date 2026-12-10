@@ -1,6 +1,6 @@
 // Flows: per-project stages instead of the fixed staging -> prod path.
 import { execSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 
@@ -70,10 +70,21 @@ const check = (name, cond, extra = "") => {
 	if (!cond) failures++;
 };
 const log = (f) => (existsSync(f) ? readFileSync(f, "utf8") : "");
-/** hc sends are fire-and-forget: wait (up to 5 s) until the log has every text, then return whether it does. */
-async function logHas(f, ...texts) {
-	for (let i = 0; i < 50 && !texts.every((t) => log(f).includes(t)); i++) await new Promise((r) => setTimeout(r, 100));
-	return texts.every((t) => log(f).includes(t));
+const reports = () =>
+	readdirSync(`${HOME}/.pi/ledger`)
+		.filter((f) => f.endsWith(".jsonl"))
+		.flatMap((f) => readFileSync(`${HOME}/.pi/ledger/${f}`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)))
+		.filter((e) => e.type === "report");
+/**
+ * hc sends are fire-and-forget (lib/herdr.ts): the tool returns before hc has run. Wait for the event that hc is
+ * done, the ledger's `report` line hcSend writes when hc exits (or when it gives up on hc, after 90 s), then
+ * return whether the fake hc logged `hc send <to> …` with `text`. No fixed time: on a busy Mac the first run of
+ * a newly written hc alone can take 8 s or more (macOS checks a new executable first).
+ */
+async function sent(to, text) {
+	const done = () => reports().some((e) => e.to === to && e.text.includes(text));
+	for (const end = Date.now() + 100_000; !done() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 100));
+	return log(HCLOG).split("\n").some((l) => l.startsWith(`hc send ${to} `) && l.includes(text));
 }
 const board = (id) => JSON.parse(readFileSync(`${HOME}/.pi/board/shop/${id}.json`, "utf8"));
 
@@ -166,7 +177,7 @@ check("dispatcher: has stage_approve", d1.active.includes("stage_approve"));
 check("attention lists the stage waiting for the person", d1.results[0].text.includes("等你核准的關卡") && d1.results[0].text.includes("計畫"), d1.results[0].text);
 check("req_verify for a PR not opened is refused", d1.results[1].text.includes("PR 還沒開"), d1.results[1].text);
 check("stage_approve asks the person, shows the contract", d1.dialogs[0]?.title.includes("核准「計畫」") && d1.dialogs[0]?.message.includes("alpha.rb 存在"), JSON.stringify(d1.dialogs));
-check("approval recorded, owner told the next stage", board(id).stages?.["approve-1"] && board(id).stage?.id === "implement" && (await logHas(HCLOG, "hc send owner-shop", "下一個關卡：實作")), log(HCLOG));
+check("approval recorded, owner told the next stage", board(id).stages?.["approve-1"] && board(id).stage?.id === "implement" && (await sent("owner-shop", "下一個關卡：實作")), log(HCLOG));
 
 // 3. owner: worktree, implement, gate, hook, PR, merge --------------------------------------
 const o2 = await run(
@@ -208,7 +219,7 @@ check("gate stage runs the gate + checks, records evidence", o2.results[5].text.
 check("hook runs in the worktree with the requirement in its env", o2.results[6].text.includes("下一個關卡：開 prod PR") && log(HOOKOUT).trim() === `${id} hook-4`, o2.results[6].text + log(HOOKOUT));
 check("PR for an environment not in the flow is refused", o2.results[7].text.includes("沒有 staging"), o2.results[7].text);
 check("prod PR opened against main, per-stage size limit shown", o2.results[8].text.includes("已開 prod PR") && log(GHLOG).includes(`--base main --head req/${id}`) && o2.dialogs.some((d) => d.message.includes("上限 50 行")), o2.results[8].text + JSON.stringify(o2.dialogs));
-check("dispatcher told: done after merge", await logHas(HCLOG, "merge 之後就完成"), log(HCLOG));
+check("dispatcher told: done after merge", await sent("t1", "merge 之後就完成"), log(HCLOG));
 check("done refused while the PR is open", o2.results[9].text.includes("要 merge 之後"), o2.results[9].text);
 check("done after merge, every stage recorded", o2.results[10].text.includes("完成") && board(id).status === "done" && Object.keys(board(id).stages ?? {}).length === 6, o2.results[10].text + JSON.stringify(board(id).stages));
 

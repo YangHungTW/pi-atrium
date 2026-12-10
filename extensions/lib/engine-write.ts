@@ -6,10 +6,11 @@
  * - Only an open ask, and only the one the person saw: --expect is the ask's digest (provenflow askDigest).
  *   An ask answered or withdrawn since, a digest that differs: conflict, with the reason (and who answered).
  * - Only ask.answer, by the person. Nothing here answers for the host under a policy: that is only inside pi.
- * - The source first: an `engine-decision` ledger record (askId, choice, the token's fingerprint) is written,
- *   and read back, before the answer is committed. A pi tool waiting on the ask (lib/ask-bridge.ts) takes a
+ * - The source first: a line in <DATA>/engine-decisions (askId, choice, the token's fingerprint;
+ *   lib/engine-decisions.ts) is written, and read back, before the answer is committed; then an
+ *   `engine-decision` ledger record, a record only. A pi tool waiting on the ask (lib/ask-bridge.ts) takes a
  *   person's answer only with such a source; so an answer in the flow store never passes without one. When
- *   the commit then fails, the record stays with nothing answered (and `engine-decision-failed` after it).
+ *   the commit then fails, the source stays with nothing answered (and `engine-decision-failed` after it).
  * - What the answer does is done by the pi tool that waits on the ask (the same board and ledger as its
  *   dialog's yes). The one exception: a kill ask the front end opened itself (decide kill with no --expect)
  *   has no tool waiting; its yes kills the requirement here, through lib/kill.ts, as req_kill would.
@@ -26,6 +27,7 @@ import type { FlowStore } from "../../packages/provenflow/src/store.ts";
 import type { Actor, Ask, Command, ConfirmKind, FlowState } from "../../packages/provenflow/src/types.ts";
 import { APPROVE, awaitingChangedEvent, DENY } from "./ask-bridge.ts";
 import { ENGINE_DECISION, hasSource, waitedOn } from "./ask-view.ts";
+import { DecisionError, recordDecision } from "./engine-decisions.ts";
 import { isOpen, readReq } from "./board-store.ts";
 import { appendLedger, clock, getRole, LEDGER_DIR } from "./common.ts";
 import { config, engineMode } from "./config.ts";
@@ -82,8 +84,15 @@ export async function answer(askId: string, p: { choice?: string; note?: string;
 		if (!out.reply.ok) throw new WriteError("refused", `核心不接受這個回答：${out.reply.code}`, { askId, reason: out.reply.code });
 		const choice = p.choice ?? null;
 		if (!sourced) {
-			appendLedger({ type: ENGINE_DECISION, source: "atrium", fingerprint, askId, choice, ...(p.note !== undefined ? { note: p.note } : {}) });
-			if (!hasSource(askId, choice)) throw new WriteError("io", "ledger 寫不進去，沒有記下來源就不回答");
+			const note = p.note !== undefined ? { note: p.note } : {};
+			try {
+				recordDecision({ askId, choice, fingerprint, ...note });
+			} catch (e) {
+				appendLedger({ type: "engine-decision-failed", askId, choice, error: (e as Error).message });
+				throw new WriteError("io", e instanceof DecisionError ? e.message : `engine-decisions 寫不進去：${(e as Error).message}`);
+			}
+			if (!hasSource(askId, choice)) throw new WriteError("io", "engine-decisions 讀不回剛寫的來源，沒有回答");
+			appendLedger({ type: ENGINE_DECISION, source: "atrium", fingerprint, askId, choice, ...note });
 			sourced = true;
 		}
 		let done: Awaited<ReturnType<FlowStore["commit"]>>;

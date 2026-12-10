@@ -9,6 +9,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const PKG = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+/** Plain node: PATH, and TMPDIR so that a child writes where this process may (pi-atrium's engine sandbox allows no /tmp). */
+const PLAIN_ENV = { PATH: process.env.PATH ?? "", ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}) };
 
 /** A copy of the package with no node_modules anywhere above it. */
 function freshDir(prefix: string): string {
@@ -22,7 +24,7 @@ test("src/flow/ is there and boundary.test.ts fails on a broken file in it", () 
 	const tmp = freshDir("provenflow-flow-boundary-");
 	try {
 		for (const d of ["src", "test", "testkit"]) cpSync(join(PKG, d), join(tmp, d), { recursive: true });
-		const run = () => spawnSync(process.execPath, ["--test", join(tmp, "test", "boundary.test.ts")], { encoding: "utf8", env: { PATH: process.env.PATH ?? "" } });
+		const run = () => spawnSync(process.execPath, ["--test", join(tmp, "test", "boundary.test.ts")], { encoding: "utf8", env: PLAIN_ENV });
 		assert.equal(run().status, 0, "the copy passes as it is");
 		for (const bad of [
 			`import { createHash } from "node:crypto";\nexport const h = createHash;`,
@@ -65,7 +67,7 @@ test("a vendored copy of src/ runs the flow with plain node", () => {
 		cpSync(join(PKG, "src"), join(tmp, "vendor", "provenflow"), { recursive: true });
 		writeFileSync(join(tmp, "package.json"), `{ "type": "module" }\n`);
 		writeFileSync(join(tmp, "probe.mjs"), PROBE);
-		const r = spawnSync(process.execPath, ["probe.mjs"], { cwd: tmp, encoding: "utf8", env: { PATH: process.env.PATH ?? "" } });
+		const r = spawnSync(process.execPath, ["probe.mjs"], { cwd: tmp, encoding: "utf8", env: PLAIN_ENV });
 		assert.equal(r.status, 0, r.stderr);
 		assert.deepEqual(JSON.parse(r.stdout), {
 			same: true,

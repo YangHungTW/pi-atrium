@@ -218,8 +218,8 @@
           "properties": {
             "kind": {
               "type": "string",
-              "enum": ["usage", "not_found", "protocol", "unsupported", "config_missing", "unauthorized", "conflict", "refused", "io", "internal"],
-              "description": "usage (exit 2), not_found (3), protocol (4), unsupported (5), config_missing (6: PI_ATRIUM_ENV names a missing file), unauthorized (7: not paired, a wrong token or none), conflict (8: answer / decide, see reason), refused (9: the core refused the answer, see reason), io (1), internal (1). Kinds may be added within protocol 1: a caller counts one it does not know as internal."
+              "enum": ["usage", "not_found", "protocol", "unsupported", "config_missing", "unauthorized", "conflict", "refused", "sandbox_unavailable", "io", "internal"],
+              "description": "usage (exit 2), not_found (3), protocol (4), unsupported (5), config_missing (6: PI_ATRIUM_ENV names a missing file), unauthorized (7: not paired, a wrong token or none), conflict (8: answer / decide, see reason), refused (9: the core refused the answer, see reason), sandbox_unavailable (10: a launcher in engine mode could not run pi inside the macOS sandbox, so pi was not started), io (1), internal (1). Kinds may be added within protocol 1: a caller counts one it does not know as internal."
             },
             "message": { "type": "string" },
             "askId": { "type": "string", "description": "conflict, refused: the ask concerned (absent for no_open_ask)" },

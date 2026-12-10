@@ -707,7 +707,7 @@ await f2.exited;
 		show(ledger),
 	);
 	const kinds = SCHEMA.$defs.error.properties.error.properties.kind.enum ?? [];
-	check("schema: the error kinds include unauthorized, conflict, refused (and the old ones)", ["usage", "not_found", "protocol", "unsupported", "config_missing", "unauthorized", "conflict", "refused", "io", "internal"].every((k) => kinds.includes(k)), show(kinds));
+	check("schema: the error kinds include unauthorized, conflict, refused (and the old ones)", ["usage", "not_found", "protocol", "unsupported", "config_missing", "unauthorized", "conflict", "refused", "sandbox_unavailable", "io", "internal"].every((k) => kinds.includes(k)), show(kinds));
 	const doc = readFileSync(join(REPO, "docs/engine-protocol.md"), "utf8");
 	check("engine-protocol.md: the exit table has unauthorized 7, conflict 8, refused 9", /^\| `unauthorized` \| 7 \|/m.test(doc) && /^\| `conflict` \| 8 \|/m.test(doc) && /^\| `refused` \| 9 \|/m.test(doc));
 }
@@ -788,21 +788,23 @@ await f2.exited;
 		show(s.json.attention),
 	);
 
-	// answers: with a source (the dialog's ask-dialog, a token-checked engine-decision), and with none
+	// answers: with a source (the dialog's ask-dialog in the ledger, the engine interface's in engine-decisions), and with none
+	const { recordDecision } = await import("../extensions/lib/engine-decisions.ts");
 	const ledgerLine = (r) => appendFileSync(`${T}/ledger/2026-12.jsonl`, `${show({ ts: "2026-12-09T10:00:00.000Z", ...r })}\n`);
 	mkdirSync(`${T}/ledger`, { recursive: true });
 	ledgerLine({ type: "ask-dialog", askId: onReq, choice: "approve" });
 	await command("ask.answer", { kind: "person" }, { id: onReq, choice: "approve" });
-	ledgerLine({ type: "engine-decision", askId: onProject, choice: "approve" });
+	recordDecision({ askId: onProject, choice: "approve", fingerprint: "00000000" });
 	await command("ask.answer", { kind: "person" }, { id: onProject, choice: "approve" });
-	ledgerLine({ type: "engine-decision", askId: onEngine, choice: "a" }); // a source for another choice
+	recordDecision({ askId: onEngine, choice: "a", fingerprint: "00000000" }); // a source for another choice
+	ledgerLine({ type: "engine-decision", source: "atrium", askId: onEngine, choice: "b" }); // the ledger is a record, not a source
 	await command("ask.answer", { kind: "person" }, { id: onEngine, choice: "b" });
 	const hosted = (await command("ask.open", HOST, { kind: "open_pr", title: "開 staging PR", choices, subject: { project: "shop", req: "half-verified" }, autoPolicies: ["auto-staging-pr"] })).id;
 	await command("ask.autoAnswer", HOST, { id: hosted, choice: "approve", policy: "auto-staging-pr" });
 	const a = qcli("status");
 	const blocked = a.json?.attention.find((x) => x.kind === "blocked");
 	check(
-		"an answer by the person with no source (no ask-dialog, no engine-decision for that choice) is listed as blocked; answers with one, and the host's under a policy, are not",
+		"an answer by the person with no source (no ask-dialog, nothing in engine-decisions for that choice; an engine-decision in the ledger does not count) is listed as blocked; answers with one, and the host's under a policy, are not",
 		a.code === 0 && valid(a.json, "statusOutput").length === 0 &&
 			show(blocked?.items.filter((i) => i.detail.startsWith("來源不明的回答"))) ===
 				show([{ project: "_engine", id: "_engine", title: "要用哪個方案？", detail: `來源不明的回答：b（${onEngine}，2026-12-09T10:00:05.000Z）` }]),

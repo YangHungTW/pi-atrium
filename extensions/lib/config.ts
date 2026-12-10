@@ -16,6 +16,10 @@
  *     "shellEnv": {                                              what the bash tool's and `!` commands get (lib/shell-env.ts)
  *       "allow": []                  more variables (a name, or a prefix ending in *) on top of the built-in list;
  *                                    a name with KEY, TOKEN, SECRET, PASSWORD, CREDENTIAL or AUTH in it, or AWS_*, is refused
+ *     },
+ *     "sandbox": {                                               engine mode's sandbox (lib/sandbox.ts): only adds limits
+ *       "hubPorts": [],              more TCP ports the agents never reach, on top of the hub's 4800 (atrium's ATRIUM_PORT)
+ *       "denyRead": []               more folders they never read, e.g. atrium's hub folder (its own worktrees stay readable)
  *     }
  *   }
  *
@@ -65,6 +69,13 @@ export interface AtriumConfig {
 		/** Variables (a name, or a prefix ending in *) let through on top of the built-in list. */
 		allow: string[];
 	};
+	/** Engine mode's sandbox (lib/sandbox.ts). Both only add limits: 4800 and the built-in secrets stay. */
+	sandbox: {
+		/** TCP ports the sandbox never connects to, on top of 4800. */
+		hubPorts: number[];
+		/** Folders the sandbox never reads (atrium's hub folder). */
+		denyRead: string[];
+	};
 }
 
 export const DOUBLE_CONFIRM = ["prod", "all"] as const;
@@ -91,6 +102,8 @@ export const ENV_VARS = {
 	"confirm.autoStagingPr": "PI_ATRIUM_AUTO_STAGING_PR",
 	"confirm.doubleConfirm": "PI_ATRIUM_DOUBLE_CONFIRM",
 	"shellEnv.allow": "PI_ATRIUM_SHELL_ENV_ALLOW",
+	"sandbox.hubPorts": "PI_ATRIUM_SANDBOX_HUB_PORTS",
+	"sandbox.denyRead": "PI_ATRIUM_SANDBOX_DENY_READ",
 } as const;
 
 type Env = Record<string, string | undefined>;
@@ -141,6 +154,15 @@ export function engineAuthDir(env: Env = process.env): string {
 	return resolve(dataPath(undefined, "engine-auth", join(homedir(), ".pi", "engine-auth"), env));
 }
 
+/**
+ * Where the engine records the source of each answer it gives (answer, decide): <PI_ATRIUM_DATA>/engine-decisions,
+ * else ~/.pi/engine-decisions. Written only by bin/pi-atrium, outside the sandbox; inside it, read only
+ * (lib/sandbox.ts). lib/engine-decisions.ts.
+ */
+export function engineDecisionsDir(env: Env = process.env): string {
+	return resolve(dataPath(undefined, "engine-decisions", join(homedir(), ".pi", "engine-decisions"), env));
+}
+
 export function configFile(env: Env = process.env): string {
 	return dataPath(env.PI_ATRIUM_CONFIG, "atrium.json", join(homedir(), ".pi", "atrium.json"), env);
 }
@@ -155,6 +177,7 @@ export function defaults(env: Env = process.env): AtriumConfig {
 		herdr: { layout: null },
 		confirm: { gateCmdsWithPlan: true, autoStagingPr: true, doubleConfirm: "prod" },
 		shellEnv: { allow: [] },
+		sandbox: { hubPorts: [], denyRead: [] },
 	};
 }
 
@@ -210,14 +233,17 @@ type Fields = {
 	autoStagingPr?: boolean;
 	doubleConfirm?: DoubleConfirm;
 	shellAllow?: string[];
+	hubPorts?: number[];
+	denyRead?: string[];
 };
 
 const FIELDS: Record<string, readonly string[]> = {
-	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "confirm", "shellEnv"],
+	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "confirm", "shellEnv", "sandbox"],
 	backpressure: ["maxAwaiting", "remindAt"],
 	herdr: ["layout"],
 	confirm: ["gateCmdsWithPlan", "autoStagingPr", "doubleConfirm"],
 	shellEnv: ["allow"],
+	sandbox: ["hubPorts", "denyRead"],
 };
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -305,6 +331,20 @@ function parseFile(raw: unknown): Fields | { error: string } {
 			out.shellAllow = e.allow as string[];
 		}
 	}
+	if (raw.sandbox !== undefined) {
+		const b = raw.sandbox;
+		if (!isObject(b)) return { error: 'sandbox 要是物件，例如 { "hubPorts": [4801], "denyRead": ["~/atrium/data"] }' };
+		const bad2 = unknownFields(b, "sandbox");
+		if (bad2) return { error: bad2 };
+		if (b.hubPorts !== undefined) {
+			if (!Array.isArray(b.hubPorts) || !b.hubPorts.every(isPort)) return { error: "sandbox.hubPorts 要是埠號（1 到 65535 的整數）的陣列" };
+			out.hubPorts = b.hubPorts as number[];
+		}
+		if (b.denyRead !== undefined) {
+			if (!Array.isArray(b.denyRead) || !b.denyRead.every(isPath)) return { error: "sandbox.denyRead 要是資料夾路徑（/ 或 ~/ 開頭）的陣列" };
+			out.denyRead = b.denyRead as string[];
+		}
+	}
 	return out;
 }
 
@@ -370,6 +410,18 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 		if (why) errors.push(`${ENV_VARS["shellEnv.allow"]}=${allow} 不對：${why}`);
 		else out.shellAllow = list;
 	}
+	const ports = get(ENV_VARS["sandbox.hubPorts"]);
+	if (ports !== undefined) {
+		const list = ports.split(/[\s,:]+/).filter(Boolean);
+		if (list.every((x) => /^\d+$/.test(x) && isPort(Number(x)))) out.hubPorts = list.map(Number);
+		else errors.push(`${ENV_VARS["sandbox.hubPorts"]}=${ports} 不對：要是埠號（1 到 65535），用逗號或冒號分開`);
+	}
+	const deny = get(ENV_VARS["sandbox.denyRead"]);
+	if (deny !== undefined) {
+		const list = deny.split(":").filter(Boolean);
+		if (list.every(isPath)) out.denyRead = list;
+		else errors.push(`${ENV_VARS["sandbox.denyRead"]}=${deny} 不對：要是資料夾路徑（/ 或 ~/ 開頭），用冒號分開`);
+	}
 	return { fields: out, errors };
 }
 
@@ -385,10 +437,16 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.autoStagingPr !== undefined) c.confirm.autoStagingPr = p.autoStagingPr;
 	if (p.doubleConfirm !== undefined) c.confirm.doubleConfirm = p.doubleConfirm;
 	if (p.shellAllow !== undefined) c.shellEnv.allow = p.shellAllow;
+	if (p.hubPorts !== undefined) c.sandbox.hubPorts = p.hubPorts;
+	if (p.denyRead !== undefined) c.sandbox.denyRead = p.denyRead.map((x) => resolve(expand(x)));
 }
 
 function isDoubleConfirm(v: unknown): v is DoubleConfirm {
 	return (DOUBLE_CONFIRM as readonly unknown[]).includes(v);
+}
+
+function isPort(v: unknown): v is number {
+	return typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 65535;
 }
 
 function positiveInt(v: unknown): v is number {

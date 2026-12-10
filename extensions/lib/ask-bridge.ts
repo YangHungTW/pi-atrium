@@ -16,8 +16,10 @@
  * dialog and the store at once, the first to answer counts (a store answer dismisses the dialog through
  * its signal). The tool's signal aborting withdraws the ask (cancelled). An answer read from the store by
  * the person counts only with a source: this process's own dialog, or a token-checked command of the
- * engine interface (a ledger record `engine-decision` with the same askId and choice). Without one it is
- * not taken (ledger "unverified-answer"): the core does not check who is who, and an answer can be forged.
+ * engine interface (the same askId and choice in <DATA>/engine-decisions, lib/engine-decisions.ts, which the
+ * sandbox cannot write; an `engine-decision` record in the ledger does not count). An answer by the host
+ * under a policy counts only when this call says that policy holds (opts.auto). Anything else is not taken
+ * (ledger "unverified-answer"): the core does not check who is who, and the flow store can be written by hand.
  *
  * In engine mode each ask opened, answered or withdrawn also adds awaiting.changed to the engine's events.
  * An answer from this session's dialog leaves its source in the ledger (ASK_DIALOG, lib/ask-view.ts).
@@ -37,17 +39,18 @@
  * the same, decides the same, and the failure goes to the ledger (type "flow-ask-error").
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { initialState, step } from "../../packages/provenflow/src/step.ts";
 import type { FlowStore } from "../../packages/provenflow/src/store.ts";
 import type { Actor, Ask, Command, ConfirmKind, FlowState, Subject } from "../../packages/provenflow/src/types.ts";
-import { ASK_DIALOG, alive, askOwnersDir, ENGINE_DECISION, sourcesSinceFile } from "./ask-view.ts";
+import { ASK_DIALOG, alive, askOwnersDir, sourcesSinceFile } from "./ask-view.ts";
 import { awaitingNow } from "./board-store.ts";
-import { appendLedger, clock, LEDGER_DIR, STATE_DIR } from "./common.ts";
+import { appendLedger, clock, STATE_DIR } from "./common.ts";
 import { appendEvents } from "./events.ts";
 import { config, engineMode } from "./config.ts";
+import { decided as engineDecided } from "./engine-decisions.ts";
 import { FileStore } from "./flow-store.ts";
 
 /** The two choices of a confirm: its answer is one of them. */
@@ -178,7 +181,7 @@ async function waitBoth(ctx: ConfirmCtx, store: FlowStore, askId: string, since:
 		}
 		if (first.from === "store" && first.answer) {
 			const a = first.answer;
-			if (a.by.kind === "host" && a.policy) return { ok: a.choice === APPROVE, shown: false, askId, policy: a.policy, via: "store" };
+			if (a.by.kind === "host" && a.policy && a.policy === opts.auto) return { ok: a.choice === APPROVE, shown: false, askId, policy: a.policy, via: "store" };
 			if (a.by.kind === "person" && (answeredHere.has(askId) || engineDecided(askId, a.choice))) return { ok: a.choice === APPROVE, shown: true, askId, via: "store" };
 			appendLedger({ type: "unverified-answer", askId, choice: a.choice, by: a.by });
 			return { ok: false, shown: false, askId, ended: "unverified" };
@@ -223,28 +226,6 @@ async function lastSeqOf(store: FlowStore): Promise<number | undefined> {
 		return await store.lastSeq();
 	} catch {
 		return undefined;
-	}
-}
-
-/** Whether a token-checked engine command answered this ask so (ledger ENGINE_DECISION). */
-function engineDecided(askId: string, choice: string | null): boolean {
-	try {
-		return readdirSync(LEDGER_DIR)
-			.filter((f) => f.endsWith(".jsonl"))
-			.some((f) =>
-				readFileSync(join(LEDGER_DIR, f), "utf8")
-					.split("\n")
-					.some((l) => {
-						try {
-							const r = JSON.parse(l) as { type?: string; askId?: string; choice?: string };
-							return r.type === ENGINE_DECISION && r.askId === askId && r.choice === choice;
-						} catch {
-							return false;
-						}
-					}),
-			);
-	} catch {
-		return false;
 	}
 }
 

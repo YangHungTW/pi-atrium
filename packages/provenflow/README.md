@@ -321,6 +321,23 @@ pi-atrium 走核心的是這 7 處（S3 已完成）：board.ts 的 `open_pr`、
 
 共用的型別和 export 有變更時記在這裡，atrium 更新 vendor 時照這份調整。新的在前。
 
+### 沙箱 s4：回答的來源記在 `<DATA>/engine-decisions/`
+
+- 核心的型別、export 和 `step` 的行為都沒有變，atrium 更新 vendor 時不用調整。`docs/engine.schema.json` 和 `answer`、`decide` 的輸出也沒有變。
+- pi-atrium 的 `answer`、`decide` 先把回答的來源寫進 `<PI_ATRIUM_DATA>/engine-decisions/decisions.jsonl`（一行一筆：`ts`、`source: "atrium"`、`askId`、`choice`、`fingerprint`、`note`），讀回確認之後才寫 `flow/`。資料夾 0700、檔案 0600，跟 token 雜湊檔一樣檢查；狀態不對時回 `io`（1），不回答。ledger 照樣記 `engine-decision`，但只是紀錄。
+- 引擎模式下等著的 pi 工具和 `status` 的〈來源不明的回答〉只認 `engine-decisions/`。ledger 的 `engine-decision` 不再算來源；這一版之前用 `answer`、`decide` 回答的，現在在 `status` 列成 `blocked`。等著的 pi 工具也不再接受 `flow/` 裡別人寫的政策代答（`ask.autoAnswer`），除非它自己這次認定那個政策成立。
+- 引擎模式的沙箱裡 `engine-decisions/` 只能讀，所以沙箱裡的 agent 偽造得了 `flow/` 和 ledger，偽造不了來源。
+- atrium 要做的：用 `pi-atrium answer`、`decide` 回答（在沙箱外執行），不要自己寫 `flow/`。不用讀 `engine-decisions/`。
+- 細節見 pi-atrium 的 `docs/engine-protocol.md`〈answer〉的〈回答的來源〉。
+
+### 沙箱 s2：引擎模式的 pi 在 `sandbox-exec` 裡執行
+
+- 核心的型別、export 和 `step` 的行為都沒有變，atrium 更新 vendor 時不用調整。`test/flow-boundary.test.ts` 只改了子行程的環境（多傳 `TMPDIR`），讓它在沙箱裡也能跑。
+- pi-atrium 的啟動腳本在 `PI_ATRIUM_ENGINE=1` 時用 macOS 的沙箱執行 pi；套不上時不啟動，exit 10，stdout 是 `{"protocol":1,"error":{"kind":"sandbox_unavailable",…}}`。`docs/engine.schema.json` 的錯誤 `kind` 多了 `sandbox_unavailable`。
+- atrium 要做的：用 `bin/` 的腳本啟動 pi；hub 不在 4800 時設 `PI_ATRIUM_SANDBOX_HUB_PORTS`；把 hub 的資料夾放進 `PI_ATRIUM_SANDBOX_DENY_READ`；收到 exit 10 時告訴使用者原因，不要改用非引擎模式啟動。
+- 還沒做：domain 白名單、herdr 的 proxy、開 worktree 和推送移到沙箱外、回答的來源改由沙箱外寫。在那之前仍然不要在真的 office 執行 `engine pair` 和寫入子指令。
+- 細節見 pi-atrium 的 `docs/engine-protocol.md`〈引擎模式的沙箱〉。
+
 ### hook 方案 h2：`engine info` 回報配對 token 雜湊檔的指紋
 
 - 核心的型別、export 和 `step` 的行為都沒有變，atrium 更新 vendor 時不用調整。
@@ -328,7 +345,7 @@ pi-atrium 走核心的是這 7 處（S3 已完成）：board.ts 的 `open_pr`、
   - `fingerprint`：`token.sha256` 內容的前 8 個 hex 字元，等於 `sha256(token)` 的前 8 碼。token 是 64 個小寫 hex 字元，當成 UTF-8 文字算 sha256，跟 `engine pair` 輸出的 `fingerprint` 相同。沒有配對時是 `null`。
   - `fingerprintProblem`：`null`，或沒有回報指紋的原因（`file_symlink`、`file_nlink`、`file_mode`、`file_owner`、`dir_symlink`、`dir_mode`、`file_malformed`、`unreadable`…）。狀態不對時 `fingerprint` 一律是 `null`，不會回報看起來正常的指紋。
 - atrium 要做的：每次呼叫引擎前先跑 `engine info`，用記憶體裡的 token 算指紋來比對。對不上、`null`（已經配對過的 office），或 `fingerprintProblem` 不是 `null` 時，停止這個 office 並警示使用者。
-- 這是偵測，不是保證：agent 連 pi-atrium 的程式一起改，就能回報假的指紋；換掉雜湊檔之後、下一次比對之前也看不到。這要等沙箱計畫。
+- 這是偵測，不是保證：agent 連 pi-atrium 的程式一起改，就能回報假的指紋；換掉雜湊檔之後、下一次比對之前也看不到。pi-atrium 的引擎模式現在在沙箱裡執行，agent 改不到雜湊檔和專案外的程式，比對留著當沙箱失效時的警報（見下一則）。
 - 細節見 pi-atrium 的 `docs/engine-protocol.md`〈engine info〉〈指紋比對〉。
 
 ### S4b 第一批：先 land 寫入介面，R1 和推送的保證要等沙箱
@@ -337,7 +354,7 @@ pi-atrium 走核心的是這 7 處（S3 已完成）：board.ts 的 `open_pr`、
 - **atrium 先不要執行 `pi-atrium engine pair`，也不要在真的 office 啟用 `answer`、`decide`、`dispatch`**：引擎模式下 token 雜湊檔和推送都**沒有保證**；以下只是已實測過的類型舉例，**不是完整清單**；保證要等沙箱計畫。同一個 OS 使用者的 agent 目前仍然可以用 bash 換掉 token 雜湊檔（例如相對路徑加萬用字元、`ENGINE-AUTH` 大小寫變體、反斜線或空引號拆開名稱、`cp -R`／`rsync`／`tar` 改完蓋回、`mv` 上層資料夾），也可以拆掉引擎模式推送的第二層（例如 `$g send-pack`；`env -i`；改 config 替遠端加 `pushurl`：`git remote set-url --push`、`~/.gitconfig`、`.git/config`，或改複本的 config 再用 `GIT_DIR` 指過去；用 `-c` 或 `--config-env` 帶入會改推送目標的設定，例如 `include.path` 指向含 `pushurl` 的檔案；換掉 git 的 ssh 傳輸：`GIT_SSH`、`GIT_SSH_COMMAND`、`core.sshCommand`）。這些只是舉例，不是完整清單。bash 的規則只擋字面寫法，`pi-atrium --protocol 1 answer`、`PI-ATRIUM answer` 這類叫法也放行。這兩項的保證要等沙箱計畫（`sandbox-exec`）完成。唯讀子指令（`engine info`、`status`、`board`、`req get`、`events`）可以照常用。
 - 曾經加上的「照類別擋」的 bash 規則（S4b f1 的 `engine-data-reach`、`engine-data-link`，f2 的 `engine-env`、`engine-git-target`、`engine-git-config-file`、`engine-git-dir`）擋不住，又會多擋日常指令，這一批沒有收進來。工具（read、write、edit、grep、find、ls）跟著 symlink、不分大小寫比對的部分有收進來。
 - `token.sha256` 或 `engine-auth/` 被換成 symlink、多一個 hardlink、權限不對、擁有者不對時，寫入子指令和 `engine pair` 一律回 `unauthorized`（7），ledger 的 `engine-auth` 多一個 `reason`。這只抓得到留下痕跡的替換，沒有保證：例如原地覆寫、`mv` 新檔蓋過、`chmod` 時序、hardlink 寫完再刪、`PI_ATRIUM_DATA` 換成 symlink 都抓不到（不是完整清單；保證要等沙箱計畫）。
-- 細節見 pi-atrium 的 `docs/engine-protocol.md`〈R1（安全機制）〉〈目前還沒有保證的兩項〉。
+- 細節見 pi-atrium 的 `docs/engine-protocol.md`〈R1（安全機制）〉〈沒有沙箱時擋不住的兩項〉。
 
 ### S4b b2–b7：引擎的寫入介面（`engine pair`、`answer`、`decide`、`dispatch`）
 
