@@ -408,7 +408,7 @@ export default function board(pi: ExtensionAPI) {
 		description:
 			"Create the requirement's git worktree (branch req/<id> from the project's branchFrom) in herdr's worktree folder, so it also shows in Herdr App under the repo. Records it on the board. Returns the path; start the worker there. Safe to call again: returns the existing worktree.",
 		parameters: Type.Object({ id: Type.String({ description: "Requirement id (create it with req_update first)" }) }),
-		async execute(_id, params, _signal, _onUpdate, ctx) {
+		async execute(_id, params, signal, _onUpdate, ctx) {
 			if (role !== "owner" && role !== "solo") return text("只有專案負責人能建立需求的 worktree。");
 			const proj = await currentProject(ctx.cwd);
 			const r = readReq(proj.name, params.id);
@@ -461,19 +461,22 @@ export default function board(pi: ExtensionAPI) {
 			const hook = installMainGuard(proj.path, [from]);
 			appendLedger({ type: "main-guard", project: r.project, ok: hook.ok, message: hook.message });
 
-			// show it in Herdr App: an unnamed space nests under its repo (best effort)
-			let space = "";
-			if (process.env.HC_TERMINAL_ID) {
-				const s = await exec("herdr-app", ["do", "space.new", "--folder", path], { timeout: 15_000 }).catch(() => undefined);
-				space = s && s.code === 0 ? "，已在 Herdr App 開好 space" : "";
-			}
-
 			const now = clock().toISOString();
 			r.worktree = path;
 			r.updated = now;
 			r.history.push({ ts: now, status: r.status, note: `worktree：${path}（${r.branch}，從 ${start}）`, by: role });
 			writeReq(r);
 			appendLedger({ type: "worktree", project: r.project, id: r.id, path, from: start });
+
+			// show it in Herdr App: an unnamed space nests under its repo (best effort). Waited for until
+			// herdr-app ends (or the call is aborted), not a fixed time: on a busy Mac its start alone can take
+			// longer than any fixed limit, and a space made after we stopped waiting would go unreported. The
+			// worktree is on the board already, whatever happens here.
+			let space = "";
+			if (process.env.HC_TERMINAL_ID) {
+				const s = await exec("herdr-app", ["do", "space.new", "--folder", path], signal ? { signal } : {}).catch(() => undefined);
+				space = s && s.code === 0 && !s.killed ? "，已在 Herdr App 開好 space" : "";
+			}
 			return text(`已建立 worktree：${path}\n分支：${r.branch}（從 ${start}）${space}\n${hook.message}`);
 		},
 	});

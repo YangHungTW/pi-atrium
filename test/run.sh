@@ -9,7 +9,57 @@ cd "$ROOT"
 
 # not under /tmp: the permission gate allows /tmp, so tests there could not see "outside the project" writes
 WORK="$(mktemp -d "$ROOT/.test-work-XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+
+# Nothing outlives the run. The install and each lane run in a process group of their own (set -m), so a group
+# and everything started in it end together. Every group is ended on TERM, INT, HUP, on our own exit, and when
+# whoever started us is gone: `perl -e 'alarm 900; exec …' npm test` sends its SIGALRM to npm only, and
+# nothing tells us, so we look (abandoned). Only our own groups: never pkill or killall.
+PGIDS=()
+end_groups() {
+  [ "${#PGIDS[@]}" -gt 0 ] || return 0
+  local g left
+  for g in "${PGIDS[@]}"; do kill -TERM -- "-$g" 2>/dev/null || true; done
+  for _ in 1 2 3 4 5; do
+    left=0
+    for g in "${PGIDS[@]}"; do kill -0 -- "-$g" 2>/dev/null && left=1; done
+    [ "$left" = 0 ] && return 0
+    sleep 0.1
+  done
+  for g in "${PGIDS[@]}"; do kill -KILL -- "-$g" 2>/dev/null || true; done
+}
+trap 'end_groups; rm -rf "$WORK"' EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
+# who started us, up to launchd: when one of them is gone, we have been left behind
+ANCESTORS=""
+a=$PPID
+while [ -n "$a" ] && [ "$a" -gt 1 ]; do
+  ANCESTORS="$ANCESTORS${ANCESTORS:+,}$a"
+  a="$(ps -o ppid= -p "$a" | tr -d ' ')"
+done
+abandoned() {
+  [ -n "$ANCESTORS" ] || return 1
+  [ "$(ps -o pid= -p "$ANCESTORS" | wc -l | tr -d ' ')" != "$(tr ',' '\n' <<<"$ANCESTORS" | wc -l | tr -d ' ')" ]
+}
+# in_group CMD...: run CMD in a process group of its own, in the background (its pid is the group's id)
+in_group() {
+  set -m
+  "$@" &
+  PGIDS+=("$!")
+  set +m
+}
+# await PID: wait for it, watching for being left behind meanwhile; returns its exit status
+await() {
+  while kill -0 "$1" 2>/dev/null; do
+    if abandoned; then
+      echo "test/run.sh：啟動它的程序已經結束，停止所有測試" >&2
+      exit 143
+    fi
+    sleep 0.2
+  done
+  wait "$1"
+}
 export PIKIT_TEST_HOME="$WORK/home" PIKIT_TEST_TMP="$WORK/tmp"
 # WORK is inside this checkout: git in a test folder that is not a repo itself must not find this one (a
 # folder in it would count as a project's main checkout, lib/main-checkout.ts). Repos the tests make still work.
@@ -28,9 +78,13 @@ export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$ROOT/test/home-gua
 # node processes a command starts in a test are watched too.
 export PI_ATRIUM_SHELL_ENV_ALLOW="NODE_OPTIONS:PIKIT_*"
 
-if ! HOME="$PIKIT_TEST_HOME" PATH="$PIKIT_TEST_HOME/shim:$PATH" PI_ATRIUM_PROVIDER=amazon-bedrock AWS_PROFILE=test AWS_REGION=us-east-1 \
-  PI_OWNER_MODEL=test-owner PI_WORKER_MODEL=test-worker PI_ATRIUM_PROJECTS_ROOT="$PIKIT_TEST_TMP/projects" \
-  bash ./install.sh --yes --skip-herdr >"$WORK/install.log" 2>&1; then
+install_test_home() {
+  HOME="$PIKIT_TEST_HOME" PATH="$PIKIT_TEST_HOME/shim:$PATH" PI_ATRIUM_PROVIDER=amazon-bedrock AWS_PROFILE=test AWS_REGION=us-east-1 \
+    PI_OWNER_MODEL=test-owner PI_WORKER_MODEL=test-worker PI_ATRIUM_PROJECTS_ROOT="$PIKIT_TEST_TMP/projects" \
+    bash ./install.sh --yes --skip-herdr >"$WORK/install.log" 2>&1
+}
+in_group install_test_home
+if ! await "${PGIDS[${#PGIDS[@]} - 1]}"; then
   echo "install.sh 失敗：" >&2
   cat "$WORK/install.log" >&2
   exit 1
@@ -160,10 +214,10 @@ fi
 # `bash test/run.sh slow` (npm run test:slow) runs only the slow test left out of npm test (the gate):
 # install-elsewhere, a fresh clone installed from scratch (the install, not a security boundary). Every
 # plan's checker runs it.
-ORDER="rules config engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off worktree-only confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline"
+ORDER="rules config engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off worktree-only orphans confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline"
 LANES=(
   "sandbox security approvals"
-  "sandbox-rules rules config system-prompt shell-env"
+  "sandbox-rules rules config system-prompt shell-env orphans"
   "confirm-policy tasks worktree-only"
   "baseline sandbox-rest"
   "engine flow"
@@ -174,31 +228,40 @@ if [ "${1:-}" = slow ]; then
   ORDER="install-elsewhere"
   LANES=("install-elsewhere")
 fi
+# PIKIT_RUN_LANES="a b;c": only these, in these lanes (test/orphans.test.mjs runs a small run.sh this way)
+if [ -n "${PIKIT_RUN_LANES:-}" ]; then
+  IFS=';' read -r -a LANES <<<"$PIKIT_RUN_LANES"
+  ORDER="${PIKIT_RUN_LANES//;/ }"
+fi
+run_lane() {
+  local tests="$1" H="$2" t f t0
+  for t in $tests; do
+    f="${t//\//_}" # a test in a folder (fixtures/…): its files named without the slash
+    t0=$SECONDS
+    if HOME="$H" PIKIT_TEST_HOME="$H" PI_ATRIUM_CONFIG="$H/.pi/atrium.json" "$NODE_BIN" --experimental-strip-types --no-warnings "test/$t.test.mjs" >"$WORK/out-$f" 2>&1; then
+      echo 0 >"$WORK/rc-$f"
+    else
+      echo 1 >"$WORK/rc-$f"
+    fi
+    echo $((SECONDS - t0)) >"$WORK/sec-$f"
+    echo "  （${t} 跑完，$((SECONDS - t0)) 秒）" >&2
+  done
+}
 lane=0
 for tests in "${LANES[@]}"; do
   lane=$((lane + 1))
   H="$WORK/home-$lane"
   cp -R "$PIKIT_TEST_HOME" "$H"
-  (
-    for t in $tests; do
-      t0=$SECONDS
-      if HOME="$H" PIKIT_TEST_HOME="$H" PI_ATRIUM_CONFIG="$H/.pi/atrium.json" "$NODE_BIN" --experimental-strip-types --no-warnings "test/$t.test.mjs" >"$WORK/out-$t" 2>&1; then
-        echo 0 >"$WORK/rc-$t"
-      else
-        echo 1 >"$WORK/rc-$t"
-      fi
-      echo $((SECONDS - t0)) >"$WORK/sec-$t"
-      echo "  （${t} 跑完，$((SECONDS - t0)) 秒）" >&2
-    done
-  ) &
+  in_group run_lane "$tests" "$H"
 done
-wait
+for g in "${PGIDS[@]}"; do await "$g" || true; done
 
 for t in $ORDER; do
   printf '%-16s ' "$t"
-  out="$(cat "$WORK/out-$t" 2>/dev/null || echo "沒有執行")"
-  secs="$(cat "$WORK/sec-$t" 2>/dev/null || echo "?")"
-  if [ "$(cat "$WORK/rc-$t" 2>/dev/null)" = 0 ]; then
+  f="${t//\//_}"
+  out="$(cat "$WORK/out-$f" 2>/dev/null || echo "沒有執行")"
+  secs="$(cat "$WORK/sec-$f" 2>/dev/null || echo "?")"
+  if [ "$(cat "$WORK/rc-$f" 2>/dev/null)" = 0 ]; then
     n="$(grep -c '^PASS' <<<"$out" || true)"
     total=$((total + n))
     echo "$n passed (${secs}s)"
