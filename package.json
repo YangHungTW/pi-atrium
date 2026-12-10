@@ -17,6 +17,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p packages/provenflow/tsconfig.json && tsc -p packages/provenflow/tsconfig.test.json",
     "test": "node --test \"packages/provenflow/test/*.test.ts\" && bash test/run.sh",
+    "test:slow": "bash test/run.sh slow",
     "lint:sh": "shellcheck -x -S warning install.sh uninstall.sh bin/* test/run.sh scripts/*.sh"
   },
   "devDependencies": {

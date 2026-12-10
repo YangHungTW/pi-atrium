@@ -148,19 +148,29 @@ else
   fail=1
 fi
 
-# The tests run in lanes side by side (one after another took over 8 minutes). Not more lanes: the runs
-# mostly wait on macOS checking each program they start, and more at once only makes that queue longer.
+# The tests run in lanes side by side (one after another took over 8 minutes), the slowest (sandbox,
+# sandbox-rules, confirm-policy, baseline, engine) each in its own lane. Not many more lanes: the runs mostly
+# wait on macOS checking each program they start, and more at once only makes that queue longer.
 # Each lane has its own copy of the test HOME, so lanes share nothing (each test keeps to its own folder
 # under PIKIT_TEST_TMP). Within a lane, one after another as before (approvals uses the repo security makes).
 # Each test runs with HOME and the settings file in its lane's HOME.
+# `bash test/run.sh slow` (npm run test:slow) runs only the slow test left out of npm test (the gate):
+# install-elsewhere, a fresh clone installed from scratch (the install, not a security boundary). Every
+# plan's checker runs it.
+ORDER="rules config engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline"
 LANES=(
-  "sandbox"
-  "sandbox-rest sandbox-rules"
-  "confirm-policy verification tasks rules config system-prompt shell-env"
-  "baseline engine-guard security approvals"
-  "install-elsewhere engine"
-  "confirm-sites providers admin multi-project flow-store flow"
+  "sandbox security approvals"
+  "sandbox-rules rules config system-prompt shell-env"
+  "confirm-policy tasks"
+  "baseline sandbox-rest"
+  "engine flow"
+  "engine-guard confirm-sites admin flow-store"
+  "verification providers multi-project"
 )
+if [ "${1:-}" = slow ]; then
+  ORDER="install-elsewhere"
+  LANES=("install-elsewhere")
+fi
 lane=0
 for tests in "${LANES[@]}"; do
   lane=$((lane + 1))
@@ -181,7 +191,7 @@ for tests in "${LANES[@]}"; do
 done
 wait
 
-for t in rules config engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store install-elsewhere confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline; do
+for t in $ORDER; do
   printf '%-16s ' "$t"
   out="$(cat "$WORK/out-$t" 2>/dev/null || echo "沒有執行")"
   secs="$(cat "$WORK/sec-$t" 2>/dev/null || echo "?")"

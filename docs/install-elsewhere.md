@@ -1,6 +1,6 @@
 # 在另一台機器使用 pi-atrium
 
-這份文件說明怎麼在一台全新的機器上，從零開始把 pi-atrium 裝好、設定好、確認可以用，以及怎麼移除。步驟都由 [`scripts/verify-fresh-install.sh`](../scripts/verify-fresh-install.sh) 在暫存的 HOME 裡實際跑過，`npm test` 每次都會跑（見最後的〈自動驗證〉）。
+這份文件說明怎麼在一台全新的機器上，從零開始把 pi-atrium 裝好、設定好、確認可以用，以及怎麼移除。步驟都由 [`scripts/verify-fresh-install.sh`](../scripts/verify-fresh-install.sh) 在暫存的 HOME 裡實際跑過，`npm run test:slow` 每次都會跑（見最後的〈自動驗證〉）。
 
 ## 1. 前置需求
 

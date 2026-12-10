@@ -9,7 +9,7 @@
 #
 # pi is never installed globally: the install uses this checkout's node_modules/.bin/pi (run `npm ci`
 # here first). Nothing is downloaded. herdr is skipped (--skip-herdr).
-# Prints PASS / FAIL lines (npm test runs this through test/install-elsewhere.test.mjs); exits 1 on a FAIL.
+# Prints PASS / FAIL lines (npm run test:slow runs this through test/install-elsewhere.test.mjs); exits 1 on a FAIL.
 set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -573,7 +573,7 @@ done
 PI_BIN="$SRC/node_modules/.bin/pi"
 [ -e "$PI_BIN" ] || { echo "找不到 ${PI_BIN}：請先在這個 checkout 執行 npm ci" >&2; exit 1; }
 NODE_BIN="$(command -v node)"
-REAL_HOME="${PIKIT_REAL_HOME:-$HOME}" # npm test runs this with a test HOME; PIKIT_REAL_HOME is yours
+REAL_HOME="${PIKIT_REAL_HOME:-$HOME}" # npm run test:slow runs this with a test HOME; PIKIT_REAL_HOME is yours
 
 # what may change in your own home: listed (path, size, time, mode; never read) before and after
 if stat -c '%n' / >/dev/null 2>&1; then STAT=(stat -c '%n %s %Y %a'); else STAT=(stat -f '%N %z %m %p'); fi
@@ -602,7 +602,7 @@ git clone -q --no-hardlinks "$SRC" "$WORK/src" 2>"$WORK/clone.log" || { cat "$WO
 git -C "$WORK/src" checkout -q --detach "$HEAD_COMMIT" 2>/dev/null \
   || { git -C "$WORK/src" fetch -q "$SRC" "$HEAD_COMMIT" && git -C "$WORK/src" checkout -q --detach "$HEAD_COMMIT"; }
 check "git clone：取得的是這個 repo 的 HEAD（${HEAD_COMMIT:0:12}）" test "$(git -C "$WORK/src" rev-parse HEAD)" = "$HEAD_COMMIT"
-# what is not committed yet goes on top (npm test runs on a working tree): changes to tracked files,
+# what is not committed yet goes on top (npm run test:slow runs on a working tree): changes to tracked files,
 # then the new files git does not ignore
 if [ -n "$(git -C "$SRC" status --porcelain)" ]; then
   git -C "$SRC" diff --binary HEAD >"$WORK/local.diff"
