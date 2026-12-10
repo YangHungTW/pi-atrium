@@ -36,6 +36,7 @@ import {
 	ownerOf,
 	projectRoots,
 	QUICK_CMD_MS,
+	realPath,
 	type Role,
 	STATE_DIR,
 	slug,
@@ -55,7 +56,8 @@ import {
 	type Status,
 	writeReq,
 } from "./lib/board-store.ts";
-import { config } from "./lib/config.ts";
+import { config, engineMode } from "./lib/config.ts";
+import { checkoutOf, installMainGuard } from "./lib/main-checkout.ts";
 import type { ConfirmKind } from "../packages/provenflow/src/types.ts";
 import { confirmVia, markSourcesSince, withdrawOrphanAsks } from "./lib/ask-bridge.ts";
 import { autoApproved, isPlanStage, isProdPr, POLICY, type PolicyName, planWanted, SITE_POLICIES, secondConfirm } from "./lib/confirm-policy.ts";
@@ -421,6 +423,19 @@ export default function board(pi: ExtensionAPI) {
 			if (wait) return text(`還不能開始實作：${wait}`);
 			const from = project.config.branchFrom;
 			const path = join(herdrWorktreesRoot(), basename(proj.path), herdrBranchSlug(r.branch));
+			// Engine mode: pi runs in the sandbox, where `git worktree add` cannot write .git/worktrees/<name>
+			// (commondir, gitdir) nor the worktrees folder, and the hook cannot go in .git/hooks: the worktree is
+			// made outside first (atrium, or the person), and taken here once it is there on the right branch.
+			const there = engineMode() && existsSync(path) ? checkoutOf(path) : undefined;
+			if (there && !there.main && there.branch === r.branch && realPath(there.mainTop ?? "") === realPath(proj.path)) {
+				const now = clock().toISOString();
+				r.worktree = path;
+				r.updated = now;
+				r.history.push({ ts: now, status: r.status, note: `worktree：${path}（${r.branch}，沙箱外建好）`, by: role });
+				writeReq(r);
+				appendLedger({ type: "worktree", project: r.project, id: r.id, path, from: "outside" });
+				return text(`已記下沙箱外建好的 worktree：${path}\n分支：${r.branch}`);
+			}
 			if (existsSync(path)) return text(`${path} 已經存在但不是這個需求記錄的 worktree，請使用者確認後再處理。`);
 
 			const fetched = await exec("git", ["-C", proj.path, "fetch", "origin", from], { timeout: 120_000 });
@@ -431,9 +446,20 @@ export default function board(pi: ExtensionAPI) {
 				? ["-C", proj.path, "worktree", "add", path, r.branch]
 				: ["-C", proj.path, "worktree", "add", "--no-track", "-b", r.branch, path, start];
 			const res = await exec("git", add, { timeout: 600_000 });
-			if (res.code !== 0) return text(`git worktree add 失敗：${res.stdout}`);
+			if (res.code !== 0) {
+				if (engineMode()) {
+					return text(
+						`引擎模式：沙箱裡建不了 worktree（git 要寫 .git/worktrees/ 和沙箱外的 worktree 資料夾）。請 atrium 或使用者在沙箱外先建好：\n` +
+							`git -C ${proj.path} worktree add --no-track -b ${r.branch} ${path} ${start}\n建好後再呼叫 req_worktree，會記到看板。\n（git 的訊息：${(res.stderr || res.stdout).trim()}）`,
+					);
+				}
+				return text(`git worktree add 失敗：${res.stdout}`);
+			}
 
 			await excludeTaskDir(proj.path);
+			// the second line behind permission-gate: no commits on the main checkout's default branch
+			const hook = installMainGuard(proj.path, [from]);
+			appendLedger({ type: "main-guard", project: r.project, ok: hook.ok, message: hook.message });
 
 			// show it in Herdr App: an unnamed space nests under its repo (best effort)
 			let space = "";
@@ -448,7 +474,7 @@ export default function board(pi: ExtensionAPI) {
 			r.history.push({ ts: now, status: r.status, note: `worktree：${path}（${r.branch}，從 ${start}）`, by: role });
 			writeReq(r);
 			appendLedger({ type: "worktree", project: r.project, id: r.id, path, from: start });
-			return text(`已建立 worktree：${path}\n分支：${r.branch}（從 ${start}）${space}`);
+			return text(`已建立 worktree：${path}\n分支：${r.branch}（從 ${start}）${space}\n${hook.message}`);
 		},
 	});
 

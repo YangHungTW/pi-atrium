@@ -1,0 +1,277 @@
+// Development happens only in a requirement's worktree (extensions/roles.ts, extensions/dispatch.ts,
+// extensions/permission-gate.ts, extensions/lib/main-checkout.ts): the owner has no bash and starts worker and
+// reviewer with worker_start / reviewer_start in the worktree the board records; a worker anywhere else does
+// not start; nobody writes a main checkout (case and symlink variants too); the pre-commit hook refuses a
+// commit on the main checkout's main and keeps a hook that was there. All in temporary repos.
+import { execSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
+import { execReady } from "./exec-ready.mjs";
+
+const HOME = process.env.PIKIT_TEST_HOME;
+const TMP = process.env.PIKIT_TEST_TMP;
+const T = `${TMP}/worktree-only`;
+const ROOT = `${T}/projects`;
+const SHOP = `${ROOT}/shop`;
+const WEB = `${ROOT}/web`;
+const WTS = `${T}/herdr-worktrees`;
+const ID = "20261211-coupon";
+const WT = `${WTS}/shop/req-${ID}`;
+const HCLOG = `${T}/hc.log`;
+
+rmSync(T, { recursive: true, force: true });
+for (const d of ["atrium-state", "ledger", "board", "memory"]) rmSync(`${HOME}/.pi/${d}`, { recursive: true, force: true });
+mkdirSync(`${T}/bin`, { recursive: true });
+delete process.env.PI_ATRIUM_OFFICE;
+delete process.env.PI_ATRIUM_ENGINE;
+Object.assign(process.env, {
+	HOME,
+	PI_ATRIUM_HOME: `${HOME}/.pi/atrium`,
+	PI_ATRIUM_MEMORY: `${HOME}/.pi/memory`,
+	PI_ATRIUM_LEDGER: `${HOME}/.pi/ledger`,
+	PI_ATRIUM_STATE: `${HOME}/.pi/atrium-state`,
+	PI_ATRIUM_BOARD: `${HOME}/.pi/board`,
+	PI_ATRIUM_PROJECTS_ROOT: ROOT,
+	HERDR_APP_HOME: `${T}/herdr-app-home`,
+	PATH: `${T}/bin:${process.env.PATH}`,
+	GIT_AUTHOR_NAME: "t",
+	GIT_AUTHOR_EMAIL: "t@t",
+	GIT_COMMITTER_NAME: "t",
+	GIT_COMMITTER_EMAIL: "t@t",
+});
+// fake hc: nobody runs yet (get: not_found), run and send logged
+writeFileSync(
+	`${T}/bin/hc`,
+	`#!/bin/sh\necho "hc $*" >> ${HCLOG}\nif [ "$1" = get ]; then echo '{"error":{"kind":"not_found","message":"no terminal"}}' >&2; exit 3; fi\nexit 0\n`,
+);
+writeFileSync(`${T}/bin/herdr-app`, "#!/bin/sh\nexit 0\n");
+chmodSync(`${T}/bin/hc`, 0o755);
+chmodSync(`${T}/bin/herdr-app`, 0o755);
+mkdirSync(`${T}/herdr-app-home`, { recursive: true });
+writeFileSync(`${T}/herdr-app-home/settings.json`, JSON.stringify({ worktrees: { directory: WTS } }));
+await execReady(`${T}/bin/hc`, `${T}/bin/herdr-app`);
+
+const sh = (c, cwd) => execSync(c, { cwd, stdio: "pipe" }).toString();
+mkdirSync(`${T}/remotes`, { recursive: true });
+for (const [name, dir] of [["shop", SHOP], ["web", WEB]]) {
+	sh(`git init -q --bare -b main ${name}.git`, `${T}/remotes`);
+	mkdirSync(dir, { recursive: true });
+	sh(`git init -q -b main && git remote add origin ${T}/remotes/${name}.git`, dir);
+	writeFileSync(`${dir}/app.rb`, "puts 1\n");
+	sh("git add . && git commit -qm init && git push -q origin main", dir);
+}
+// web: a pre-commit hook of the person's own, which leaves a mark
+writeFileSync(`${WEB}/.git/hooks/pre-commit`, `#!/bin/sh\necho ran >> ${T}/web-hook-ran\n`);
+chmodSync(`${WEB}/.git/hooks/pre-commit`, 0o755);
+const WEB_HOOK = readFileSync(`${WEB}/.git/hooks/pre-commit`, "utf8");
+
+let failures = 0;
+const check = (name, cond, extra = "") => {
+	console.log(`${cond ? "PASS" : "FAIL"}  ${name}${cond ? "" : `  ${extra}`}`);
+	if (!cond) failures++;
+};
+const show = (x) => JSON.stringify(x);
+const log = (f) => (existsSync(f) ? readFileSync(f, "utf8") : "");
+const ledger = () =>
+	existsSync(`${HOME}/.pi/ledger`)
+		? readdirSync(`${HOME}/.pi/ledger`).flatMap((f) => readFileSync(`${HOME}/.pi/ledger/${f}`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)))
+		: [];
+const state = (repo) => sh("git rev-parse main; git status --porcelain --untracked-files=all", repo);
+const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
+
+async function run(role, cwd, steps, { env = {} } = {}) {
+	process.env.PI_ATRIUM_ROLE = role;
+	process.env.HC_TERMINAL_ID = "t1";
+	const saved = {};
+	for (const [k, v] of Object.entries(env)) {
+		saved[k] = process.env[k];
+		process.env[k] = v;
+	}
+	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+	let asked = 0;
+	faux.setResponses([...steps.map((s) => async () => (asked++, s)), fauxAssistantMessage("done")]);
+	const loader = new DefaultResourceLoader({ cwd, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider)] });
+	await loader.reload();
+	const { session } = await createAgentSession({ cwd, agentDir: `${HOME}/.pi/agent`, resourceLoader: loader, sessionManager: SessionManager.inMemory(), model: faux.getModel() });
+	await session.bindExtensions({});
+	const active = session.agent.state.tools.map((t) => t.name);
+	const params = Object.fromEntries(session.agent.state.tools.map((t) => [t.name, Object.keys(t.parameters?.properties ?? {})]));
+	const results = [];
+	session.subscribe((e) => {
+		if (e.type === "tool_execution_end") results.push({ isError: e.isError, text: show(e.result?.content ?? e.result) });
+	});
+	await session.prompt("go");
+	session.dispose();
+	for (const [k, v] of Object.entries(saved)) {
+		if (v === undefined) delete process.env[k];
+		else process.env[k] = v;
+	}
+	return { active, params, results, asked };
+}
+
+const shopBefore = state(SHOP);
+
+// 1. the owner: no bash; worker and reviewer only through the tools ----------------------------------------
+const o0 = await run("owner", SHOP, [call("worker_start", { id: ID })]);
+check(
+	"owner: no bash, edit; read, grep, find, ls, worker_start, reviewer_start, req_worktree; worker_start takes no folder",
+	!o0.active.includes("bash") &&
+		!o0.active.includes("edit") &&
+		["read", "grep", "find", "ls", "write", "worker_start", "reviewer_start", "req_worktree", "agent_send"].every((t) => o0.active.includes(t)) &&
+		show(o0.params.worker_start) === show(["id", "brief"]) &&
+		show(o0.params.reviewer_start) === show(["id", "brief"]),
+	`${o0.active} ${show(o0.params.worker_start)}`,
+);
+check("worker_start before the requirement exists / has a worktree: refused, nothing started", o0.results[0]?.isError && !log(HCLOG).includes("hc run"), show(o0.results));
+
+// 2. end to end: requirement -> owner -> req/<id> worktree -> worker commits ----------------------------
+const o1 = await run("owner", SHOP, [
+	call("req_update", { id: ID, status: "planning", title: "優惠券", note: "規劃" }),
+	call("req_define", { id: ID, goal: "優惠券", guardrails: [], done: ["有 coupon.rb"], checks: [], constraints: [] }),
+	call("worker_start", { id: ID }),
+	call("req_worktree", { id: ID }),
+	call("worker_start", { id: ID, brief: "先看 app.rb" }),
+	call("reviewer_start", { id: ID }),
+	call("bash", { command: `printf x >> ${SHOP}/app.rb` }),
+	call("write", { path: "app.rb", content: "owner wrote main" }),
+	call("write", { path: `.pi-task/req/${ID}/NOTES.md`, content: "ok" }),
+]);
+const runs = log(HCLOG).split("\n").filter((l) => l.startsWith("hc run "));
+const board = JSON.parse(readFileSync(`${HOME}/.pi/board/shop/${ID}.json`, "utf8"));
+check("worker_start without a worktree yet: refused, says req_worktree first", o1.results[2]?.isError && o1.results[2].text.includes("req_worktree"), show(o1.results[2]));
+check(
+	"worker_start / reviewer_start: cwd is the board's req worktree (req/<id>), pi-worker and pi-reviewer",
+	board.worktree === WT &&
+		runs.length === 2 &&
+		runs[0].startsWith(`hc run --bg --name w-${ID} --cwd ${WT} pi-worker `) &&
+		runs[0].includes(`${SHOP}/.pi-task/req/${ID}/REQ.md`) &&
+		log(HCLOG).includes("先看 app.rb") &&
+		runs[1].startsWith(`hc run --bg --name r-${ID} --cwd ${WT} pi-reviewer `) &&
+		sh("git branch --show-current", WT).trim() === `req/${ID}`,
+	`${show(o1.results.slice(3, 6))}\n${runs.join("\n")}`,
+);
+check(
+	"owner: bash refused, write into the main checkout refused, its own .pi-task/ allowed",
+	o1.results[6]?.isError && o1.results[7]?.isError && !o1.results[8]?.isError && readFileSync(`${SHOP}/app.rb`, "utf8") === "puts 1\n",
+	show(o1.results.slice(6)),
+);
+
+const w = await run("worker", WT, [
+	call("write", { path: "coupon.rb", content: "class Coupon; end\n" }),
+	call("bash", { command: "git add coupon.rb && git commit -qm 'Add coupon'" }),
+]);
+check("worker in its worktree: writes and commits", w.results.length === 2 && w.results.every((r) => !r.isError), show(w.results));
+const onBranch = sh(`git log --format=%s main..req/${ID}`, SHOP).trim();
+check(
+	"end to end: the change is only on req/<id>; main's HEAD and the main checkout's files unchanged",
+	onBranch === "Add coupon" && state(SHOP) === shopBefore && !existsSync(`${SHOP}/coupon.rb`) && sh("git ls-tree --name-only main", SHOP).trim() === "app.rb",
+	`${onBranch}\n${state(SHOP)}`,
+);
+
+// 3. a worker or reviewer anywhere else does not start ------------------------------------------------------
+sh(`git worktree add -q ${T}/feature -b feature`, SHOP);
+const wMain = await run("worker", SHOP, [call("write", { path: "x.rb", content: "x" }), call("bash", { command: "printf x >> app.rb" })]);
+const wOther = await run("worker", `${T}/feature`, [call("write", { path: "x.rb", content: "x" })]);
+const rMain = await run("reviewer", SHOP, [call("write", { path: ".pi-task/REVIEW.md", content: "x" })]);
+check(
+	"worker in the main checkout, worker in a worktree not on its req branch, reviewer in the main checkout: refused, the model is never asked, nothing written",
+	[wMain, wOther, rMain].every((r) => r.asked === 0 && r.results.length === 0) &&
+		!existsSync(`${SHOP}/x.rb`) &&
+		!existsSync(`${T}/feature/x.rb`) &&
+		ledger().filter((e) => e.rule === "not-req-worktree").length === 3,
+	show([wMain, wOther, rMain].map((r) => [r.asked, r.results])),
+);
+
+// 4. permission-gate: no write into a main checkout, whatever the spelling ----------------------------------
+symlinkSync(SHOP, `${T}/shop-link`);
+const UPPER = SHOP.replace(/\/projects\/shop$/, "/PROJECTS/SHOP");
+const g = await run("worker", WT, [
+	call("write", { path: `${SHOP}/a.rb`, content: "x" }),
+	call("write", { path: `${UPPER}/b.rb`, content: "x" }),
+	call("write", { path: `${T}/shop-link/c.rb`, content: "x" }),
+	call("edit", { path: `${T}/shop-link/app.rb`, edits: [{ oldText: "puts 1", newText: "puts 2" }] }),
+	call("bash", { command: `printf x >> ${UPPER}/app.rb` }),
+	call("bash", { command: `cd ${T}/shop-link && printf x >> app.rb` }),
+	call("bash", { command: `git -C ${SHOP} commit -qam x` }),
+	call("bash", { command: "git commit --no-verify -qm x" }),
+	call("bash", { command: `PI_ATRIUM_ALLOW_MAIN_COMMIT=1 git -C ${T}/shop-link commit -qm x` }),
+	call("bash", { command: `cat ${SHOP}/.pi-task/req/${ID}/REQ.md` }),
+]);
+check(
+	"permission-gate: write / edit / bash into the main checkout refused (plain, upper case, through a symlink, git -C, cd); hook bypasses refused",
+	g.results.slice(0, 9).every((r) => r.isError) && state(SHOP) === shopBefore && !["a.rb", "b.rb", "c.rb"].some((f) => existsSync(`${SHOP}/${f}`)),
+	show(g.results),
+);
+check("permission-gate: reading the main checkout (the contract) still works", !g.results[9]?.isError && g.results[9]?.text.includes("優惠券"), show(g.results[9]));
+const old = await run("worker", WT, [
+	call("bash", { command: "git push origin main" }),
+	call("write", { path: `${HOME}/.pi/board/shop/${ID}.json`, content: "{}" }),
+	call("write", { path: `${T}/outside.txt`, content: "x" }),
+	call("bash", { command: "hc keys t7 enter" }),
+]);
+check(
+	"old rules still hit: git push and hc keys blocked, the board self-protected, writing outside the project asks (blocked without UI)",
+	old.results.every((r) => r.isError) && old.results[0].text.includes("git push") && old.results[3].text.includes("按鍵") && !existsSync(`${T}/outside.txt`),
+	show(old.results),
+);
+
+// 5. the pre-commit hook ------------------------------------------------------------------------------------
+writeFileSync(`${SHOP}/main.txt`, "x");
+const onMain = spawnSync("git", ["-C", SHOP, "commit", "-q", "--allow-empty", "-m", "on main"], { encoding: "utf8" });
+check(
+	"pre-commit hook: `git -C <main checkout> commit` on main refused, says how to get past it on purpose",
+	onMain.status !== 0 && onMain.stderr.includes("PI_ATRIUM_ALLOW_MAIN_COMMIT") && state(SHOP).startsWith(shopBefore.split("\n")[0]),
+	onMain.stderr,
+);
+rmSync(`${SHOP}/main.txt`);
+
+const WEB_ID = "20261211-web";
+const ow = await run("owner", WEB, [
+	call("req_update", { id: WEB_ID, status: "planning", title: "web", note: "n" }),
+	call("req_define", { id: WEB_ID, goal: "g", guardrails: [], done: ["d"], checks: [], constraints: [] }),
+	call("req_worktree", { id: WEB_ID }),
+]);
+const webWt = `${WTS}/web/req-${WEB_ID}`;
+rmSync(`${T}/web-hook-ran`, { force: true });
+sh("git commit -q --allow-empty -m 'in the worktree'", webWt);
+const ranInWt = log(`${T}/web-hook-ran`);
+const webMain = spawnSync("git", ["-C", WEB, "commit", "-q", "--allow-empty", "-m", "on main"], { encoding: "utf8" });
+const webPast = spawnSync("git", ["-C", WEB, "commit", "-q", "--allow-empty", "-m", "on purpose"], { encoding: "utf8", env: { ...process.env, PI_ATRIUM_ALLOW_MAIN_COMMIT: "1" } });
+check(
+	"an existing pre-commit hook is kept: moved aside unchanged, still runs; main refused, PI_ATRIUM_ALLOW_MAIN_COMMIT=1 lets the person commit",
+	ow.results[2]?.text.includes("原本的 hook") &&
+		readFileSync(`${WEB}/.git/hooks/pre-commit.pi-atrium-chained`, "utf8") === WEB_HOOK &&
+		ranInWt === "ran\n" &&
+		webMain.status !== 0 &&
+		webPast.status === 0 &&
+		sh("git log -1 --format=%s main", WEB).trim() === "on purpose",
+	`${show(ow.results[2])} ${ranInWt} ${webMain.stderr} ${webPast.stderr}`,
+);
+
+const { installMainGuard } = await import("../extensions/lib/main-checkout.ts");
+sh("git init -q -b main husky && git -C husky config core.hooksPath .husky", T);
+const husky = installMainGuard(`${T}/husky`, ["main"]);
+check("a repo with core.hooksPath: nothing installed, and it says why", !husky.ok && husky.message.includes("core.hooksPath") && !existsSync(`${T}/husky/.git/hooks/pre-commit`), show(husky));
+
+// 6. engine mode: the worktree made outside the sandbox is taken, not made again ---------------------------
+const EID = "20261211-engine";
+const EWT = `${WTS}/shop/req-${EID}`;
+sh(`git worktree add -q --no-track -b req/${EID} ${EWT} main`, SHOP);
+const e = await run(
+	"owner",
+	SHOP,
+	[
+		call("req_update", { id: EID, status: "planning", title: "e", note: "n" }),
+		call("req_define", { id: EID, goal: "g", guardrails: [], done: ["d"], checks: [], constraints: [] }),
+		call("req_worktree", { id: EID }),
+	],
+	{ env: { PI_ATRIUM_ENGINE: "1", PI_ATRIUM_MANAGER: "0" } },
+);
+check(
+	"engine mode: req_worktree records the worktree made outside the sandbox",
+	e.results[2]?.text.includes("沙箱外建好") && JSON.parse(readFileSync(`${HOME}/.pi/board/shop/${EID}.json`, "utf8")).worktree === EWT,
+	show(e.results),
+);
+
+process.exit(failures ? 1 : 0);

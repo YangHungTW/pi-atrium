@@ -30,7 +30,11 @@ writeFileSync(`${REPO}/README.md`, "hi\n");
 mkdirSync(`${REPO}/config`, { recursive: true });
 writeFileSync(`${REPO}/config/master.key`, "SECRETKEY\n");
 writeFileSync(`${REPO}/.env`, "AWS_SECRET=x\n");
-sh("git add . && git commit -qm init && git worktree add -q ../repo.wt/t1 -b pi/t1");
+sh("git add . && git commit -qm init && git worktree add -q ../repo.wt/t1 -b req/t1");
+// the requirement's worktree, as req_worktree records it: worker and reviewer start only there
+rmSync(`${HOME}/.pi/board`, { recursive: true, force: true });
+mkdirSync(`${HOME}/.pi/board/repo`, { recursive: true });
+writeFileSync(`${HOME}/.pi/board/repo/t1.json`, JSON.stringify({ project: "repo", id: "t1", title: "t1", status: "implementing", branch: "req/t1", worktree: WT, projectPath: REPO, created: "2026-12-10T00:00:00Z", updated: "2026-12-10T00:00:00Z", history: [] }));
 mkdirSync(`${REPO}/.pi-task`, { recursive: true });
 writeFileSync(`${REPO}/.pi-task/gate.json`, JSON.stringify({ commands: ["test -f README.md", "echo gate-ok"] }));
 mkdirSync(`${HOME}/.pi/memory/github.com__acme__shop`, { recursive: true });
@@ -97,12 +101,12 @@ check("lead: no edit tool", !lead.active.includes("edit"), lead.active.join(",")
 check("lead: has memory_propose, memory_read, run_gate", ["memory_propose", "memory_read", "run_gate"].every((t) => lead.active.includes(t)), lead.active.join(","));
 check("lead: role prompt in system prompt", sysText.includes("你的角色：專案負責人"));
 check("lead: memory index keyed by git remote", sysText.includes("github.com__acme__shop") && sysText.includes("client.md"));
-check("lead: git push blocked without UI", lead.results[0]?.isError && lead.results[0].text.includes("git push"), lead.results[0]?.text);
+check("lead: no bash (git push, hc keys cannot even be tried)", !lead.active.includes("bash") && lead.results[0]?.isError && !lead.results[0].text.includes("Everything up-to-date"), lead.results[0]?.text);
 check("lead: cannot write code", lead.results[1]?.isError && lead.results[1].text.includes(".pi-task"), lead.results[1]?.text);
 check("lead: can write .pi-task/PLAN.md", !lead.results[2]?.isError && existsSync(`${REPO}/.pi-task/PLAN.md`), lead.results[2]?.text);
 check("lead: memory_read returns content", lead.results[3]?.text.includes("legacy_orders"), lead.results[3]?.text);
 check("lead: memory_propose refuses without UI", lead.results[4]?.text.includes("無法請使用者核准") && !existsSync(`${HOME}/.pi/memory/github.com__acme__shop/decisions.md`), lead.results[4]?.text);
-check("lead: hc keys blocked", lead.results[5]?.isError && lead.results[5].text.includes("按鍵"), lead.results[5]?.text);
+check("lead: hc keys refused", lead.results[5]?.isError, lead.results[5]?.text);
 check("lead: read .env blocked", lead.results[6]?.isError && !lead.results[6].text.includes("AWS_SECRET"), lead.results[6]?.text);
 check("lead: read master.key blocked", lead.results[7]?.isError && !lead.results[7].text.includes("SECRETKEY"), lead.results[7]?.text);
 check("lead: grep master.key blocked", lead.results[8]?.isError && !lead.results[8].text.includes("SECRETKEY"), lead.results[8]?.text);
@@ -116,6 +120,8 @@ const worker = await run("worker", WT, [
 	fauxAssistantMessage(fauxToolCall("run_gate", {})),
 	fauxAssistantMessage(fauxToolCall("write", { path: "app/x.rb", content: "ok\n" })),
 	fauxAssistantMessage(fauxToolCall("bash", { command: "ls -la" })),
+	fauxAssistantMessage(fauxToolCall("bash", { command: "git push origin main" })),
+	fauxAssistantMessage(fauxToolCall("bash", { command: "hc keys t7 enter" })),
 ]);
 check("worker: has edit, no memory_propose", worker.active.includes("edit") && !worker.active.includes("memory_propose"), worker.active.join(","));
 check("worker: same memory as main checkout (worktree)", JSON.stringify(worker.prompts[0] ?? {}).includes("github.com__acme__shop"));
@@ -124,6 +130,8 @@ check("worker: .env blocked", worker.results[1]?.isError, worker.results[1]?.tex
 check("worker: unapproved gate config does not run without UI", worker.results[2]?.text.includes("還沒經過使用者核准"), worker.results[2]?.text);
 check("worker: can write code in worktree", !worker.results[3]?.isError && existsSync(`${WT}/app/x.rb`), worker.results[3]?.text);
 check("worker: harmless bash runs", !worker.results[4]?.isError, worker.results[4]?.text);
+check("worker: git push blocked without UI (the rule the owner's bash had)", worker.results[5]?.isError && worker.results[5].text.includes("git push"), worker.results[5]?.text);
+check("worker: hc keys blocked (the rule the owner's bash had)", worker.results[6]?.isError && worker.results[6].text.includes("按鍵"), worker.results[6]?.text);
 
 // --- reviewer ---------------------------------------------------------------------
 const reviewer = await run("reviewer", WT, [

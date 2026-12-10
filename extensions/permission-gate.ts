@@ -9,16 +9,27 @@
  *   outright, with no dialog: not even the person's approval lets them through.
  * - Engine mode (PI_ATRIUM_ENGINE=1): the manager (dispatcher) does not run, and the agents' git cannot
  *   push (lib/engine-git.ts).
+ * - Dispatcher, owner, worker and reviewer never write a project's main checkout (lib/main-checkout.ts):
+ *   write / edit there are refused (the owner's own .pi-task/ excepted), and so is a bash command whose text
+ *   names a path there (realpath, any letter case) and writes, or tries a way past the pre-commit hook.
+ *   A command can build a path the text does not show: the hook is the second line.
  *
  * Every decision is written to the ledger.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, getRole, IMPOSSIBLE_FILE, isReallyWithin, isWithin, MEMORY_ROOT, PLUGINS_DIR, STATE_DIR } from "./lib/common.ts";
+import { join } from "node:path";
+import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, getRole, IMPOSSIBLE_FILE, isReallyWithin, isWithin, MEMORY_ROOT, PLUGINS_DIR, STATE_DIR, TASK_DIR } from "./lib/common.ts";
 import { engineAuthDir, managerEnabled } from "./lib/config.ts";
 import { blockAgentPush } from "./lib/engine-git.ts";
+import { bashWritesMain, HOOK_BYPASS, inMainCheckout } from "./lib/main-checkout.ts";
 import { BASH_RULES, flowStoreDir, isSecretPath } from "./lib/rules.ts";
 
 export { BASH_RULES, isSecretPath } from "./lib/rules.ts";
+
+/** The roles that develop only in a requirement's worktree; solo (pi on its own) and the admin are not held to it. */
+const WORKTREE_ROLES = new Set(["dispatcher", "owner", "worker", "reviewer"]);
+const MAIN_REASON = (main: string) =>
+	`不能改專案的主 checkout（${main}）。開發一律在需求的 worktree：負責人用 req_worktree 建好，再用 worker_start 派 worker（負責人只能寫自己的 .pi-task/）。`;
 
 async function ask(ctx: ExtensionContext, label: string, detail: string, rule: string): Promise<boolean> {
 	if (!ctx.hasUI) {
@@ -51,6 +62,17 @@ export default function permissionGate(pi: ExtensionAPI) {
 			if (denied) {
 				appendLedger({ type: "gate", rule: denied.id, decision: "blocked", detail: command.slice(0, 300) });
 				return { block: true, reason: `不允許：${denied.label}。這類動作只能由使用者或引擎執行，不能由 agent 執行，也不能核准。` };
+			}
+			if (WORKTREE_ROLES.has(getRole())) {
+				if (HOOK_BYPASS.test(command)) {
+					appendLedger({ type: "gate", rule: "hook-bypass", decision: "blocked", detail: command.slice(0, 300) });
+					return { block: true, reason: "不能繞過 pre-commit hook（--no-verify、-n、core.hooksPath、PI_ATRIUM_ALLOW_MAIN_COMMIT）。" };
+				}
+				const main = bashWritesMain(command, ctx.cwd);
+				if (main) {
+					appendLedger({ type: "gate", rule: "main-checkout", decision: "blocked", detail: command.slice(0, 300) });
+					return { block: true, reason: MAIN_REASON(main) };
+				}
 			}
 			const hit = BASH_RULES.find((r) => r.pattern.test(command));
 			if (!hit) return undefined;
@@ -93,6 +115,13 @@ export default function permissionGate(pi: ExtensionAPI) {
 			) {
 				appendLedger({ type: "gate", rule: "self-protect", decision: "blocked", detail: target });
 				return { block: true, reason: "pi-atrium 本身、外掛、核准紀錄、需求看板、確認紀錄（flow/）和引擎的 token（engine-auth）不能由 agent 直接修改（看板請用 req_update）。" };
+			}
+			if (WORKTREE_ROLES.has(getRole())) {
+				const main = inMainCheckout(target, ctx.cwd);
+				if (main && !(getRole() === "owner" && isReallyWithin(target, join(main, TASK_DIR)))) {
+					appendLedger({ type: "gate", rule: "main-checkout", decision: "blocked", detail: target });
+					return { block: true, reason: MAIN_REASON(main) };
+				}
 			}
 			if (isReallyWithin(target, MEMORY_ROOT)) {
 				appendLedger({ type: "gate", rule: "memory-direct", decision: "blocked", detail: target });

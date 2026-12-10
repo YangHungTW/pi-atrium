@@ -4,7 +4,11 @@
  * - Active tools per role.
  * - Appends roles/<role>.md to the system prompt.
  * - Dispatcher only reads and hands on: no bash, edit or write; read, grep, find, ls and the dispatch tools
- *   (extensions/dispatch.ts). Owner and reviewer may only `write` inside .pi-task/.
+ *   (extensions/dispatch.ts). The owner has no bash either: read tools, `write` inside .pi-task/ only, and
+ *   worker_start / reviewer_start, which start them in the requirement's worktree. Reviewer: `write` inside
+ *   .pi-task/ only.
+ * - Worker and reviewer start only in a requirement's worktree (not a main checkout, on its req/<id> branch,
+ *   as the board has it). Anywhere else: nothing they are asked reaches the model, every tool is refused.
  * - Dispatcher and owner: herdr reports (`<hc from=...>`) that arrive while busy are
  *   queued as follow-ups instead of steering the current turn.
  */
@@ -12,7 +16,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { getRole, isTaskPath, type Role, TASK_DIR } from "./lib/common.ts";
+import { appendLedger, getRole, isTaskPath, realPath, type Role, TASK_DIR } from "./lib/common.ts";
+import { listReqs } from "./lib/board-store.ts";
+import { checkoutOf } from "./lib/main-checkout.ts";
 import { loadConfig } from "./lib/config.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -39,6 +45,8 @@ const ATRIUM_TOOLS = [
 	"owner_dispatch",
 	"agent_send",
 	"terminals",
+	"worker_start",
+	"reviewer_start",
 ];
 
 /** pi's own tools that only read: all the dispatcher has besides the dispatch tools. */
@@ -66,9 +74,25 @@ const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean
 		readOnly: true,
 	},
 	owner: {
-		kit: ["board", "req_update", "req_define", "req_worktree", "open_pr", "stage_done", "memory_read", "memory_propose", "run_gate", "impossible"],
+		kit: [
+			"board",
+			"req_update",
+			"req_define",
+			"req_worktree",
+			"worker_start",
+			"reviewer_start",
+			"agent_send",
+			"terminals",
+			"open_pr",
+			"stage_done",
+			"memory_read",
+			"memory_propose",
+			"run_gate",
+			"impossible",
+		],
 		noEdit: true,
 		noWrite: false,
+		readOnly: true,
 	},
 	worker: { kit: ["memory_read", "run_gate"], noEdit: false, noWrite: false },
 	reviewer: { kit: ["memory_read", "run_gate"], noEdit: true, noWrite: false },
@@ -86,6 +110,22 @@ const LABEL: Record<Role, string> = {
 	solo: "SOLO",
 };
 
+/**
+ * Why a worker or reviewer may not work in `cwd`, or undefined when it is a requirement's worktree: a linked
+ * worktree (not a main checkout), on a req/ branch, recorded on the board as that requirement's worktree.
+ */
+export function notReqWorktree(cwd: string): string | undefined {
+	const c = checkoutOf(cwd);
+	if (!c) return `${cwd} 不是 git repo。`;
+	if (c.main) return `${c.top} 是專案的主 checkout，不是需求的 worktree。`;
+	if (!c.branch.startsWith("req/")) return `${c.top} 目前的分支是 ${c.branch || "（detached）"}，不是需求的 req/<id> 分支。`;
+	const top = realPath(c.top);
+	const r = listReqs().find((x) => x.worktree && realPath(x.worktree) === top);
+	if (!r) return `看板上沒有哪個需求的 worktree 是 ${c.top}。`;
+	if (r.branch !== c.branch) return `${c.top} 是需求 ${r.project}/${r.id} 的 worktree，但目前的分支是 ${c.branch}，不是 ${r.branch}。`;
+	return undefined;
+}
+
 function loadRolePrompt(role: Role): string {
 	if (role === "solo") return "";
 	const file = join(here, "..", "roles", `${role}.md`);
@@ -95,8 +135,20 @@ function loadRolePrompt(role: Role): string {
 export default function roles(pi: ExtensionAPI) {
 	const role = getRole();
 	const rolePrompt = loadRolePrompt(role);
+	/** Set at session start for a worker or reviewer outside its requirement's worktree. */
+	let refused: string | undefined;
 
 	pi.on("session_start", async (_event, ctx) => {
+		if (role === "worker" || role === "reviewer") {
+			const why = notReqWorktree(ctx.cwd);
+			if (why) {
+				refused = `${LABEL[role]} 只在需求的 worktree 裡工作，不啟動：${why}請負責人用 ${role === "worker" ? "worker_start" : "reviewer_start"} 重新開。`;
+				appendLedger({ type: "gate", rule: "not-req-worktree", decision: "blocked", detail: `${role} ${ctx.cwd}` });
+				try {
+					if (ctx.hasUI) ctx.ui.notify(refused, "error");
+				} catch {}
+			}
+		}
 		// Restrictions first: nothing below may prevent them from applying.
 		if (role !== "solo") {
 			const available = new Set(pi.getAllTools().map((t) => t.name));
@@ -129,6 +181,7 @@ export default function roles(pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
+		if (refused) return { block: true, reason: refused };
 		if (role === "solo" || role === "worker" || role === "assistant" || role === "admin") {
 			if (role !== "solo" && ATRIUM_TOOLS.includes(event.toolName) && !ROLE_TOOLS[role].kit.includes(event.toolName)) {
 				return { block: true, reason: `${LABEL[role]} 不能使用 ${event.toolName}。` };
@@ -141,6 +194,9 @@ export default function roles(pi: ExtensionAPI) {
 		// a second lock: the tool is not active for it either (session_start)
 		if (role === "dispatcher" && event.toolName === "bash") {
 			return { block: true, reason: "總管不執行指令。專案的事用 owner_dispatch 交給負責人，不屬於任何專案的事用 task_start。" };
+		}
+		if (role === "owner" && event.toolName === "bash") {
+			return { block: true, reason: "負責人不執行指令：建 worktree 用 req_worktree，派工用 worker_start、reviewer_start，跑閘門用 run_gate。" };
 		}
 		if (role === "owner" && event.toolName === "bash" && /\bgit\s+worktree\s+add\b/.test(String((event.input as { command?: unknown }).command ?? ""))) {
 			return { block: true, reason: "請用 req_worktree 建立需求的 worktree，位置和分支才會一致，也會記錄到看板。" };
@@ -161,7 +217,13 @@ export default function roles(pi: ExtensionAPI) {
 		return undefined;
 	});
 
-	pi.on("input", async (event) => {
+	pi.on("input", async (event, ctx) => {
+		if (refused) {
+			try {
+				if (ctx.hasUI) ctx.ui.notify(refused, "error");
+			} catch {}
+			return { action: "handled" };
+		}
 		if (role !== "dispatcher" && role !== "owner") return { action: "continue" };
 		if (event.source === "extension") return { action: "continue" };
 		if (event.streamingBehavior !== "steer") return { action: "continue" };

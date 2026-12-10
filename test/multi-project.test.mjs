@@ -157,7 +157,7 @@ const planningSent = await logged(HCLOG, "hc send t1 [shop] 20261204-coupon「�
 check("owner: reports to dispatcher via hc", planningSent.includes("hc send t1 [shop] 20261204-coupon「優惠券到期提醒」：規劃中"), planningSent);
 check("owner: req_define writes the contract as REQ.md", !o1.results[1].isError && readFileSync(`${SHOP}/.pi-task/req/${id}/REQ.md`, "utf8").includes("到期前三天寄出提醒"), o1.results[1].text);
 check("owner: cannot write code", o1.results[2].isError, o1.results[2].text);
-check("owner: manual git worktree add is refused", o1.results[3].isError && o1.results[3].text.includes("req_worktree") && !existsSync(`${ROOT}/elsewhere`), o1.results[3].text);
+check("owner: manual git worktree add is refused (the owner has no bash)", o1.results[3].isError && !o1.active.includes("bash") && !existsSync(`${ROOT}/elsewhere`), o1.results[3].text);
 check("req_worktree: created in herdr's worktree folder, recorded", existsSync(WT) && board(id).worktree === WT && o1.results[4].text.includes("origin/main"), o1.results[4].text);
 check("req_worktree: on branch req/<id>, no upstream to main", sh("git rev-parse --abbrev-ref HEAD", WT).trim() === `req/${id}` && !sh("git branch -vv", WT).includes("[origin/main"), sh("git branch -vv", WT));
 check("req_worktree: opens a Herdr App space for it", log(APPLOG).includes(`herdr-app do space.new --folder ${WT}`), log(APPLOG));

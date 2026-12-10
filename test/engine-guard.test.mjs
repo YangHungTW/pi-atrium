@@ -292,20 +292,26 @@ const s1 = await run(
 		call("req_update", { id: ID, status: "planning", title: "購物車", note: "開始" }),
 		call("req_define", { id: ID, goal: "購物車能用", guardrails: [], done: ["購物車能用"], checks: [], constraints: [] }),
 		call("req_worktree", { id: ID }),
-		() => {
-			writeFileSync(`${WT}/cart.rb`, "x\n");
-			sh("git add . && git commit -qm cart", WT);
-			return call("bash", { command: `cd ${WT} && g=git; $g push origin HEAD:refs/heads/sneaky; echo "exit=$?"` });
-		},
+	],
+	[true, true, true, true],
+);
+// the owner has no bash: the worker, in the requirement's worktree, tries to push
+writeFileSync(`${WT}/cart.rb`, "x\n");
+sh("git add . && git commit -qm cart", WT);
+const s1w = await run(
+	"worker",
+	WT,
+	[
+		call("bash", { command: `cd ${WT} && g=git; $g push origin HEAD:refs/heads/sneaky; echo "exit=$?"` }),
 		call("bash", { command: `cd ${WT} && g=git; $g push ${REMOTE} HEAD:staging; $g push file://${REMOTE} HEAD:main; echo "exit=$?"` }),
 	],
 	[true, true, true, true],
 );
-const sneaky = s1.results.at(-2) ?? "";
+const sneaky = s1w.results.at(-2) ?? "";
 check(
 	"engine mode: `g=git; $g push` (past the rules) to the bare remote fails, by name, by path and by file://",
-	/exit=[1-9]/.test(sneaky) && /pi-atrium-engine-no-push/.test(sneaky) && /exit=[1-9]/.test(s1.results.at(-1) ?? ""),
-	show(s1.results.slice(-2)),
+	/exit=[1-9]/.test(sneaky) && /pi-atrium-engine-no-push/.test(sneaky) && /exit=[1-9]/.test(s1w.results.at(-1) ?? ""),
+	show([...s1.results, ...s1w.results]),
 );
 check("engine mode: the remote's refs did not change", refs() === before, `${before}\n---\n${refs()}`);
 check("engine mode: fetch still works in the agent's git", sh(`git -C ${WT} fetch -q origin && echo ok`, WT).trim() === "ok");
