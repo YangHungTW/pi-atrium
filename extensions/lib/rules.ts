@@ -150,7 +150,7 @@ function gitPushesAt(words: string[], at: number): boolean {
 const isGit = (word: string) => word.split("/").at(-1) === "git";
 
 /** Where the program of a simple command is: after variable assignments and RUNNERS (env's own options too). */
-function programAt(words: string[]): number {
+export function programAt(words: string[]): number {
 	let i = 0;
 	for (let env = false; i < words.length; i++) {
 		const w = words[i]!;
