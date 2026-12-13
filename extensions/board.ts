@@ -70,6 +70,7 @@ import { approveFlow, blockedBy, completeStage, isStageDone, pointTo, renderFlow
 import { type LoadedProject, loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
 import { callProvider, type ProviderSetting, resolveProvider } from "./lib/providers.ts";
 import { BASH_RULES } from "./lib/rules.ts";
+import { describeShared, shareIgnoredFiles } from "./lib/worktree-files.ts";
 
 // --- tools -----------------------------------------------------------------------
 
@@ -460,6 +461,11 @@ export default function board(pi: ExtensionAPI) {
 			// the second line behind permission-gate: no commits on the main checkout's default branch
 			const hook = installMainGuard(proj.path, [from]);
 			appendLedger({ type: "main-guard", project: r.project, ok: hook.ok, message: hook.message });
+			// gitignored files the project's tests need (.env…): put in place here, so no agent copies them by hand
+			const files = project.config.worktreeFiles;
+			const shared = files ? shareIgnoredFiles(proj.path, path, files) : undefined;
+			if (shared) appendLedger({ type: "worktree-files", project: r.project, id: r.id, ...shared });
+			const sharedLine = shared ? describeShared(shared) : "";
 
 			const now = clock().toISOString();
 			r.worktree = path;
@@ -477,7 +483,7 @@ export default function board(pi: ExtensionAPI) {
 				const s = await exec("herdr-app", ["do", "space.new", "--folder", path], signal ? { signal } : {}).catch(() => undefined);
 				space = s && s.code === 0 && !s.killed ? "，已在 Herdr App 開好 space" : "";
 			}
-			return text(`已建立 worktree：${path}\n分支：${r.branch}（從 ${start}）${space}\n${hook.message}`);
+			return text(`已建立 worktree：${path}\n分支：${r.branch}（從 ${start}）${space}\n${hook.message}${sharedLine ? `\n${sharedLine}` : ""}`);
 		},
 	});
 

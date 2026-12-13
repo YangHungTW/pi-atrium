@@ -88,6 +88,7 @@ worker 認真嘗試後還是做不到（不是規格不清，是能力不夠）�
     "prLimit": { "maxLines": 400, "maxFiles": 20 }
   }
   ```
+  新 worktree 跑測試需要的 gitignore 檔案（例如 `.env`），問使用者後寫進 `"worktreeFiles": { "copy": [".env"] }`，`req_worktree` 會從主 checkout 帶過去，worker 不用自己複製。`allowCommands`（免確認清單）只在使用者要求時才加，第一次用到時會跳確認請使用者核准。
 
 ## 記憶
 

@@ -298,6 +298,8 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - `flow`（選填）：自訂關卡順序，見下一節。有 `flow` 時，環境由 `flow` 裡的 PR 關卡決定。
 - `prLimit` 用 `git diff --numstat` 計算，跟 GitHub 上看到的一樣；lockfile、schema、snapshot 預設不計。超過上限不開 PR，負責人會提議拆成幾個小需求。
 - `.pi-task/` 會加進 `.git/info/exclude`，客戶 repo 不會多出任何檔案。
+- `worktreeFiles`（選填）：每個新 worktree 需要、但 git 不會帶過去的檔案。`req_worktree` 建好 worktree 後，從主 checkout 複製（`copy`）或做成連結（`link`，給大資料夾共用），agent 不用自己下 `cp ../shop/.env .`（指令裡有 `.env` 會跳確認）。只收 git 忽略的檔案（`git check-ignore`）、主 checkout 裡的相對路徑，不能用 `..`、`.git`、`.pi-task`；worktree 裡已經有的不覆蓋。例如 `"worktreeFiles": { "copy": [".env", "config/master.key"], "link": ["node_modules"] }`。agent 讀機密檔的內容照樣要確認。引擎模式下 worktree 是在沙箱外建的，這一步不會做。
+- `allowCommands`（選填）：這個專案裡不用再確認的指令，見〈確認閘會攔什麼〉的〈worktree 裡的日常動作〉。
 
 ### 流程（關卡）
 
@@ -473,6 +475,37 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 
 跳確認時 pi 會自動向 herdr 回報 `blocked (permission)`，負責人會收到通知並經由總管告訴你是哪個 terminal，你到該 pane 或用手機核准。總管和負責人都不能代你按（總管沒有 bash，`agent_send` 不帶 `--force`；負責人的 `hc keys`、`hc send --force` 會被攔）。規則在 `extensions/permission-gate.ts` 的 `BASH_RULES`。
 
+#### worktree 裡的日常動作
+
+上面的規則只看指令字串，所以 Rails + Docker 專案的日常動作也會一直問。指令在**需求的 worktree**（linked worktree，不是主 checkout）裡執行時，下面四種命中會再讀一次，確定是日常動作就不問，ledger 記 `decision: "auto-allowed"`、`by: "context"` 和原因（`extensions/lib/routine.ts`）：
+
+| 規則 | 不問的情況（原因） | 照樣會問的例子 |
+| --- | --- | --- |
+| `rm-recursive` | 每個 `rm -r`（或 `git rm -r`）都是直接執行，目標都是相對路徑，跟著 symlink 走之後還在 worktree 裡，而且不是 worktree 本身、`.git`、`.pi-task`（`rm-in-worktree`） | `rm -rf .`、`rm -rf *`、`rm -rf ../shop`、`rm -rf ~/x`、指向外面的連結、`xargs rm -rf`、`bash -c "rm -rf …"` |
+| `db-destructive` | 每個 `db:` 任務都帶 `RAILS_ENV=test`（或 `RACK_ENV=test`，也可以是 `docker compose run -e RAILS_ENV=test …`、`bash -c "RAILS_ENV=test …"`），旁邊沒有別的 `RAILS_ENV`、`RACK_ENV`、`DATABASE_URL`（`test-db`） | 沒寫環境的 `bin/rails db:reset`、`DROP TABLE`、`TRUNCATE TABLE` |
+| `exfiltration` | 只有 `curl`，而且每個網址都在本機：`localhost`、`127.x`、`::1`、`0.0.0.0`、`*.localhost`、`host.docker.internal`，或 worktree 裡 compose 檔的服務名稱（`local-post`） | 任何外部網址、`--resolve`、`--connect-to`、`-x`（proxy）、`-K`、`-L`、網址帶帳密、前面設 `https_proxy=`、`scp`、`wget` |
+| `secrets` | 唯一提到的機密是 docker（compose）`--env-file` 的值，而且是 `.env` 檔（compose 本來就會自己讀 `.env`）（`compose-env-file`） | `cat .env`、`cp ../shop/.env .`、`source .env`、`--env-file .env run web cat .env`、`printenv` |
+
+指令裡有 `cd`、`pushd`，或命中的地方拆不到單一個指令上，都照舊問。其他規則（`git push`、production、`sudo`、引擎、改安全機制…）不會因為在 worktree 裡就不問。
+
+**專案自己的免確認清單**：專案設定（`.pi-task/project.json` 或 `.pi/project.json`）可以加 `allowCommands`，列出不用確認的指令：
+
+```json
+{ "allowCommands": ["bin/seed-test *", "docker compose exec db psql -U postgres -c 'TRUNCATE TABLE *'"] }
+```
+
+- 整個指令要符合（前後空白不算）；`*` 代表任何不含 `;`、`&`、`|`、反引號、`$(`、`)`、`<`、`>`、換行的文字，所以接在後面的第二個指令不會被蓋到。
+- 這份清單是別人寫的（客戶 repo、負責人），所以跟閘門指令一樣：**第一次用到時跳確認，你核准這一整份才算數**，核准記在 `atrium-state/allow-approvals.json`（agent 改不到）。清單一改就再問。沒有互動介面時照舊擋下。
+- 蓋不掉 `git push`、production、`sudo`、`curl | sh`、`hc keys`、`hc send --force`、`hc server`、改 pi-atrium 設定與資料，也蓋不掉直接擋下的規則、主 checkout 和 pre-commit hook 的檢查。
+- 用到時 ledger 記 `decision: "auto-allowed"`、`by: "project-allow"`、`file` 和 `entry`。
+
+想知道哪些規則最常問，可以數 ledger：
+
+```
+jq -r 'select(.type=="gate") | "\(.decision) \(.rule)"' ~/.pi/ledger/*.jsonl | sort | uniq -c | sort -rn
+```
+
+
 ### 引擎模式（`PI_ATRIUM_ENGINE=1`）
 
 由 atrium 之類的前端驅動這個 office 時，前端用 `PI_ATRIUM_ENGINE=1` 啟動 pi。只看 pi 行程自己的環境變數：啟動腳本（`bin/pi-atrium-env.sh`、`bin/pi-atrium`）讀 `atrium.env` 之後會換回啟動時的值，因為 agent 改得到那個檔。只有值是 `1` 才算。
@@ -591,7 +624,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 閘門，1353 項：provenflow 102 項，加上 test/run.sh 的 1251 項（權限規則 338 項：rules 258、engine-guard 36、shell-env 44；設定檔 75 項；引擎介面 214 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 494 項）
+npm test           # 閘門，1466 項：provenflow 102 項，加上 test/run.sh 的 1364 項（權限規則 451 項：rules 258、routine 113、engine-guard 36、shell-env 44；設定檔 75 項；引擎介面 214 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 494 項）
 npm run test:slow  # 慢的測試，62 項：install-elsewhere 62 項（從 git clone 重新安裝一次）；不在閘門裡，每份計畫的檢查者都必須跑
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
@@ -621,6 +654,7 @@ npm run lint:sh    # 需要 shellcheck
 | `flow-store` | 確認紀錄 `flow/` 的儲存層與 `confirmVia`：一致性、鎖、多行程同時寫入；非引擎模式照舊由視窗決定、不讀也不寫 `engine-decisions/`；引擎模式等 `flow/` 裡的回答，只認 `engine-decisions/` 的來源：來源是別的選擇、只有 ledger 的 `engine-decision`、別人寫的政策代答都不放行（`unverified-answer`）；`engine-decisions/` 是 0644、0755、多一個 hardlink、檔案或資料夾是 symlink 時不寫、不認任何來源，恢復後照常 |
 | `dispatcher-hands-off` | 總管只讀、只分派：工具清單沒有 bash、edit、write；專案需求用 `owner_dispatch` 開或送給負責人，非專案需求用 `task_start` 給助理；四種失敗（`not_in_herdr`、`unknown_project`、`name_conflict`、`start_failed`）各有原因；跑完專案主 checkout 的 HEAD 和 git status 不變 |
 | `worktree-only` | 開發一定在需求的 worktree：負責人沒有 bash，`worker_start`、`reviewer_start` 的 cwd 取自看板；worker、reviewer 在主 checkout 或不對的分支上拒絕啟動；write、edit、bash 寫主 checkout 被擋（大小寫、symlink、`git -C`、`cd`），繞過 hook 的寫法被擋，舊規則照樣命中；pre-commit hook 擋 main 上的 commit、`PI_ATRIUM_ALLOW_MAIN_COMMIT=1` 可以過、既有的 hook 保留並照樣執行、`core.hooksPath` 不裝；端到端：變更只在 `req/<id>`，main 的 HEAD 和工作目錄不變；引擎模式記下沙箱外建好的 worktree |
+| `routine` | worktree 裡的日常動作不問：`rm -r` 在 worktree 裡、`RAILS_ENV=test` 的 `db:` 任務、`curl` 打本機或 compose 服務、docker 的 `--env-file .env` 直接放行（ledger 記 `auto-allowed`、`by: "context"`）；超出的寫法（`rm -rf .`、`..`、指向外面的連結、`cd`、沒寫環境、`DATABASE_URL`、SQL、外部網址、`--resolve`、proxy、`cat .env`…）照舊問；主 checkout 沒有這個放行；`allowCommands` 的比對（`*` 蓋不到接在後面的指令）、要先核准整份清單、改了再問、蓋不掉 `git push`；`req_worktree` 依 `worktreeFiles` 複製 `.env`、連結 `node_modules`，不放追蹤中的檔案、連到主 checkout 外的檔案、已經有的檔案 |
 | `orphans` | 測試不留下孤兒程序：跑一個只有假 lane 的縮小版 `test/run.sh`（`PIKIT_RUN_LANES`，不安裝；兩條 lane 各留下子程序、不理 TERM 的 shell 和 sleep），送 TERM 後 3 秒內 lane 的程序都不在，接著它自己的 process group 也全部結束（每 100 ms 看一次，等事件、不等固定秒數）、exit 143、暫存資料夾刪掉；啟動它的程序被殺掉時（像 alarm 殺掉 npm）也一樣。只看、只送訊號給測試自己開的 group |
 | `shell-env` | 子程序的環境變數白名單：環境裡有假的 `AWS_SECRET_ACCESS_KEY`、`AWS_PROFILE`、`ANTHROPIC_API_KEY`、`GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`、`PI_ATRIUM_ENGINE_TOKEN` 等，真實 session 的 bash 工具和 `!` 指令執行 `env`、`printenv`、`node -e process.env`、`sh -c env`，兩種模式的輸出都沒有這些值；清單裡的（`LANG`、`HOME`、`PI_ATRIUM_*`、`PI_SESSION_ID`）和 `atrium.json` 加的（名稱、`前綴*`）照常傳入，沒列的拿掉；你自己的 git 設定照常、含憑證的那筆拿掉；確認閘照舊問；引擎模式的第二層（`GIT_CONFIG_*`）仍在，bash 工具和 `!` 推到 bare repo 都失敗、ref 不變；非引擎模式 `git push` 照舊問，同意才推；`shellEnv.allow` 和 `PI_ATRIUM_SHELL_ENV_ALLOW` 生效，含 KEY、TOKEN、SECRET、PASSWORD、CREDENTIAL、AUTH 或 `AWS_*`、`A*` 的名稱被拒絕並指出名稱 |
 | `engine-guard` | 直接擋下、不跳確認的規則（S4b）：引擎介面的寫入指令（`decide`、`answer`、`dispatch`、`report`、`engine pair`）直接執行、各種路徑、`node engine-cli.ts`、`bash -c`、`xargs`、`env` 等包裝共 27 種，在引擎模式和非引擎模式都擋下、ledger 記 blocked，唯讀指令照常；字面寫出 `engine-auth` 的 shell 讀寫刪，和 read、grep、find、ls、write、edit 碰 `engine-auth/` 都擋下；非引擎模式 `git push` 照舊問，引擎模式直接擋，字面上有 `pushurl`、`pushInsteadOf`、`GIT_CONFIG` 的指令也擋；`PI_ATRIUM_ENGINE=1` 時管理員和總管關閉；引擎模式的真實 session 裡，規則擋不到的 `g=git; $g push` 推到 bare remote（遠端名稱、路徑、`file://`）都失敗而且 ref 不變，fetch 照常，`open_pr` 照樣推得出去、PR 開得成；工具碰 token 雜湊檔換個名字也擋（S4b f1）：真的 `dd → DATA` symlink 之後、`ENGINE-AUTH` 等大小寫變體、從專案寫的 `../../data/engine-auth` 的 read、write、edit、grep、find、ls 共 19 種，兩種模式都直接擋、不跳確認（asked=[]）、雜湊檔不變；`ln -s ../shared x`、`git config user.email x`、`git remote set-url origin y` 兩種模式都不擋也不問 |

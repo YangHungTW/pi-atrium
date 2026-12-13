@@ -14,6 +14,12 @@
  *   "prLimit": { "maxLines": 400, "maxFiles": 20, "exclude": ["*.lock", "db/schema.rb"] },
  *   "flow": [ ... ]   optional, see lib/flow.ts; when present, it decides the environments
  *   "provider": "gitlab"   optional, see lib/providers.ts; default: from the origin remote
+ *   "worktreeFiles": { "copy": [".env"], "link": ["node_modules"] }
+ *                          optional: gitignored files req_worktree puts in each new worktree from the main
+ *                          checkout, copied or as a symlink (lib/worktree-files.ts)
+ *   "allowCommands": [ "bin/seed-test *" ]
+ *                          optional: commands the permission gate does not ask about, once you approve the
+ *                          list (lib/allowlist.ts)
  * }
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -21,7 +27,9 @@ import { basename, dirname, join } from "node:path";
 import type { Environment } from "../../packages/provenflow/src/flow/requirement.ts";
 import { QUICK_CMD_MS } from "./common.ts";
 import { defaultFlow, flowEnvironments, parseFlow, type Stage } from "./flow.ts";
+import { checkAllowCommands } from "./allowlist.ts";
 import { parseProviderSetting, type ProviderSetting } from "./providers.ts";
+import { checkWorktreeFiles, type WorktreeFiles } from "./worktree-files.ts";
 
 export interface GateConfig {
 	commands: string[];
@@ -47,6 +55,10 @@ export interface ProjectConfig {
 	flowWritten: boolean;
 	/** Where PRs are opened (undefined: detect from the remote). */
 	provider?: ProviderSetting;
+	/** Gitignored files req_worktree copies or links into each new worktree. */
+	worktreeFiles?: WorktreeFiles;
+	/** Commands the permission gate does not ask about, once the person approves the list. */
+	allowCommands?: string[];
 }
 
 export const DEFAULT_PR_LIMIT: PrLimit = {
@@ -125,6 +137,19 @@ export async function loadProject(exec: Exec, dir: string): Promise<LoadedProjec
 		config.flow = parsed.stages;
 		config.flowWritten = true;
 		config.environments = flowEnvironments(parsed.stages);
+	}
+	const rawFiles = (raw as { worktreeFiles?: unknown }).worktreeFiles;
+	if (rawFiles !== undefined) {
+		const bad = checkWorktreeFiles(rawFiles);
+		if (bad) return { file, config, mainRoot: main, error: `${file}：${bad}` };
+		const f = rawFiles as Partial<WorktreeFiles>;
+		config.worktreeFiles = { copy: f.copy ?? [], link: f.link ?? [] };
+	}
+	const rawAllow = (raw as { allowCommands?: unknown }).allowCommands;
+	if (rawAllow !== undefined) {
+		const bad = checkAllowCommands(rawAllow);
+		if (bad) return { file, config, mainRoot: main, error: `${file}：${bad}` };
+		config.allowCommands = rawAllow as string[];
 	}
 	let gateFile: string | undefined;
 	if (raw.gate) {

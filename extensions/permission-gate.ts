@@ -13,16 +13,25 @@
  *   write / edit there are refused (the owner's own .pi-task/ excepted), and so is a bash command whose text
  *   names a path there (realpath, any letter case) and writes, or tries a way past the pre-commit hook.
  *   A command can build a path the text does not show: the hook is the second line.
+ * - Routine work in a requirement's worktree is not asked (lib/routine.ts): rm -r inside the worktree, db: tasks
+ *   with RAILS_ENV=test, curl to the app on localhost or a compose service, docker's --env-file .env. Nothing
+ *   else: every other rule, and anything those readings do not recognise, asks as before.
+ * - A project's allowCommands (lib/allowlist.ts) skip the ask once the person approved that exact list; never
+ *   for NEVER_ALLOWED (git push, production, sudo, protected config…).
  *
- * Every decision is written to the ledger.
+ * Every decision is written to the ledger (a pass without asking: decision "auto-allowed", by "context" or
+ * "project-allow").
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
 import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, getRole, IMPOSSIBLE_FILE, isReallyWithin, isWithin, MEMORY_ROOT, PLUGINS_DIR, STATE_DIR, TASK_DIR } from "./lib/common.ts";
 import { engineAuthDir, managerEnabled } from "./lib/config.ts";
 import { blockAgentPush } from "./lib/engine-git.ts";
+import { allowApproved, allowMatches, NEVER_ALLOWED, recordAllowApproval } from "./lib/allowlist.ts";
 import { bashWritesMain, HOOK_BYPASS, inMainCheckout } from "./lib/main-checkout.ts";
-import { BASH_RULES, flowStoreDir, isSecretPath } from "./lib/rules.ts";
+import { loadProject } from "./lib/project.ts";
+import { routineReason, worktreeContext } from "./lib/routine.ts";
+import { BASH_RULES, type BashRule, flowStoreDir, isSecretPath } from "./lib/rules.ts";
 
 export { BASH_RULES, isSecretPath } from "./lib/rules.ts";
 
@@ -39,6 +48,55 @@ async function ask(ctx: ExtensionContext, label: string, detail: string, rule: s
 	const ok = await ctx.ui.confirm(`需要確認：${label}`, detail, { blockedKind: "permission" });
 	appendLedger({ type: "gate", rule, decision: ok ? "allowed" : "denied", detail: detail.slice(0, 300) });
 	return ok;
+}
+
+/**
+ * Whether a bash command that hit these (asking) rules goes through without the dialog: each hit is routine
+ * in the requirement's worktree (lib/routine.ts), or the rest are covered by the project's approved
+ * allowCommands (lib/allowlist.ts). Recorded in the ledger either way it passes.
+ */
+async function passesWithoutAsking(pi: ExtensionAPI, ctx: ExtensionContext, hits: BashRule[], command: string): Promise<boolean> {
+	const wt = worktreeContext(ctx.cwd);
+	const reasons: string[] = [];
+	const rest: BashRule[] = [];
+	for (const h of hits) {
+		const why = wt && routineReason(h.id, command, wt);
+		if (why) reasons.push(`${h.id}:${why}`);
+		else rest.push(h);
+	}
+	if (!rest.length) {
+		appendLedger({ type: "gate", rule: hits.map((h) => h.id).join(","), decision: "auto-allowed", by: "context", reason: reasons.join(","), detail: command.slice(0, 300) });
+		return true;
+	}
+	if (rest.some((h) => NEVER_ALLOWED.has(h.id))) return false;
+	const project = await loadProject(pi.exec.bind(pi), ctx.cwd).catch(() => undefined);
+	const list = project?.config.allowCommands;
+	const file = project?.file;
+	if (!list?.length || !file || project?.error) return false;
+	const entry = list.find((p) => allowMatches(p, command));
+	if (entry === undefined) return false;
+	if (!allowApproved(file, list)) {
+		if (!ctx.hasUI) return false;
+		const ok = await ctx.ui.confirm(
+			"要允許這個專案的免確認清單嗎？",
+			`${file}\n\n符合這些的指令之後不再跳確認（git push、production、sudo、改安全機制等除外）。清單一改就會再問。\n\n${list.map((c) => `$ ${c}`).join("\n")}`,
+			{ blockedKind: "permission" },
+		);
+		appendLedger({ type: "allow-approval", file, decision: ok ? "approved" : "denied", commands: list });
+		if (!ok) return false;
+		recordAllowApproval(file, list);
+	}
+	appendLedger({
+		type: "gate",
+		rule: hits.map((h) => h.id).join(","),
+		decision: "auto-allowed",
+		by: "project-allow",
+		file,
+		entry,
+		...(reasons.length ? { reason: reasons.join(",") } : {}),
+		detail: command.slice(0, 300),
+	});
+	return true;
 }
 
 export default function permissionGate(pi: ExtensionAPI) {
@@ -74,8 +132,10 @@ export default function permissionGate(pi: ExtensionAPI) {
 					return { block: true, reason: MAIN_REASON(main) };
 				}
 			}
-			const hit = BASH_RULES.find((r) => r.pattern.test(command));
-			if (!hit) return undefined;
+			const hits = BASH_RULES.filter((r) => r.pattern.test(command));
+			if (!hits.length) return undefined;
+			if (await passesWithoutAsking(pi, ctx, hits, command)) return undefined;
+			const hit = hits[0]!;
 			const ok = await ask(ctx, hit.label, command, hit.id);
 			return ok ? undefined : { block: true, reason: `使用者未核准：${hit.label}。請換個做法，或請使用者自己執行。` };
 		}
