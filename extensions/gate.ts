@@ -8,10 +8,10 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { basename } from "node:path";
 import { readReq, recordEvidence } from "./lib/board-store.ts";
-import { absPath, slug } from "./lib/common.ts";
+import { absPath } from "./lib/common.ts";
 import { runFullGate, runGate } from "./lib/gate-core.ts";
+import { projectKeyOf } from "./lib/main-checkout.ts";
 import { mainCheckout } from "./lib/project.ts";
 
 export default function gate(pi: ExtensionAPI) {
@@ -31,7 +31,7 @@ export default function gate(pi: ExtensionAPI) {
 			let req: ReturnType<typeof readReq>;
 			if (params.req) {
 				const main = (await mainCheckout(pi.exec.bind(pi), dir)) ?? dir;
-				req = readReq(slug(basename(main)), params.req);
+				req = readReq(projectKeyOf(main), params.req);
 				if (!req) return { content: [{ type: "text", text: `找不到需求 ${params.req}` }], details: { pass: false } };
 			}
 			const result = await runGate(pi, dir, ctx, signal, req?.spec ? { key: `req:${req.project}/${req.id}`, commands: req.spec.checks, plan: req.plan, force: params.force === true } : undefined);

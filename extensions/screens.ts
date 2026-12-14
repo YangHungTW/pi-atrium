@@ -15,7 +15,7 @@ import { isOpen, listReqs, type Requirement, statusText } from "./lib/board-stor
 import { getRole, officePrefix, slug, TASK_DIR } from "./lib/common.ts";
 import { projectPath } from "./lib/dispatch.ts";
 import { type Action, type Entry, ListScreen } from "./lib/list-screen.ts";
-import { checkoutOf } from "./lib/main-checkout.ts";
+import { checkoutOf, projectKeyOf } from "./lib/main-checkout.ts";
 import { type LsTerminal, statusWord } from "./lib/owner-widget.ts";
 import { agentLabel, agentRole, parseRegister } from "../herdr-mods/pi-atrium/names.js";
 
@@ -111,7 +111,7 @@ export default function screens(pi: ExtensionAPI) {
 		if (role !== "owner") return undefined;
 		const here = checkoutOf(ctx.cwd);
 		const main = here?.mainTop ?? here?.top ?? ctx.cwd;
-		return { project: slug(basename(main)), main };
+		return { project: projectKeyOf(main), main };
 	}
 
 	pi.registerCommand("board", {

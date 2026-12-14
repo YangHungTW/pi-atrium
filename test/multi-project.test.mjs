@@ -246,5 +246,28 @@ check("events: board changes made by the tools are events", ["req.created", "req
 check("events: seq is the line number", stream.every((x, i) => x.seq === i + 1));
 check("events: not in the ledger", !ledger.some((x) => x.type === "event"));
 
+// deeper repos: listed by their path from the root; two repos with one name: listed as a clash, never dispatched
+for (const dir of [`${ROOT}/clients/acme`, `${ROOT}/team/api`, `${ROOT}/team-api`, `${ROOT}/node_modules/dep`]) {
+	mkdirSync(dir, { recursive: true });
+	sh("git init -q -b main", dir);
+}
+const d9 = await run("dispatcher", ROOT, [call("projects_list", {}), call("owner_dispatch", { project: "team-api", request: "x" })], { terminal: "t1" });
+const list9 = d9.results[0]?.text ?? "";
+check(
+	"projects_list: a deeper repo by its path (clients-acme, owner-clients-acme), node_modules skipped, a name clash shown with both paths",
+	list9.includes("clients-acme") &&
+		list9.includes("owner-clients-acme") &&
+		!list9.includes("node_modules") &&
+		list9.includes("撞名") &&
+		list9.includes(`${ROOT}/team/api`) &&
+		list9.includes(`${ROOT}/team-api`),
+	list9,
+);
+check(
+	"owner_dispatch to a clashing name: refused with both paths, nothing started",
+	d9.results[1]?.isError && d9.results[1].text.includes("unknown_project") && d9.results[1].text.includes(`${ROOT}/team/api`) && !log(HCLOG).includes("owner-team-api"),
+	d9.results[1]?.text,
+);
+
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
 process.exit(failures ? 1 : 0);

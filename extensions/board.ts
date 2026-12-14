@@ -25,7 +25,7 @@
  * built around them: every requirement has a written definition of done and checks, PRs carry
  * evidence, and you are always told how many PRs wait for you (new ones stop only past a limit you set).
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -43,7 +43,6 @@ import {
 	realPath,
 	type Role,
 	STATE_DIR,
-	slug,
 } from "./lib/common.ts";
 import {
 	awaitingPerson,
@@ -60,11 +59,12 @@ import {
 	recordEvidence,
 	type Status,
 	statusText,
+	worktreeNote,
 	writeReq,
 } from "./lib/board-store.ts";
 import { blockFor, REASON_HELP, releaseWaiters } from "./lib/blocked.ts";
 import { config, engineMode } from "./lib/config.ts";
-import { checkoutOf, installMainGuard } from "./lib/main-checkout.ts";
+import { checkoutOf, discoverProjects, installMainGuard, projectKeyOf } from "./lib/main-checkout.ts";
 import type { ConfirmKind } from "../packages/provenflow/src/types.ts";
 import { confirmVia, markSourcesSince, withdrawOrphanAsks } from "./lib/ask-bridge.ts";
 import { permissionNotice } from "./lib/ask-view.ts";
@@ -297,7 +297,7 @@ export default function board(pi: ExtensionAPI) {
 
 	async function currentProject(cwd: string): Promise<{ name: string; path: string }> {
 		const main = (await mainCheckout(exec, cwd)) ?? cwd;
-		return { name: slug(basename(main)), path: main };
+		return { name: projectKeyOf(main), path: main };
 	}
 
 	/** The dispatcher's round: open permission asks, kept reports and the watch's findings, each as a message to its own session. */
@@ -357,7 +357,7 @@ export default function board(pi: ExtensionAPI) {
 		if (role !== "owner" || event.isError || !["worker_start", "reviewer_start", "verifier_start"].includes(event.toolName)) return undefined;
 		const id = (event.input as { id?: unknown }).id;
 		const here = checkoutOf(ctx.cwd);
-		const r = typeof id === "string" ? readReq(slug(basename(here?.mainTop ?? here?.top ?? ctx.cwd)), id) : undefined;
+		const r = typeof id === "string" ? readReq(projectKeyOf(here?.mainTop ?? here?.top ?? ctx.cwd), id) : undefined;
 		if (r) claimOwner(r);
 		return undefined;
 	});
@@ -396,31 +396,22 @@ export default function board(pi: ExtensionAPI) {
 		name: "projects_list",
 		label: "Projects",
 		description:
-			"List the projects (git repos directly inside the projects root folders) with a short description from README / AGENTS.md, the herdr owner name and open requirement count. Use it to decide which project a request belongs to.",
+			"List the projects (git repos in the projects root folders, up to 3 folders down; a deeper one is named by its path from the root) with a short description from README / AGENTS.md, the herdr owner name and open requirement count. Use it to decide which project a request belongs to.",
 		parameters: Type.Object({}),
 		async execute() {
 			const rows: string[] = [];
-			for (const root of projectRoots()) {
-				if (!existsSync(root)) {
-					rows.push(`（找不到專案根目錄 ${root}）`);
+			for (const root of projectRoots()) if (!existsSync(root)) rows.push(`（找不到專案根目錄 ${root}）`);
+			const found = discoverProjects();
+			for (const p of found) {
+				const same = found.filter((x) => x.key === p.key);
+				if (same.length > 1) {
+					if (same[0] === p) rows.push(`- ${p.key}　（撞名：${same.map((x) => x.path).join("、")}，派工前請使用者確認是哪一個）`);
 					continue;
 				}
-				for (const name of readdirSync(root).sort()) {
-					const path = join(root, name);
-					if (name.startsWith(".") || name.endsWith(".wt")) continue;
-					let isDir = false;
-					try {
-						isDir = statSync(path).isDirectory() && statSync(join(path, ".git")).isDirectory();
-					} catch {
-						continue;
-					}
-					if (!isDir) continue;
-					const key = slug(name);
-					const remote = (await exec("git", ["-C", path, "remote", "get-url", "origin"], { timeout: QUICK_CMD_MS })).stdout.trim();
-					const desc = describe(path);
-					const open = listReqs(key).filter(isOpen).length;
-					rows.push(`- ${key}　${path}${remote ? `　(${remote})` : ""}\n  負責人：${ownerOf(key)}　進行中需求：${open}\n  ${desc}`);
-				}
+				const remote = (await exec("git", ["-C", p.path, "remote", "get-url", "origin"], { timeout: QUICK_CMD_MS })).stdout.trim();
+				const desc = describe(p.path);
+				const open = listReqs(p.key).filter(isOpen).length;
+				rows.push(`- ${p.key}　${p.path}${remote ? `　(${remote})` : ""}\n  負責人：${ownerOf(p.key)}　進行中需求：${open}\n  ${desc}`);
 			}
 			return { content: [{ type: "text", text: rows.join("\n") || "沒有找到任何專案。" }], details: {} };
 		},
@@ -585,7 +576,7 @@ export default function board(pi: ExtensionAPI) {
 			// only progress (planning, implementing, verifying, waiting for another requirement): the dispatcher is not
 			// woken for it (lib/progress.ts)
 			const quiet = progressOnly(r.status, r.blocked?.reason);
-			const sent = reportToDispatcher(pi, `[${r.project}] ${r.id}「${r.title}」：${statusText(r)}。${params.note}${cmds}`, { quiet });
+			const sent = reportToDispatcher(pi, `[${r.project}] ${r.id}「${r.title}」：${statusText(r)}。${params.note}${cmds}${worktreeNote(r)}`, { quiet });
 			// requirements that waited on this one (lib/blocked.ts): their owner is this one
 			const freed = releaseWaiters(r, role, exec, true);
 			return text(`已更新 ${r.project}/${r.id} → ${statusText(r)}。${sent}${flowNote}${freed ? `\n${freed}` : ""}`);
@@ -987,7 +978,7 @@ export default function board(pi: ExtensionAPI) {
 			const reminder = awaitingReminder(listReqs(), config().backpressure.remindAt);
 			const sent = reportToDispatcher(
 				pi,
-				`[${r.project}] ${r.id}「${r.title}」：${auto ? `已自動開 ${env.name} PR（計畫已核准，沒有再問你）` : `${env.name} PR 已開`} ${url}（+${size.added}/-${size.deleted}，${size.files} 檔）${also}。${nextStep(f.stages, next)}${reminder ? `${reminder}。` : ""}`,
+				`[${r.project}] ${r.id}「${r.title}」：${auto ? `已自動開 ${env.name} PR（計畫已核准，沒有再問你）` : `${env.name} PR 已開`} ${url}（+${size.added}/-${size.deleted}，${size.files} 檔）${also}。${nextStep(f.stages, next)}${reminder ? `${reminder}。` : ""}${worktreeNote(r)}`,
 			);
 			return text(`${auto ? `已自動開 ${env.name} PR（計畫已核准，政策 ${POLICY.autoStagingPr}）` : `已開 ${env.name} PR`}：${url}${also}。${sent}${next ? `\n下一個關卡：${stageName(next)}` : ""}${reminder ? `\n${reminder}` : ""}${overBudget}`);
 		},

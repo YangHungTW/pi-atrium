@@ -1,4 +1,5 @@
 // pi-admin: global settings and skills, every action approved by the person.
+import { execSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -161,6 +162,46 @@ check("admin without UI: every change blocked", a2.results.every((r) => r.isErro
 // 4. other roles still cannot touch global settings ---------------------------------------------------
 const w = await run("assistant", `${TASKS}`, [call("write", { path: `${AGENT}/AGENTS.md`, content: "x" }), call("bash", { command: `echo x >> ${AGENT}/AGENTS.md` })]);
 check("assistant cannot change global settings", w.results.every((r) => r.isError) && readFileSync(`${AGENT}/AGENTS.md`, "utf8").includes("rails-review") && !readFileSync(`${AGENT}/AGENTS.md`, "utf8").includes("\nx"), w.results.map((r) => r.text).join(" | "));
+
+// a project's main checkout: ways past the hook blocked outright (no dialog); the dialog says it is a main checkout
+const SITE = `${T}/projects/site`;
+mkdirSync(SITE, { recursive: true });
+execSync("git init -q -b main", { cwd: SITE, stdio: "pipe" });
+const zones = process.env.PI_ATRIUM_ADMIN_ZONES;
+process.env.PI_ATRIUM_ADMIN_ZONES = `${T}/extra-zone:${SITE}`;
+const a3 = await run(
+	"admin",
+	DIR,
+	[
+		call("bash", { command: `git -C ${SITE} commit --no-verify -qm x` }),
+		call("bash", { command: "git commit -n -qm x" }),
+		call("bash", { command: "git -c core.hooksPath=/dev/null commit -qm x" }),
+		call("bash", { command: `PI_ATRIUM_ALLOW_MAIN_COMMIT=1 git -C ${SITE} commit -qm x` }),
+		call("write", { path: `${SITE}/README.md`, content: "x" }),
+		call("bash", { command: `touch ${SITE}/a.txt` }),
+		call("bash", { command: `touch ${T}/extra-zone/b.txt` }),
+	],
+	{ answers: [false, false, false], terminal: "t9" },
+);
+process.env.PI_ATRIUM_ADMIN_ZONES = zones;
+const MARK = `⚠ 這是專案主 checkout（${SITE}）`;
+const bypassed = readdirSync(`${HOME}/.pi/ledger`)
+	.flatMap((f) => readFileSync(`${HOME}/.pi/ledger/${f}`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)))
+	.filter((e) => e.type === "admin" && e.kind === "hook-bypass" && e.decision === "blocked");
+check(
+	"admin: ways past the pre-commit hook blocked outright, no dialog, in the ledger",
+	a3.results.slice(0, 4).every((r) => r.isError && r.text.includes("pre-commit hook")) && bypassed.length === 4 && a3.dialogs.length === 3,
+	JSON.stringify([a3.results.slice(0, 4), a3.dialogs.map((x) => x.title)]),
+);
+check(
+	"admin: a write or a command that reaches a project's main checkout says so first, in the title and the text",
+	[a3.dialogs[0], a3.dialogs[1]].every((x) => x?.title.startsWith(MARK) && x.message.startsWith(MARK)) &&
+		!a3.dialogs[2]?.title.includes("主 checkout") &&
+		a3.results.slice(4).every((r) => r.isError) &&
+		!existsSync(`${SITE}/README.md`) &&
+		!existsSync(`${SITE}/a.txt`),
+	JSON.stringify(a3.dialogs),
+);
 
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
 process.exit(failures ? 1 : 0);

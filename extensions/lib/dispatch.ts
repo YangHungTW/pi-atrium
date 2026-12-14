@@ -16,14 +16,17 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ID_RE, type Requirement, readReq, writeReq } from "./board-store.ts";
-import { appendLedger, clock, getRole, ownerOf, projectRoots, STATE_DIR, slug, TASKS_PROJECT, TASKS_ROOT } from "./common.ts";
+import { appendLedger, clock, getRole, ownerOf, STATE_DIR, TASKS_PROJECT, TASKS_ROOT } from "./common.ts";
 import { defaultBranch } from "./branch-name.ts";
+import { installMainGuard, projectPath } from "./main-checkout.ts";
 import { newId, renderTaskMd, taskRequirement } from "./task-brief.ts";
 import { type Agent, type HcExec, type HcResult, ownerHandoff, sendOrStart, StartError, taskHandoff } from "./restart.ts";
+
+export { projectPath } from "./main-checkout.ts";
 
 export class DispatchError extends Error {
 	readonly kind: "usage" | "not_found" | "io";
@@ -129,7 +132,12 @@ const titleOf = (p: { title?: string }, text: string) => (p.title?.trim() || tex
 
 /** A project's requirement, queued for its owner; the owner told or started. */
 function newRequirement(project: string, p: { id?: string; title?: string }, text: string) {
-	const path = projectPath(project);
+	let path: string | undefined;
+	try {
+		path = projectPath(project);
+	} catch (e) {
+		throw new DispatchError("not_found", (e as Error).message);
+	}
 	if (!path) throw new DispatchError("not_found", `找不到專案 ${project}（專案根目錄底下的 git repo）`);
 	const title = titleOf(p, text);
 	const id = freeId(p.id, title, (x) => readReq(project, x) !== undefined);
@@ -150,7 +158,12 @@ function newRequirement(project: string, p: { id?: string; title?: string }, tex
 		history: [{ ts: now, status: "queued", note: "atrium 交派", by: getRole() }],
 	};
 	const message = `新需求 ${id}「${title}」已經在看板上（排隊中），需求 id 請用 ${id}（req_update、req_define 都用這個 id）：\n\n${text}`;
-	return { r, start: () => tellOrStart(owner, path, "pi-owner", message, (prev) => ownerHandoff(hc, project, path, prev)) };
+	const start = async () => {
+		const err = await tellOrStart(owner, path, "pi-owner", message, (prev) => ownerHandoff(hc, project, path, prev));
+		if (!err) guardMain(project, path);
+		return err;
+	};
+	return { r, start };
 }
 
 /** A task, as task_start makes it (kind other); its assistant started. */
@@ -165,18 +178,17 @@ function newTask(p: { id?: string; title?: string }, text: string) {
 	return { r, start: () => tellOrStart(r.owner!, dir, "pi-assistant", `任務說明在 ${dir}/TASK.md，現在開始。`, taskHandoff(r.owner!, dir, false)) };
 }
 
-/** The project's checkout: a git repo directly in a projects root whose name makes this key (as projects_list). */
-export function projectPath(project: string): string | undefined {
-	for (const root of projectRoots()) {
-		if (!existsSync(root)) continue;
-		for (const name of readdirSync(root)) {
-			if (name.startsWith(".") || name.endsWith(".wt") || slug(name) !== project) continue;
-			try {
-				if (statSync(join(root, name, ".git")).isDirectory()) return join(root, name);
-			} catch {}
-		}
+/**
+ * The pre-commit hook in the project's repo once its owner has been told or started (best effort: a failure
+ * is written to the ledger, the dispatch stands). req_worktree installs it too.
+ */
+function guardMain(project: string, path: string): void {
+	try {
+		const hook = installMainGuard(path);
+		appendLedger({ type: "main-guard", project, ok: hook.ok, message: hook.message, by: "dispatch" });
+	} catch (e) {
+		appendLedger({ type: "main-guard", project, ok: false, message: (e as Error).message, by: "dispatch" });
 	}
-	return undefined;
 }
 
 /**

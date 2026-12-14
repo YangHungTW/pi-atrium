@@ -16,7 +16,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { appendLedger, getRole, realPath, slug } from "./lib/common.ts";
 import { listReqs } from "./lib/board-store.ts";
-import { checkoutOf } from "./lib/main-checkout.ts";
+import { checkoutOf, projectKeyOf } from "./lib/main-checkout.ts";
 import { reportToOwnerWith } from "./lib/herdr.ts";
 import { displayName, withTerminal } from "./lib/agent-names.ts";
 import { researchDir } from "./lib/research.ts";
@@ -115,7 +115,7 @@ export default function reportTools(pi: ExtensionAPI) {
 			if (!c?.main) return text("research_report 只在專案的主 checkout 裡用，沒有送出。");
 			const id = slug(String(p.id ?? ""));
 			if (!id) return text("id 是空的，沒有送出。");
-			const project = slug(basename(c.top));
+			const project = projectKeyOf(c.top);
 			const who = process.env.HC_TERMINAL_ID;
 			const msg = `${reportHeader("researcher", who, project, id, p.kind)} ${body}${p.kind === "done" ? `（答案：${researchDir(c.top, id)}/ANSWER.md）` : ""}`;
 			appendLedger({ type: "research-report", project, id, kind: p.kind, from: who ?? role });

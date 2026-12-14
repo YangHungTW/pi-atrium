@@ -24,7 +24,7 @@ import { agentName, appendLedger, clock, getRole, officePrefix, ownerOf, realPat
 import { readReq, writeReq } from "./lib/board-store.ts";
 import { loadProject } from "./lib/project.ts";
 import { projectPath } from "./lib/dispatch.ts";
-import { checkoutOf } from "./lib/main-checkout.ts";
+import { checkoutOf, HOOK_READY, installMainGuard, ProjectKeyConflict, projectKeyOf } from "./lib/main-checkout.ts";
 import { testChangesIn, testNote, testsWeakened } from "./lib/test-changes.ts";
 import { changeSizeIn, reviewReason } from "./lib/review-policy.ts";
 import { config } from "./lib/config.ts";
@@ -59,6 +59,20 @@ export default function dispatchTools(pi: ExtensionAPI) {
 			if (!(e instanceof StartError)) throw e;
 			throw e.kind === "not_in_herdr" ? notInHerdr(e.message) : new Failed(e.kind, e.message);
 		});
+	/**
+	 * The pre-commit hook in the project's repo, once its owner has been told or started (best effort: the
+	 * dispatch stands whatever happens; req_worktree installs it too). A line for the result when it is news.
+	 */
+	const guard = (project: string, path: string): string => {
+		try {
+			const hook = installMainGuard(path);
+			appendLedger({ type: "main-guard", project, ok: hook.ok, message: hook.message, by: "owner_dispatch" });
+			return hook.ok && hook.message === HOOK_READY ? "" : `\n${hook.message}`;
+		} catch (e) {
+			appendLedger({ type: "main-guard", project, ok: false, message: (e as Error).message, by: "owner_dispatch" });
+			return `\n沒有裝 pre-commit hook：${(e as Error).message}`;
+		}
+	};
 
 	pi.registerTool({
 		name: "owner_dispatch",
@@ -78,7 +92,13 @@ export default function dispatchTools(pi: ExtensionAPI) {
 			const record = (ok: boolean, extra: Record<string, unknown>) => appendLedger({ type: "dispatch", by: getRole(), project, ok, ...extra });
 			try {
 				if (!request) throw new Failed("start_failed", "需求內容是空的。");
-				const path = projectPath(project);
+				let path: string | undefined;
+				try {
+					path = projectPath(project);
+				} catch (e) {
+					if (e instanceof ProjectKeyConflict) throw new Failed("unknown_project", e.message);
+					throw e;
+				}
 				if (!path) throw new Failed("unknown_project", `找不到專案 ${p.project}（專案根目錄底下的 git repo）。用 projects_list 看有哪些專案；不屬於任何專案的事用 task_start。`);
 				if (!process.env.HC_TERMINAL_ID) throw notInHerdr("沒有 HC_TERMINAL_ID");
 				const name = ownerOf(project);
@@ -93,9 +113,9 @@ export default function dispatchTools(pi: ExtensionAPI) {
 					handoff: (prev) => ownerHandoff(hc, project, path, prev),
 				});
 				record(true, { to: name, action: got.action });
-				if (got.action === "sent") return text(`已把需求送給 ${project} 的負責人 ${name}（它已經在跑）。`);
-				if (got.action === "restarted") return text(`${project} 的負責人 ${name} 之前已經結束（${endedText(got.prev!)}）：已清掉舊的，在 ${path} 重新啟動，需求和交接摘要已交給它。它會經由 <hc from="…"> 回報。`);
-				return text(`已在 ${path} 啟動 ${project} 的負責人 ${name}，需求已交給它。它會經由 <hc from="…"> 回報。`);
+				if (got.action === "sent") return text(`已把需求送給 ${project} 的負責人 ${name}（它已經在跑）。${guard(project, path)}`);
+				if (got.action === "restarted") return text(`${project} 的負責人 ${name} 之前已經結束（${endedText(got.prev!)}）：已清掉舊的，在 ${path} 重新啟動，需求和交接摘要已交給它。它會經由 <hc from="…"> 回報。${guard(project, path)}`);
+				return text(`已在 ${path} 啟動 ${project} 的負責人 ${name}，需求已交給它。它會經由 <hc from="…"> 回報。${guard(project, path)}`);
 			} catch (e) {
 				if (e instanceof Failed) record(false, { error: e.message.split("\n")[0] });
 				throw e;
@@ -173,7 +193,7 @@ export default function dispatchTools(pi: ExtensionAPI) {
 	async function startInWorktree(kind: "worker" | "reviewer" | "verifier", cwd: string, id: string, brief: string | undefined, asked?: WorkerTier, force?: boolean, run?: { ctx?: ExtensionContext; signal?: AbortSignal; skipPreflight?: string }) {
 		const here = checkoutOf(cwd);
 		const main = here?.mainTop ?? here?.top ?? cwd;
-		const project = slug(basename(main));
+		const project = projectKeyOf(main);
 		const r = readReq(project, id);
 		if (!r) throw new Error(`找不到需求 ${project}/${id}。`);
 		const wt = r.worktree ? checkoutOf(r.worktree) : undefined;
@@ -254,7 +274,7 @@ export default function dispatchTools(pi: ExtensionAPI) {
 			const here = checkoutOf(ctx.cwd);
 			const main = here?.mainTop ?? here?.top;
 			if (!main) throw new Error(`${ctx.cwd} 不是 git repo：研究員只在專案的主 checkout 裡啟動。`);
-			const project = slug(basename(main));
+			const project = projectKeyOf(main);
 			const dir = researchDir(main, id);
 			const name = agentName(`q-${id}`);
 			const task = `研究 ${project}/${id}，負責人的問題：\n\n${question}\n\n筆記和要跑的腳本用 write 寫進 ${dir}/；研究完把答案寫成 ${dir}/ANSWER.md，用 research_report（id=${id}，kind=done）回報負責人。`;

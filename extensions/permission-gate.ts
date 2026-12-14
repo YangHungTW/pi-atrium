@@ -14,11 +14,13 @@
  *   outright, with no dialog: not even the person's approval lets them through.
  * - Engine mode (PI_ATRIUM_ENGINE=1): the manager (dispatcher) does not run, and the agents' git cannot
  *   push (lib/engine-git.ts).
- * - Dispatcher, owner, worker and reviewer never write a project's main checkout (lib/main-checkout.ts):
- *   write / edit there are refused (the owner's own .pi-task/ excepted), and so is a bash command whose text
- *   names a path there (realpath, any letter case) and writes, or tries a way past the pre-commit hook.
- *   A path that a command only reads (cat <main checkout>/.pi-task/req/x/REQ.md; git status) does not count.
- *   A command can build a path the text does not show: the hook is the second line.
+ * - Dispatcher, owner, worker, reviewer, verifier and assistant never write a project's main checkout
+ *   (lib/main-checkout.ts): write / edit there are refused (the owner's own .pi-task/ excepted), and so is a
+ *   bash command whose text names a path there (realpath, any letter case) and writes or cds there, or tries a
+ *   way past the pre-commit hook. A path that a command only reads (cat <main checkout>/.pi-task/req/x/REQ.md;
+ *   git status) does not count. The assistant is pointed to the project's owner instead; its own task folder
+ *   stays writable even when it is a repo. No guarantee: a command can build a path the text does not show
+ *   (the cases above are examples, not a list), so the pre-commit hook is the second line.
  * - Routine work in a requirement's worktree is not asked (lib/routine.ts): rm -r inside the worktree or of a
  *   scratch folder under /tmp, `rm -rf` as the text grep looks for, db: tasks with RAILS_ENV=test, curl to the
  *   app on localhost or a compose service, docker's --env-file .env. Nothing else: every other rule, and
@@ -41,11 +43,11 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, getRole, IMPOSSIBLE_FILE, isReallyWithin, isWithin, MEMORY_ROOT, PLUGINS_DIR, realPath, STATE_DIR, TASK_DIR } from "./lib/common.ts";
+import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, getRole, IMPOSSIBLE_FILE, isReallyWithin, isWithin, MEMORY_ROOT, PLUGINS_DIR, realPath, STATE_DIR, TASK_DIR, TASKS_ROOT } from "./lib/common.ts";
 import { engineAuthDir, loadConfig, managerEnabled } from "./lib/config.ts";
 import { blockAgentPush } from "./lib/engine-git.ts";
 import { allowApproved, allowMatches, GLOBAL_NEVER_ALLOWED, globalAllowKey, NEVER_ALLOWED, recordAllowApproval } from "./lib/allowlist.ts";
-import { bashWritesMain, HOOK_BYPASS, inMainCheckout } from "./lib/main-checkout.ts";
+import { bashWritesMain, HOOK_BYPASS, inMainCheckout, mainScope } from "./lib/main-checkout.ts";
 import { askPermission } from "./lib/permission-ask.ts";
 import { loadProject } from "./lib/project.ts";
 import { ENV_LISTING_REASON, envListing, routineReason, worktreeContext } from "./lib/routine.ts";
@@ -53,10 +55,19 @@ import { BASH_RULES, type BashRule, flowStoreDir, isSecretPath } from "./lib/rul
 
 export { BASH_RULES, isSecretPath } from "./lib/rules.ts";
 
-/** The roles that develop only in a requirement's worktree; solo (pi on its own) and the admin are not held to it. */
-const WORKTREE_ROLES = new Set(["dispatcher", "owner", "worker", "reviewer", "verifier"]);
+/**
+ * The roles held to the main-checkout rules: those that develop only in a requirement's worktree, and the assistant,
+ * which works in its task folder and leaves projects to their owners. Solo (pi on its own) and the admin are not
+ * (the admin's gate, admin.ts, asks for each action and says when it is a main checkout).
+ */
+const WORKTREE_ROLES = new Set(["dispatcher", "owner", "worker", "reviewer", "verifier", "assistant"]);
 const MAIN_REASON = (main: string) =>
-	`不能改專案的主 checkout（${main}）。開發一律在需求的 worktree：負責人用 req_worktree 建好，再用 worker_start 派 worker（負責人只能寫自己的 .pi-task/）。`;
+	getRole() === "assistant"
+		? `不能改專案的主 checkout（${main}）。助理不改專案：用 task_update（status=blocked）說明要改什麼，由總管轉交該專案的負責人（負責人會在需求的 worktree 裡做）。讀檔不受影響。`
+		: `不能改專案的主 checkout（${main}）。開發一律在需求的 worktree：負責人用 req_worktree 建好，再用 worker_start 派 worker（負責人只能寫自己的 .pi-task/）。`;
+
+/** The main checkouts this call is checked against: an assistant's own task folder is its own, even as a repo. */
+const scopeFor = (cwd: string) => mainScope(cwd, getRole() === "assistant" ? [TASKS_ROOT] : []);
 
 /** The part of a command a rule's pattern hit, for the ledger (RegExp rules only), cut at 120 characters. */
 function matched(pattern: { test(command: string): boolean }, command: string): { match?: string } {
@@ -233,7 +244,7 @@ export default function permissionGate(pi: ExtensionAPI) {
 					appendLedger({ type: "gate", rule: "hook-bypass", decision: "blocked", ...matched(HOOK_BYPASS, command), detail: command.slice(0, 300) });
 					return { block: true, reason: "不能繞過 pre-commit hook（--no-verify、-n、core.hooksPath、PI_ATRIUM_ALLOW_MAIN_COMMIT）。" };
 				}
-				const main = bashWritesMain(command, ctx.cwd);
+				const main = bashWritesMain(command, ctx.cwd, scopeFor(ctx.cwd));
 				if (main) {
 					appendLedger({ type: "gate", rule: "main-checkout", decision: "blocked", detail: command.slice(0, 300) });
 					return { block: true, reason: MAIN_REASON(main) };
@@ -284,7 +295,7 @@ export default function permissionGate(pi: ExtensionAPI) {
 				return { block: true, reason: "pi-atrium 本身、外掛、核准紀錄、需求看板、確認紀錄（flow/）和引擎的 token（engine-auth）不能由 agent 直接修改（看板請用 req_update）。" };
 			}
 			if (WORKTREE_ROLES.has(getRole())) {
-				const main = inMainCheckout(target, ctx.cwd);
+				const main = inMainCheckout(target, ctx.cwd, scopeFor(ctx.cwd));
 				if (main && !(getRole() === "owner" && isReallyWithin(target, join(main, TASK_DIR)))) {
 					appendLedger({ type: "gate", rule: "main-checkout", decision: "blocked", detail: target });
 					return { block: true, reason: MAIN_REASON(main) };

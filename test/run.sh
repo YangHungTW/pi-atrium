@@ -110,9 +110,8 @@ export PIKIT_TEST_SKIP_VERIFY=1
 
 fail=0
 total=0
-# The install the tests run against, and the checks of the install itself. Not for a run of chosen lanes
-# (PIKIT_RUN_LANES): those bring their own (test/orphans.test.mjs runs fake lanes only).
-install_and_check() {
+# The install the tests run against (the test HOME every lane copies).
+install_home() {
   # before any install: everything install.sh would write for the test HOME is under it, and no PI_ATRIUM_*
   # is set but the ones this file sets itself. Otherwise stop, with nothing installed.
   local v p
@@ -160,6 +159,10 @@ install_and_check() {
   fi
   # everything the tests run directly is new here: let macOS check it now, all at once (test/exec-ready.mjs)
   "$NODE_BIN" test/exec-ready.mjs bin/pi-* "$PIKIT_TEST_HOME"/.pi/atrium/bin/pi-* "$ROOT/node_modules/.bin/pi"
+}
+# The install, and the checks of the install itself (a full run only).
+install_and_check() {
+  install_home
 
 
   # moving from pi-kit: settings, approvals and the old package move to the new names
@@ -418,8 +421,12 @@ install_and_check() {
   fi
 }
 # (an if, not ||: set -e stays on inside the function)
+# Chosen lanes (PIKIT_RUN_LANES) get the install without its checks, so the tests find the HOME they expect.
+# Not for fixtures/ lanes: test/orphans.test.mjs runs those fake lanes, which need no install.
 if [ -z "${PIKIT_RUN_LANES:-}" ]; then
   install_and_check
+elif [[ "${PIKIT_RUN_LANES}" != *fixtures/* ]]; then
+  install_home
 fi
 
 # The tests run in lanes side by side (one after another took over 8 minutes), the slowest (sandbox,

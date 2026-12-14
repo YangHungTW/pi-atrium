@@ -1,4 +1,5 @@
 // Tasks that belong to no project: dispatcher starts them, an assistant delivers, the person accepts.
+import { execSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -170,6 +171,65 @@ check("task_update: decision reads as before; leaving blocked clears the reason"
 // 4. outside herdr ----------------------------------------------------------------------------------
 const d4 = await run("dispatcher", ROOT, [call("task_start", { title: "local", brief: "b", id: "20261207-local-only" })]);
 check("outside herdr: task created, tells how to start the assistant", existsSync(`${TASKS}/20261207-local-only/TASK.md`) && d4.results[0].text.includes("pi-assistant"), d4.results[0].text);
+
+// 5. the assistant never changes a project's main checkout: refused, pointed to the owner; reading still works --
+const sh = (c, cwd) => execSync(c, { cwd, stdio: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).toString();
+const SHOP = `${ROOT}/shop`;
+const DEEP = `${ROOT}/clients/acme`;
+for (const dir of [SHOP, DEEP]) {
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(`${dir}/app.rb`, "puts 1\n");
+	sh("git init -q -b main && git add . && git commit -qm init", dir);
+}
+const shopState = () => sh("git rev-parse HEAD; git status --porcelain --untracked-files=all", SHOP);
+const before = shopState();
+const a5 = await run(
+	"assistant",
+	DIR,
+	[
+		call("write", { path: `${SHOP}/new.rb`, content: "x" }),
+		call("edit", { path: `${SHOP}/app.rb`, edits: [{ oldText: "puts 1", newText: "puts 2" }] }),
+		call("bash", { command: `printf x >> ${SHOP}/app.rb` }),
+		call("bash", { command: `cd ${SHOP} && printf x >> app.rb` }),
+		call("bash", { command: `pushd ${SHOP} && touch y.rb` }),
+		call("write", { path: `${DEEP}/new.rb`, content: "x" }),
+		call("bash", { command: `git -C ${SHOP} commit --no-verify -qam x` }),
+		call("bash", { command: "git commit -n -qm x" }),
+		call("bash", { command: "git -c core.hooksPath=/dev/null commit -qm x" }),
+		call("bash", { command: "PI_ATRIUM_ALLOW_MAIN_COMMIT=1 git commit -qm x" }),
+		call("read", { path: `${SHOP}/app.rb` }),
+		call("bash", { command: `cat ${SHOP}/app.rb` }),
+	],
+	{ terminal: "t5" },
+);
+check(
+	"assistant: write / edit / bash into a project's main checkout (also via cd, pushd, a deeper repo) refused, pointed to the owner through task_update",
+	a5.results.slice(0, 6).every((r) => r.isError && r.text.includes("主 checkout") && r.text.includes("task_update") && r.text.includes("負責人")) &&
+		shopState() === before &&
+		!existsSync(`${DEEP}/new.rb`),
+	JSON.stringify(a5.results.slice(0, 6)),
+);
+check(
+	"assistant: ways past the pre-commit hook refused (--no-verify, -n, core.hooksPath, PI_ATRIUM_ALLOW_MAIN_COMMIT)",
+	a5.results.slice(6, 10).every((r) => r.isError && r.text.includes("pre-commit hook")),
+	JSON.stringify(a5.results.slice(6, 10)),
+);
+check(
+	"assistant: reading a project's main checkout still works (read, cat)",
+	!a5.results[10]?.isError && a5.results[10].text.includes("puts 1") && !a5.results[11]?.isError && a5.results[11].text.includes("puts 1"),
+	JSON.stringify(a5.results.slice(10)),
+);
+
+// its own task folder stays its own, even when it made it a git repo
+const OWN = `${TASKS}/20261214-script`;
+mkdirSync(OWN, { recursive: true });
+sh("git init -q -b main", OWN);
+const a6 = await run("assistant", OWN, [call("write", { path: "run.sh", content: "echo hi\n" }), call("bash", { command: "printf x >> notes.md && git add run.sh" })], { terminal: "t5" });
+check(
+	"assistant: its own task folder is writable even as a git repo",
+	a6.results.every((r) => !r.isError) && existsSync(`${OWN}/run.sh`) && existsSync(`${OWN}/notes.md`),
+	JSON.stringify(a6.results),
+);
 
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
 process.exit(failures ? 1 : 0);
