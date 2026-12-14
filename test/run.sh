@@ -146,7 +146,7 @@ install_and_check() {
   fi
 
   # the old automatic limit: '3' is turned off with a notice, any other value stays,
-  # atrium.json is created once and never overwritten
+  # atrium.json is created once; later installs only add a missing allowCommands, every other setting stays
   printf '%-16s ' "install-migrate"
   O="$WORK/old-home"
   K="$WORK/keep-home"
@@ -165,10 +165,13 @@ install_and_check() {
     && grep -q "^# export PI_ATRIUM_MAX_AWAITING='3'" "$O/.pi/atrium.env" \
     && ! grep -q "^export PI_ATRIUM_MAX_AWAITING" "$O/.pi/atrium.env" \
     && grep -q "已停用.*PI_ATRIUM_MAX_AWAITING='3'" "$WORK/old.log" \
-    && cmp -s "$O/.pi/atrium.json" "$WORK/atrium.json.before" \
+    && "$NODE_BIN" -e 'const [a, b] = process.argv.slice(1).map((f) => JSON.parse(require("fs").readFileSync(f, "utf8")));
+      const { allowCommands, ...rest } = a; process.exit(Array.isArray(allowCommands) && allowCommands.length && JSON.stringify(rest) === JSON.stringify(b) ? 0 : 1)' \
+      "$O/.pi/atrium.json" "$WORK/atrium.json.before" \
+    && cp "$O/.pi/atrium.json" "$WORK/atrium.json.after" \
     && install_in "$O" --reconfigure >"$WORK/old-reconfigure.log" 2>&1 \
     && grep -q "^export PI_ATRIUM_MAX_AWAITING=''$" "$O/.pi/atrium.env" \
-    && cmp -s "$O/.pi/atrium.json" "$WORK/atrium.json.before" \
+    && cmp -s "$O/.pi/atrium.json" "$WORK/atrium.json.after" \
     && install_in "$K" >"$WORK/keep.log" 2>&1 \
     && grep -q "^export PI_ATRIUM_MAX_AWAITING='4'$" "$K/.pi/atrium.env" \
     && ! grep -q "已停用.*PI_ATRIUM_MAX_AWAITING" "$WORK/keep.log" \
@@ -179,6 +182,35 @@ install_and_check() {
     cat "$WORK/old.log" "$WORK/keep.log" >&2 2>/dev/null || true
     grep -H MAX_AWAITING "$O/.pi/atrium.env" "$K/.pi/atrium.env" >&2 || true
     cat "$O/.pi/atrium.json" >&2
+    fail=1
+  fi
+
+  # the global allowlist: a fresh install adds the default list to atrium.json and records it as approved;
+  # a list the person has (even an empty one) is never changed or approved by the installer
+  printf '%-16s ' "install-allow"
+  E="$WORK/allow-home"
+  mkdir -p "$E/.pi" "$E/shim"
+  ln -s "$ROOT/node_modules/.bin/pi" "$E/shim/pi"
+  printf "export PI_ATRIUM_PROVIDER=''\nexport PI_ATRIUM_PROJECTS_ROOT='%s'\n" "$PIKIT_TEST_TMP/old-projects" >"$E/.pi/atrium.env"
+  echo '{ "allowCommands": [] }' >"$E/.pi/atrium.json"
+  cp "$E/.pi/atrium.json" "$WORK/allow-before.json"
+  if "$NODE_BIN" -e '
+      const fs = require("fs"); const crypto = require("crypto"); const [cfg, approvals, defaults] = process.argv.slice(1);
+      const list = JSON.parse(fs.readFileSync(cfg, "utf8")).allowCommands;
+      const want = JSON.parse(fs.readFileSync(defaults, "utf8")).map((e) => e.command);
+      const fp = crypto.createHash("sha256").update(JSON.stringify(list)).digest("hex");
+      process.exit(JSON.stringify(list) === JSON.stringify(want) && JSON.parse(fs.readFileSync(approvals, "utf8"))[cfg] === fp ? 0 : 1)' \
+      "$PIKIT_TEST_HOME/.pi/atrium.json" "$PIKIT_TEST_HOME/.pi/atrium-state/allow-approvals.json" "$ROOT/extensions/lib/default-allow-commands.json" \
+    && grep -q "全域免確認清單" "$WORK/install.log" \
+    && install_in "$E" >"$WORK/allow.log" 2>&1 \
+    && cmp -s "$E/.pi/atrium.json" "$WORK/allow-before.json" \
+    && ! grep -qF "$E/.pi/atrium.json" "$E/.pi/atrium-state/allow-approvals.json" 2>/dev/null \
+    && grep -q "沿用你在 .* 的 allowCommands" "$WORK/allow.log"; then
+    echo "ok"
+  else
+    echo "FAILED"
+    cat "$WORK/allow.log" >&2 2>/dev/null || true
+    cat "$PIKIT_TEST_HOME/.pi/atrium.json" "$E/.pi/atrium.json" >&2
     fail=1
   fi
 

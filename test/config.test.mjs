@@ -91,6 +91,17 @@ const envOnly = loadConfig({ PI_ATRIUM_CONFIG: `${T}/missing.json`, PI_ATRIUM_MA
 check("env beats defaults when there is no file", envOnly.config.backpressure.maxAwaiting === 2 && envOnly.config.backpressure.remindAt === 1, show(envOnly));
 check("every field has an environment variable", Object.keys(ENV_VARS).length === 15 && Object.values(ENV_VARS).every((v) => v.startsWith("PI_ATRIUM_")));
 
+// allowCommands: the global list of commands the permission gate does not ask about (file only)
+check("no file: allowCommands is an empty list", show(none.config.allowCommands) === "[]", show(none.config));
+const allowFile = loadConfig(withFile({ allowCommands: ["rm -rf dist", "bin/seed-test *"] }));
+check("allowCommands read from the file", !allowFile.error && show(allowFile.config.allowCommands) === show(["rm -rf dist", "bin/seed-test *"]), show(allowFile));
+check("allowCommands: [] is kept as an empty list (turns the list off)", show(loadConfig(withFile({ allowCommands: [] })).config.allowCommands) === "[]");
+for (const bad of ["rm -rf dist", [""], ["  "], [1], ["a\nb"], { a: 1 }]) {
+	const r = loadConfig(withFile({ allowCommands: bad, backpressure: { maxAwaiting: 4 } }));
+	check(`allowCommands ${show(bad)}: an error, and the whole file is left out`, r.error?.includes("allowCommands") && show(r.config.allowCommands) === "[]" && r.config.backpressure.maxAwaiting === null, show(r));
+}
+check("allowCommands has no environment variable (file only)", !Object.keys(ENV_VARS).includes("allowCommands") && !Object.values(ENV_VARS).some((v) => /ALLOW_COMMANDS/.test(v)));
+
 // 4. mistakes are reported, never silently ignored ------------------------------------------
 const unknownTop = loadConfig(withFile({ backpressure: { maxAwaiting: 5 }, maxAwaiting: 3 }));
 check(

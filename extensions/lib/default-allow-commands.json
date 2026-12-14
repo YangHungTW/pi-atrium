@@ -1,0 +1,9 @@
+[
+	{ "command": "rm -rf node_modules", "why": "重裝 Node 套件前清掉舊的；只刪目前資料夾裡的 node_modules" },
+	{ "command": "rm -rf tmp/cache", "why": "清 Rails（bootsnap、assets）的快取，重開就會再產生" },
+	{ "command": "rm -rf coverage", "why": "清測試覆蓋率報告，跑測試會再產生" },
+	{ "command": "rm -rf dist", "why": "清前端或 Node 的打包產物，build 會再產生" },
+	{ "command": "rm -rf .pytest_cache", "why": "清 pytest 的快取，跑測試會再產生" },
+	{ "command": "RAILS_ENV=test bin/rails db:reset", "why": "只重建測試資料庫；寫死 RAILS_ENV=test，後面不能再接別的參數" },
+	{ "command": "RAILS_ENV=test bin/rails db:schema:load", "why": "只把 schema 載進測試資料庫；同樣寫死 RAILS_ENV=test" }
+]
