@@ -46,6 +46,7 @@ ATRIUM_HOME="${PI_ATRIUM_HOME:-$HOME/.pi/atrium}"
 ATRIUM_ENV="${PI_ATRIUM_ENV:-$HOME/.pi/atrium.env}"
 BIN_DIR="${PI_ATRIUM_BIN:-$HOME/.local/bin}"
 HC_TEMPLATES="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates"
+HERDR_APP_DIR="${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}"
 PI_AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 NODE_MIN="22.19.0"
 
@@ -520,6 +521,42 @@ if command -v hc >/dev/null || [ -d "$(dirname "$HC_TEMPLATES")" ]; then
     mv "$tmp" "$dest"
   done
   ok "templates：pi-owner、pi-worker、pi-worker-fast、pi-reviewer、pi-verifier、pi-assistant、pi-admin"
+fi
+
+# 8b. Herdr App layout -----------------------------------------------------------
+# Only with the Herdr App (its folder or its command) and without --skip-herdr. A pi-atrium.json that is not
+# the copy this installed (kept in the state folder) is the person's: backed up as .bak first. Then atrium.json's
+# herdr.layout becomes "pi-atrium" (the dispatcher switches to it); nothing else in the file changes.
+if [ "$SKIP_HERDR" = 0 ] && { [ -d "$HERDR_APP_DIR" ] || command -v herdr-app >/dev/null; }; then
+  say "安裝 Herdr App layout 到 $HERDR_APP_DIR/layouts"
+  layout_src="$ATRIUM_HOME/herdr-layouts/pi-atrium.json"
+  layout_dest="$HERDR_APP_DIR/layouts/pi-atrium.json"
+  layout_mine="$STATE_DIR/herdr-layout-installed.json"
+  mkdir -p "$HERDR_APP_DIR/layouts" "$STATE_DIR"
+  if [ -f "$layout_dest" ] && ! cmp -s "$layout_dest" "$layout_src" && ! cmp -s "$layout_dest" "$layout_mine"; then
+    cp "$layout_dest" "$layout_dest.bak"
+    warn "已備份你原本的 pi-atrium.json 為 pi-atrium.json.bak"
+  fi
+  cp "$layout_src" "$layout_dest"
+  cp "$layout_src" "$layout_mine"
+  ok "layout：${layout_dest}"
+  prev="$(CONFIG="$ATRIUM_CONFIG" node -e '
+    const fs = require("fs"); const file = process.env.CONFIG;
+    let cfg;
+    try { cfg = JSON.parse(fs.readFileSync(file, "utf8")); } catch { console.log("unreadable"); process.exit(0); }
+    const ok = (o) => o && typeof o === "object" && !Array.isArray(o);
+    if (!ok(cfg) || (cfg.herdr !== undefined && !ok(cfg.herdr))) { console.log("unreadable"); process.exit(0); }
+    const before = cfg.herdr?.layout;
+    if (before !== "pi-atrium") {
+      cfg.herdr = { ...cfg.herdr, layout: "pi-atrium" };
+      fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n");
+    }
+    console.log(before === undefined ? "沒有設定" : JSON.stringify(before));
+  ' || true)"
+  case "$prev" in
+    unreadable | "") warn "讀不懂 ${ATRIUM_CONFIG}，沒有設定 herdr.layout" ;;
+    *) ok "${ATRIUM_CONFIG} 的 herdr.layout 設為 \"pi-atrium\"（原本：${prev}）；不要切換就改回 null" ;;
+  esac
 fi
 
 # 9. global AGENTS.md, memory, ledger, safer pi settings ---------------------------
