@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Remove pi-atrium. Keeps pi, herdr, your memory, ledger and atrium.env unless --purge.
+# The development skills install.sh put in ~/.agents/skills go too, except any you changed since (and
+# your own skills, which install.sh never touched). webwright's browser venv goes only with --purge.
 # --purge removes the data of this install only: with PI_ATRIUM_DATA, what lies under it (each piece's
 # own variable wins, as in install.sh and extensions/lib/config.ts); without it, the ones under ~/.pi.
 set -euo pipefail
@@ -27,6 +29,7 @@ LEDGER_DIR="$(data_path "${PI_ATRIUM_LEDGER:-}" ledger "$HOME/.pi/ledger")"
 BOARD_DIR="$(data_path "${PI_ATRIUM_BOARD:-}" board "$HOME/.pi/board")"
 STATE_DIR="$(data_path "${PI_ATRIUM_STATE:-}" atrium-state "$HOME/.pi/atrium-state")"
 ATRIUM_CONFIG="$(data_path "${PI_ATRIUM_CONFIG:-}" atrium.json "$HOME/.pi/atrium.json")"
+WEBWRIGHT_DIR="$(data_path "${PI_ATRIUM_WEBWRIGHT:-}" webwright "$HOME/.pi/webwright")"
 
 # Unregister the pi package with the pi install.sh used, found the same way: PI_ATRIUM_PI_BIN (from the
 # environment, else the one install.sh wrote to atrium.env), else pi on PATH, else this checkout's
@@ -55,19 +58,36 @@ for t in pi-owner pi-worker pi-worker-fast pi-reviewer pi-assistant pi-admin; do
     [ -f "$f.bak" ] && mv "$f.bak" "$f"
   fi
 done
+# the skills install.sh added: its list is in the state folder; the script is the installed one, else this checkout's
+skills_manifest="$STATE_DIR/skills-installed.json"
+if [ -f "$skills_manifest" ]; then
+  skills_js="$ATRIUM_HOME/scripts/install-skills.mjs"
+  [ -f "$skills_js" ] || skills_js="$SRC/scripts/install-skills.mjs"
+  if command -v node >/dev/null && [ -f "$skills_js" ]; then
+    if skills_out="$(node "$skills_js" uninstall --manifest "$skills_manifest")"; then
+      n="$(grep -c '^removed ' <<<"$skills_out" || true)"
+      echo "已移除 pi-atrium 安裝的 ${n} 個 skill。"
+      while IFS= read -r line; do case "$line" in kept\ *) echo "  ${line}" ;; esac; done <<<"$skills_out"
+    else
+      echo "skills 沒有移除成功，清單留在 ${skills_manifest}" >&2
+    fi
+  else
+    echo "找不到 node，pi-atrium 安裝的 skill 沒有移除：清單在 ${skills_manifest}" >&2
+  fi
+fi
 rm -rf "$ATRIUM_HOME"
 echo "已移除 pi-atrium。"
 if [ "$PURGE" = 1 ]; then
   if [ -z "$DATA_DIR" ]; then
-    rm -rf "$MEMORY_DIR" "$LEDGER_DIR" "$BOARD_DIR" "$STATE_DIR" "${PI_ATRIUM_ENV:-$HOME/.pi/atrium.env}" "$ATRIUM_CONFIG" "${PI_ATRIUM_CREDENTIALS:-$HOME/.pi/atrium-credentials.env}"
-    echo "也已刪除記憶、看板、紀錄、核准紀錄、atrium.env、atrium.json 和 atrium-credentials.env。"
+    rm -rf "$MEMORY_DIR" "$LEDGER_DIR" "$BOARD_DIR" "$STATE_DIR" "$WEBWRIGHT_DIR" "${PI_ATRIUM_ENV:-$HOME/.pi/atrium.env}" "$ATRIUM_CONFIG" "${PI_ATRIUM_CREDENTIALS:-$HOME/.pi/atrium-credentials.env}"
+    echo "也已刪除記憶、看板、紀錄、核准紀錄、webwright、atrium.env、atrium.json 和 atrium-credentials.env。"
   else
     # one office's data: atrium.env and atrium-credentials.env only when named for it, never ~/.pi's
-    rm -rf "$MEMORY_DIR" "$LEDGER_DIR" "$BOARD_DIR" "$STATE_DIR" "$ATRIUM_CONFIG" ${PI_ATRIUM_ENV:+"$PI_ATRIUM_ENV"} ${PI_ATRIUM_CREDENTIALS:+"$PI_ATRIUM_CREDENTIALS"}
-    echo "也已刪除 ${DATA_DIR} 的記憶、看板、紀錄、核准紀錄和 atrium.json${PI_ATRIUM_ENV:+，以及 ${PI_ATRIUM_ENV}}${PI_ATRIUM_CREDENTIALS:+、${PI_ATRIUM_CREDENTIALS}}。~/.pi 底下的沒有動。"
+    rm -rf "$MEMORY_DIR" "$LEDGER_DIR" "$BOARD_DIR" "$STATE_DIR" "$WEBWRIGHT_DIR" "$ATRIUM_CONFIG" ${PI_ATRIUM_ENV:+"$PI_ATRIUM_ENV"} ${PI_ATRIUM_CREDENTIALS:+"$PI_ATRIUM_CREDENTIALS"}
+    echo "也已刪除 ${DATA_DIR} 的記憶、看板、紀錄、核准紀錄、webwright 和 atrium.json${PI_ATRIUM_ENV:+，以及 ${PI_ATRIUM_ENV}}${PI_ATRIUM_CREDENTIALS:+、${PI_ATRIUM_CREDENTIALS}}。~/.pi 底下的沒有動。"
   fi
 elif [ -n "$DATA_DIR" ]; then
   echo "保留了 ${DATA_DIR} 的資料（記憶、看板、紀錄、atrium.json、無專案任務）和 atrium.env（要一起刪請加 --purge）。"
 else
-  echo "保留了 ~/pi-tasks、~/.pi/memory、~/.pi/board、~/.pi/ledger、~/.pi/atrium.env、~/.pi/atrium.json、~/.pi/atrium-credentials.env、~/.pi/atrium-plugins 和 ~/.pi/agent/AGENTS.md（要一起刪請加 --purge）。"
+  echo "保留了 ~/pi-tasks、~/.pi/memory、~/.pi/board、~/.pi/ledger、~/.pi/atrium.env、~/.pi/atrium.json、~/.pi/atrium-credentials.env、~/.pi/atrium-plugins、~/.pi/webwright 和 ~/.pi/agent/AGENTS.md（要一起刪請加 --purge）。"
 fi

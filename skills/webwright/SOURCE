@@ -1,0 +1,6 @@
+microsoft/CUAWright (formerly Webwright), skills/cuawright-web, at commit
+35dbcf389ce2d9a77eb22f539c79a1274ea53559 (2026-10-26). MIT: see LICENSE.
+Copied from YangHungTW/atrium (src/hub/skills/webwright). Two changes for pi-atrium: the frontmatter
+name is webwright (Agent Skills wants it to match the folder), and a section "在 pi-atrium 裡" comes
+right after the frontmatter (Python path filled in by scripts/install-skills.mjs, workspace in
+.pi-task/). Everything else, references included, is kept as it was.
