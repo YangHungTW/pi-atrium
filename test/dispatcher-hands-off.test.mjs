@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, wr
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 import { execReady } from "./exec-ready.mjs";
+import { INTRUDERS, intruderCalls, intruders } from "./intruders.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -73,21 +74,21 @@ const ledger = () =>
 const git = (repo) => execSync("git rev-parse HEAD; git status --porcelain --untracked-files=all", { cwd: repo, encoding: "utf8" });
 const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
 
-async function run(steps, { terminal = "t1", path = `${T}/bin` } = {}) {
+async function run(steps, { terminal = "t1", path = `${T}/bin`, extensions = [] } = {}) {
 	process.env.PI_ATRIUM_ROLE = "dispatcher";
 	process.env.PATH = `${path}:${BASE_PATH}`;
 	if (terminal) process.env.HC_TERMINAL_ID = terminal;
 	else delete process.env.HC_TERMINAL_ID;
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 	faux.setResponses([...steps, fauxAssistantMessage("done")]);
-	const loader = new DefaultResourceLoader({ cwd: ROOT, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider)] });
+	const loader = new DefaultResourceLoader({ cwd: ROOT, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider), ...extensions] });
 	await loader.reload();
 	const { session } = await createAgentSession({ cwd: ROOT, agentDir: `${HOME}/.pi/agent`, resourceLoader: loader, sessionManager: SessionManager.inMemory(), model: faux.getModel() });
 	await session.bindExtensions({});
 	const active = session.agent.state.tools.map((t) => t.name);
 	const results = [];
 	session.subscribe((e) => {
-		if (e.type === "tool_execution_end") results.push({ isError: e.isError, text: show(e.result?.content ?? e.result) });
+		if (e.type === "tool_execution_end") results.push({ name: e.toolName, isError: e.isError, text: show(e.result?.content ?? e.result) });
 	});
 	await session.prompt("go");
 	session.dispose();
@@ -110,6 +111,25 @@ check(
 	t.active.join(","),
 );
 check("dispatcher: bash, write and edit calls all fail", t.results.length === 3 && t.results.every((r) => r.isError), show(t.results));
+
+// 1b. an allowlist: exactly its tools, and anything else that gets in is blocked and written down -----------------
+const DISPATCHER_TOOLS = ["read", "grep", "find", "ls", "projects_list", "board", "req_verify", "stage_approve", "req_kill", "metrics", "impossible", "task_start", "task_accept", "owner_dispatch", "agent_send", "terminals"];
+const same = (a, b) => show([...a].sort()) === show([...b].sort());
+const ix = intruders();
+const ti = await run([intruderCalls(fauxAssistantMessage, fauxToolCall)], { extensions: [ix.extension] });
+check("dispatcher: active tools at session start are exactly the allowlist (other extensions' tools left out)", same(ti.active, DISPATCHER_TOOLS), ti.active.join(","));
+check("dispatcher: active tools when the run starts are exactly the allowlist", same(ix.seen.atStart ?? [], DISPATCHER_TOOLS), show(ix.seen.atStart));
+const blockedD = INTRUDERS.map((n) => ti.results.find((r) => r.name === n));
+check(
+	"dispatcher: mcp__*, codemode, tool_search, another extension's tool and a late tool are all blocked, none ran",
+	blockedD.every((r) => r?.isError && r.text.includes("總管只能用自己的工具")) && !ti.results.some((r) => r.text.includes("RAN")),
+	show(ti.results),
+);
+check(
+	"dispatcher: each blocked call is in the ledger (rule tool-allowlist)",
+	INTRUDERS.every((n) => ledger().some((e) => e.rule === "tool-allowlist" && e.decision === "blocked" && e.detail === `dispatcher ${n}`)),
+	show(ledger().filter((e) => e.rule === "tool-allowlist")),
+);
 
 // 2. a project's request goes to its owner ----------------------------------------------------------
 const REQ = "購物車加上優惠券：結帳頁可以輸入代碼";

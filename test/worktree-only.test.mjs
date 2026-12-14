@@ -11,6 +11,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 import { execReady } from "./exec-ready.mjs";
 import { hcSent } from "./hc-sent.mjs";
+import { INTRUDERS, intruderCalls, intruders } from "./intruders.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -84,7 +85,7 @@ const ledger = () =>
 const state = (repo) => sh("git rev-parse main; git status --porcelain --untracked-files=all", repo);
 const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
 
-async function run(role, cwd, steps, { env = {} } = {}) {
+async function run(role, cwd, steps, { env = {}, extensions = [] } = {}) {
 	process.env.PI_ATRIUM_ROLE = role;
 	process.env.HC_TERMINAL_ID = "t1";
 	const saved = {};
@@ -95,7 +96,7 @@ async function run(role, cwd, steps, { env = {} } = {}) {
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 	let asked = 0;
 	faux.setResponses([...steps.map((s) => async () => (asked++, s)), fauxAssistantMessage("done")]);
-	const loader = new DefaultResourceLoader({ cwd, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider)] });
+	const loader = new DefaultResourceLoader({ cwd, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider), ...extensions] });
 	await loader.reload();
 	const { session } = await createAgentSession({ cwd, agentDir: `${HOME}/.pi/agent`, resourceLoader: loader, sessionManager: SessionManager.inMemory(), model: faux.getModel() });
 	await session.bindExtensions({});
@@ -103,7 +104,7 @@ async function run(role, cwd, steps, { env = {} } = {}) {
 	const params = Object.fromEntries(session.agent.state.tools.map((t) => [t.name, Object.keys(t.parameters?.properties ?? {})]));
 	const results = [];
 	session.subscribe((e) => {
-		if (e.type === "tool_execution_end") results.push({ isError: e.isError, text: show(e.result?.content ?? e.result) });
+		if (e.type === "tool_execution_end") results.push({ name: e.toolName, isError: e.isError, text: show(e.result?.content ?? e.result) });
 	});
 	await session.prompt("go");
 	session.dispose();
@@ -128,6 +129,43 @@ check(
 	`${o0.active} ${show(o0.params.worker_start)}`,
 );
 check("worker_start before the requirement exists / has a worktree: refused, nothing started", o0.results[0]?.isError && !log(HCLOG).includes("hc run"), show(o0.results));
+
+// 1b. the owner's allowlist: exactly its tools, and anything else that gets in is blocked and written down ----------
+{
+	const OWNER_TOOLS = ["read", "grep", "find", "ls", "write", "board", "req_update", "owner_reply", "req_define", "req_worktree", "req_branch", "worker_start", "reviewer_start", "verifier_start", "research_start", "agent_send", "terminals", "open_pr", "stage_done", "req_realign", "memory_read", "memory_propose", "run_gate", "impossible"];
+	const same = (a, b) => show([...a].sort()) === show([...b].sort());
+	const ix = intruders();
+	const oi = await run("owner", SHOP, [intruderCalls(fauxAssistantMessage, fauxToolCall)], { extensions: [ix.extension] });
+	check("owner: active tools at session start are exactly the allowlist (other extensions' tools left out)", same(oi.active, OWNER_TOOLS), oi.active.join(","));
+	check("owner: active tools when the run starts are exactly the allowlist", same(ix.seen.atStart ?? [], OWNER_TOOLS), show(ix.seen.atStart));
+	const blocked = INTRUDERS.map((n) => oi.results.find((r) => r.name === n));
+	check(
+		"owner: mcp__*, codemode, tool_search, another extension's tool and a late tool are all blocked, none ran",
+		blocked.every((r) => r?.isError && r.text.includes("負責人只能用自己的工具")) && !oi.results.some((r) => r.text.includes("RAN")),
+		show(oi.results),
+	);
+	const led = readdirSync(`${HOME}/.pi/ledger`).flatMap((f) => readFileSync(`${HOME}/.pi/ledger/${f}`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)));
+	check(
+		"owner: each blocked call is in the ledger (rule tool-allowlist)",
+		INTRUDERS.every((n) => led.some((e) => e.rule === "tool-allowlist" && e.decision === "blocked" && e.detail === `owner ${n}`)),
+		show(led.filter((e) => e.rule === "tool-allowlist")),
+	);
+	// what was there stays: bash refused, write only under .pi-task/ (the permission gate's message comes first)
+	const ok = await run("owner", SHOP, [
+		fauxAssistantMessage([
+			fauxToolCall("bash", { command: "git worktree add ../x" }),
+			fauxToolCall("write", { path: `${SHOP}/app.rb`, content: "x" }),
+			fauxToolCall("write", { path: `${SHOP}/.pi-task/notes.md`, content: "x" }),
+		]),
+	]);
+	const [b, w, tw] = ["bash", "write", "write"].map((n, k) => ok.results.filter((r) => r.name === n)[k === 2 ? 1 : 0]);
+	check(
+		"owner: bash refused, a write outside .pi-task/ refused with where to write; a .pi-task/ write still works",
+		b?.isError && !b.text.includes("RAN") && w?.isError && w.text.includes(".pi-task/") && tw && !tw.isError,
+		show(ok.results),
+	);
+	rmSync(`${SHOP}/.pi-task/notes.md`, { force: true });
+}
 
 // 2. end to end: requirement -> owner -> feat/<id> worktree -> worker commits ----------------------------
 const o1 = await run("owner", SHOP, [
