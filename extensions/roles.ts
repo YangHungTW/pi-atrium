@@ -62,6 +62,7 @@ const ATRIUM_TOOLS = [
 	"task_update",
 	"task_accept",
 	"owner_dispatch",
+	"owner_reply",
 	"agent_send",
 	"terminals",
 	"worker_start",
@@ -231,11 +232,17 @@ export default function roles(pi: ExtensionAPI) {
 			}
 			pi.setActiveTools([...next]);
 		}
+		// A dispatcher outside herdr (bin/pi-dispatcher with PI_ATRIUM_ALLOW_NO_HERDR=1) can read the board but start
+		// no one: said in the status bar for as long as it runs, and once out loud.
+		const outsideHerdr = role === "dispatcher" && !process.env.HC_TERMINAL_ID;
 		try {
 			// "worker - Mina · add-cart (t3p)": the name the atrium mod and the messages use (lib/agent-names.ts)
 			const label = role === "solo" ? withTerminal(LABEL.solo, process.env.HC_TERMINAL_ID) : askerLabel(asker(ctx.cwd, role), role);
 			if (role !== "solo") setSelfLabel(label);
-			if (ctx.hasUI) ctx.ui.setStatus("pi-atrium-role", label);
+			if (ctx.hasUI) {
+				ctx.ui.setStatus("pi-atrium-role", outsideHerdr ? `${LABEL[role]} · 不在 herdr（無法派工）` : label);
+				if (outsideHerdr) ctx.ui.notify("總管不在 herdr 裡：可以看看板，但沒辦法啟動負責人或助理。要派工請在 Herdr App 開分頁執行 pi-dispatcher。", "warning");
+			}
 		} catch {
 			// cosmetic only
 		}

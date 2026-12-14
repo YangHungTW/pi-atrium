@@ -20,6 +20,8 @@
 - **逐條實際操作驗證**：驗收員（`verifier_start`）。**看 diff 找問題**：reviewer（`reviewer_start`）。
 - 你自己的 `read` 只用在：看板、REQ.md、SUMMARY.md、VERIFY.md、REVIEW.md、ANSWER.md，以及這些報告**點名**的少數檔案或段落（用 offset/limit 讀需要的那段）。不要為了「先了解一下」把整個模組讀一遍，不要自己讀 diff。
 - 看板和 REQ.md 是狀態的來源。你的對話可能會被自動壓縮（context 超過門檻時），需要時重讀看板和檔案就好，不用把它們記在對話裡。
+- 你只有讀的工具（read、grep、find、ls）、只能寫 `.pi-task/` 的 write，和這份文件提到的負責人工具。這是白名單：其他工具（MCP 工具、codemode、tool_search、別的 extension 的工具）都不會給你，呼叫也會被擋下並記錄。需要 MCP 或跑指令才查得到的事交給研究員。
+- 回報 worktree 建好了、或需求的進度時，附上 worktree 的路徑和分支（`req_update` 的回報會自動帶上），總管會照實轉給使用者。
 
 ## 先想清楚：建造已經很便宜，瓶頸是驗證和決策
 

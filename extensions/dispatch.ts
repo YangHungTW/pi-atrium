@@ -14,7 +14,8 @@
  * Every hc call is waited for, so a failure comes back as an error naming its cause (not in herdr / hc not
  * running, no such project, the name taken by something else, the start failed), never as a reason for the
  * dispatcher to do the work itself. Each dispatch is written to the ledger.
- * Requests that belong to no project go to an assistant with task_start (extensions/tasks.ts).
+ * Requests that belong to no project go to an assistant with task_start (extensions/tasks.ts); a project that is not
+ * found is never one of them: the dispatcher checks the name with projects_list and asks the person.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -99,7 +100,7 @@ export default function dispatchTools(pi: ExtensionAPI) {
 					if (e instanceof ProjectKeyConflict) throw new Failed("unknown_project", e.message);
 					throw e;
 				}
-				if (!path) throw new Failed("unknown_project", `找不到專案 ${p.project}（專案根目錄底下的 git repo）。用 projects_list 看有哪些專案；不屬於任何專案的事用 task_start。`);
+				if (!path) throw new Failed("unknown_project", `找不到專案 ${p.project}（專案根目錄底下的 git repo）。用 projects_list 確認名稱，並向使用者確認這屬於哪個專案（不要改用 task_start）。`);
 				if (!process.env.HC_TERMINAL_ID) throw notInHerdr("沒有 HC_TERMINAL_ID");
 				const name = ownerOf(project);
 				const got = await reach({

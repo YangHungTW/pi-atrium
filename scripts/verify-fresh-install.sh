@@ -409,10 +409,11 @@ exit 1
     check "mixed 沒有 amazon-bedrock/ 模型：不問 AWS、不做 Bedrock 身分檢查（沒有呼叫 aws）" sh -c "! grep -q '^aws' '$calls'"
     # the launchers: --model only, never --provider
     : >"$calls"
-    local launch ok_launch=1
+    local launch ok_launch=1 code
     for launch in "pi-owner:$o" "pi-dispatcher:$d" "pi-worker:$w" "pi-worker --fast:$f" "pi-reviewer:$o" "pi-assistant:$w" "pi-admin:$o"; do
       # shellcheck disable=SC2086 # "pi-worker --fast" is the command and its flag
-      run PATH="$fk:$path_nopi" PI_ATRIUM_ENV="$work/home-mix/.pi/atrium.env" HOME="$work/home-mix" \
+      # HC_TERMINAL_ID: as in herdr (pi-dispatcher refuses to start without it)
+      run PATH="$fk:$path_nopi" PI_ATRIUM_ENV="$work/home-mix/.pi/atrium.env" HOME="$work/home-mix" HC_TERMINAL_ID=t1 \
         "$work/home-mix/.local/bin/"${launch%%:*} LAUNCH >/dev/null 2>&1 || ok_launch=0
       grep -qxF "pi --model ${launch#*:} --session-dir $data/sessions LAUNCH" "$calls" || ok_launch=0
     done
@@ -422,6 +423,15 @@ exit 1
       fail "啟動腳本拿到混用的 atrium.env：七個角色都只帶 --model provider/model，不帶 --provider"
       sed 's/^/    /' "$calls"
     fi
+    # outside herdr (no HC_TERMINAL_ID) pi-dispatcher refuses: exit 1, pi never runs
+    : >"$calls"
+    set +e
+    run PATH="$fk:$path_nopi" PI_ATRIUM_ENV="$work/home-mix/.pi/atrium.env" HOME="$work/home-mix" \
+      "$work/home-mix/.local/bin/pi-dispatcher" LAUNCH >/dev/null 2>"$work/no-herdr.err"
+    code=$?
+    set -e
+    check "pi-dispatcher 沒有 HC_TERMINAL_ID（不在 herdr）：exit 1 拒絕啟動，說明要在 Herdr App 執行，沒有呼叫 pi" \
+      sh -c "test '$code' = 1 && grep -q 'Herdr App' '$work/no-herdr.err' && ! grep -q '^pi --model' '$calls'"
 
     # --yes, no provider but the models say provider/model: the same as mixed
     mixed_install noprov PI_ATRIUM_PROVIDER= AWS_PROFILE=not-used \

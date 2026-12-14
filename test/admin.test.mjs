@@ -96,7 +96,11 @@ check("anything that writes or runs programs is not read-only", rw.every((c) => 
 const ID = "20261207-global-rails-skill";
 const DIR = `${TASKS}/${ID}`;
 const d1 = await run("dispatcher", `${T}/projects`, [call("task_start", { title: "加 Rails review skill", brief: "x", kind: "admin", id: "20261207-no-ui" })], { terminal: "t1" });
-check("admin task without UI is refused", d1.results[0].text.includes("需要使用者在互動模式確認") && !existsSync(`${TASKS}/20261207-no-ui`), d1.results[0].text);
+check("admin task without UI is refused, as an error", d1.results[0].isError === true && d1.results[0].text.includes("需要使用者在互動模式確認") && !existsSync(`${TASKS}/20261207-no-ui`), d1.results[0].text);
+process.env.PI_ATRIUM_ADMIN = "0";
+const d1off = await run("dispatcher", `${T}/projects`, [call("task_start", { title: "加 Rails review skill", brief: "x", kind: "admin", id: "20261207-admin-off" })], { terminal: "t1" });
+delete process.env.PI_ATRIUM_ADMIN;
+check("admin turned off (PI_ATRIUM_ADMIN=0): an error, nothing created", d1off.results[0].isError === true && d1off.results[0].text.includes("關閉了管理員") && !existsSync(`${TASKS}/20261207-admin-off`), d1off.results[0].text);
 const d2 = await run(
 	"dispatcher",
 	`${T}/projects`,
@@ -107,7 +111,7 @@ const d2 = await run(
 	{ answers: [false, true], terminal: "t1" },
 );
 check("confirmation dialog explains every change will be approved", d2.dialogs[0]?.title.includes("管理員") && d2.dialogs[0]?.message.includes("每一個寫入或指令都會再請你核准"), JSON.stringify(d2.dialogs[0]));
-check("denied: nothing created", d2.results[0].text.includes("沒有同意") && !existsSync(`${TASKS}/20261207-denied`), d2.results[0].text);
+check("denied: nothing created, an error", d2.results[0].isError === true && d2.results[0].text.includes("沒有同意") && !existsSync(`${TASKS}/20261207-denied`), d2.results[0].text);
 // admin-<id> is 33 characters here: herdr takes 32, so the name is shortened (common.ts agentName)
 const ADMIN_NAME = "admin-20261207-global-r-08038858";
 check("approved: pi-admin started in herdr as admin-<id>, kept within herdr's 32 characters", ADMIN_NAME.length === 32 && `admin-${ID}`.length === 33 && log().includes(`hc run --bg --outlive-parent --name ${ADMIN_NAME} --cwd ${DIR} pi-admin`) && readFileSync(`${DIR}/TASK.md`, "utf8").includes("不改 pi-atrium 的程式"), log());

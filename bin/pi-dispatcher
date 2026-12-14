@@ -9,8 +9,19 @@ while [ -L "$self" ]; do
 done
 . "$(cd "$(dirname "$self")" && pwd)/pi-atrium-env.sh"
 export PI_ATRIUM_ROLE=dispatcher
+# Outside herdr the dispatcher can start no one, and would be tempted to do the work itself: refuse, unless the
+# person only wants to look (PI_ATRIUM_ALLOW_NO_HERDR=1, the board read-only) or asks pi about itself.
 if [ -z "${HC_TERMINAL_ID:-}" ]; then
-  echo "pi-atrium: 提醒：不在 herdr 裡，總管無法啟動負責人。請在 Herdr App 開分頁執行，或：hc run --name dispatcher --cwd \"\$PI_ATRIUM_PROJECTS_ROOT\" pi-dispatcher" >&2
+  case "${1:-}" in
+    --version | --help | -h | --list-models) ;;
+    *)
+      if [ "${PI_ATRIUM_ALLOW_NO_HERDR:-}" != "1" ]; then
+        echo "pi-atrium: 總管要在 herdr 裡執行（沒有 HC_TERMINAL_ID），沒有啟動。請在 Herdr App 開分頁執行 pi-dispatcher，或：hc run --name dispatcher --cwd \"\$PI_ATRIUM_PROJECTS_ROOT\" pi-dispatcher" >&2
+        echo "pi-atrium: 只想唯讀看看板，可以用 PI_ATRIUM_ALLOW_NO_HERDR=1 pi-dispatcher（不能派工）。" >&2
+        exit 1
+      fi
+      ;;
+  esac
 fi
 root="$(first_project_root)"
 [ -d "$root" ] && cd "$root"

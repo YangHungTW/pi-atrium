@@ -218,7 +218,7 @@ PI_ATRIUM_DATA=~/offices/acme PI_ATRIUM_ENV=~/offices/acme/atrium.env ./install.
    再跑一次 `./install.sh`，最後會顯示「專案根目錄 …：找到 N 個 git repo」。
 3. 模型來源選 skip 的話，先執行一次 `pi`，用 `/login` 登入、`/model` 選模型，然後離開。用 Bedrock 的話，確認 `aws sts get-caller-identity --profile <profile>` 可以用（SSO 要先 `aws sso login`）。
 4. GitHub 專案：執行 `gh auth login`。
-5. 啟動總管：在 Herdr App 開一個分頁執行 `pi-dispatcher`，或在終端機執行 `hc run --name dispatcher pi-dispatcher`，再用 `hc attach dispatcher` 接上。
+5. 啟動總管：在 Herdr App 開一個分頁執行 `pi-dispatcher`，或在終端機執行 `hc run --name dispatcher pi-dispatcher`，再用 `hc attach dispatcher` 接上。直接在終端機執行 `pi-dispatcher`（不在 herdr 裡）會拒絕啟動；只想唯讀看看板時用 `PI_ATRIUM_ALLOW_NO_HERDR=1 pi-dispatcher`。
 6. 跟總管說一個小需求，確認它能找到專案、交給負責人。
 
 ## 6. 確認裝好了
@@ -295,7 +295,8 @@ scripts/verify-fresh-install.sh --docker IMAGE   # 再到容器裡跑一次（�
      - 只有 `amazon-bedrock/` 模型時才寫 AWS 設定、才呼叫 `aws sts get-caller-identity`；
      - 驗證那一步對七個模型各跑一次 `pi auth check --model <m> --json --no-refresh`（每一次都帶 `--no-refresh`），不是 ready 的提示 `/login <provider>`，回 invalid 時說認不出 provider；
      - 值有單引號、換行或 tab 時（模型、provider、`AWS_PROFILE`、`PI_ATRIUM_ADMIN_ZONES`、補寫的專案根目錄；mixed 和單一 provider 都測）：非 0、指出變數、不寫壞 atrium.env、值裡夾帶的 `touch` 沒有執行，互動模式重問；`$( )` 和反引號照原樣保存；
-     - 七個啟動腳本都只帶 `--model`，不帶 `--provider`；
+     - 七個啟動腳本都只帶 `--model`，不帶 `--provider`（`pi-dispatcher` 帶 `HC_TERMINAL_ID=t1`，像在 herdr 裡一樣）；
+     - 沒有 `HC_TERMINAL_ID` 時 `pi-dispatcher` exit 1 拒絕啟動、說明要在 Herdr App 執行，沒有呼叫 pi；
      - 單一 provider（anthropic、amazon-bedrock）和 skip 寫出的 atrium.env，跟加入混用之前逐字相同。
 4. 確認沒有寫到暫存資料夾以外的地方，用兩種方法：
    - 每個 node 行程都載入一個記錄寫入的 guard，寫到暫存資料夾以外的任何地方都算失敗；
