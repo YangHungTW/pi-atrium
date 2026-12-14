@@ -112,6 +112,17 @@ check("worker alive: nothing", kinds(findProblems([impl()], [...alive, { name: "
 check("worker gone after writing SUMMARY.md: nothing", kinds(findProblems([impl()], alive, NOW, OPTS, () => true)) === "");
 check("implementing without a worktree yet: no worker check", kinds(findProblems([impl({ worktree: undefined })], alive, NOW, OPTS, never)) === "");
 check("owner gone while implementing: the owner is reported, not the worker", kinds(findProblems([impl()], [], NOW, OPTS, never)) === "owner-gone:shop/add-login");
+const ver = (over) => req({ status: "verifying", worktree: `${T}/wt`, verifyStarted: ago(15), ...over });
+check("verifier gone: reported", kinds(findProblems([ver()], alive, NOW, OPTS, never)) === "verifier-gone:shop/add-login");
+const verText = findProblems([ver()], alive, NOW, OPTS, never)[0];
+check("verifier gone: says verifier_start, keyed by when it was started", (verText?.text ?? "").includes("v-add-login") && (verText?.text ?? "").includes("verifier_start") && verText?.updated === ago(15), show(verText));
+check("verifier alive: nothing", kinds(findProblems([ver()], [...alive, { name: "v-add-login" }], NOW, OPTS, never)) === "");
+check("verifier just started: not yet", kinds(findProblems([ver({ verifyStarted: ago(5) })], alive, NOW, OPTS, never)) === "");
+check("verifier gone after reporting: nothing", kinds(findProblems([ver({ acceptance: { at: ago(3), verdict: "pass" } })], alive, NOW, OPTS, never)) === "");
+check("an older report does not count for a new round", kinds(findProblems([ver({ acceptance: { at: ago(30), verdict: "fail" } })], alive, NOW, OPTS, never)) === "verifier-gone:shop/add-login");
+check("verifying with no verifier started: no verifier check", kinds(findProblems([ver({ verifyStarted: undefined })], alive, NOW, OPTS, never)) === "");
+check("owner gone while verifying: the owner is reported, not the verifier", kinds(findProblems([ver()], [], NOW, OPTS, never)) === "owner-gone:shop/add-login");
+check("verifier gone and stalled: only gone", kinds(findProblems([ver({ updated: ago(600) })], alive, NOW, OPTS, never)) === "verifier-gone:shop/add-login");
 check("stalled: reported", kinds(findProblems([req({ updated: ago(130) })], alive, NOW, OPTS, never)) === "stalled:shop/add-login");
 check("stalled: says how long", (findProblems([req({ updated: ago(130) })], alive, NOW, OPTS, never)[0]?.text ?? "").includes("2 小時 10 分鐘"));
 check("stalled: off with stallMinutes null", kinds(findProblems([req({ updated: ago(600) })], alive, NOW, { ...OPTS, stallMinutes: null }, never)) === "");

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pi-atrium installer: pi + herdr-core + the pi-atrium package. Models come from any provider pi
 # supports (Amazon Bedrock, Anthropic, OpenAI, OpenRouter...), or from pi's own defaults.
-# Roles: pi-dispatcher (you talk to it) -> pi-owner (one per project) -> pi-worker / pi-reviewer,
+# Roles: pi-dispatcher (you talk to it) -> pi-owner (one per project) -> pi-worker / pi-reviewer / pi-verifier,
 #        pi-assistant for tasks that belong to no project, pi-admin for global settings and skills.
 #
 #   ./install.sh                 interactive
@@ -14,6 +14,10 @@
 #                                PI_WORKER_MODEL, PI_FAST_MODEL, PI_REVIEW_MODEL, PI_ASSISTANT_MODEL,
 #                                PI_ADMIN_MODEL from env
 #   ./install.sh --global-pi     without pi, install it globally (npm install -g) without asking
+#   ./install.sh --no-skills     do not install the development skills (skills/) into ~/.agents/skills
+#   ./install.sh --with-webwright  also set up webwright's browser (a Python venv with Playwright and its
+#                                Firefox, from tools/webwright/requirements.txt with hashes); interactive
+#                                mode asks, default no; --yes sets it up only with this flag
 #
 # Provider mixed: each role may use another provider. PI_ATRIUM_PROVIDER is written empty and every
 # model must be provider/model (e.g. anthropic/claude-opus-4-6, openai/gpt-5.4); --yes stops when one
@@ -30,6 +34,10 @@
 # PI_ATRIUM_DATA: memory, ledger, board, atrium-state and atrium.json go under it (each one's own
 # variable wins), as extensions/lib/config.ts dataPath places them; without it, under ~/.pi as always.
 #
+# Skills: skills/<name> goes to PI_ATRIUM_SKILLS_DIR (default ~/.agents/skills, where pi reads them). A skill
+# you already have under the same name is never touched; uninstall.sh removes only the ones this installed
+# and nobody changed since (scripts/install-skills.mjs keeps the list in the state folder).
+#
 # Safe to run again: it updates the package and keeps your atrium.env, AGENTS.md and memory.
 set -euo pipefail
 
@@ -41,7 +49,7 @@ HC_TEMPLATES="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates"
 PI_AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
 NODE_MIN="22.19.0"
 
-YES=0; WITH_APP=0; SKIP_HERDR=0; RECONFIGURE=0; GLOBAL_PI=0
+YES=0; WITH_APP=0; SKIP_HERDR=0; RECONFIGURE=0; GLOBAL_PI=0; NO_SKILLS=0; WITH_WEBWRIGHT=0
 for arg in "$@"; do
   case "$arg" in
     --yes|-y) YES=1 ;;
@@ -49,6 +57,8 @@ for arg in "$@"; do
     --skip-herdr) SKIP_HERDR=1 ;;
     --reconfigure) RECONFIGURE=1 ;;
     --global-pi) GLOBAL_PI=1 ;;
+    --no-skills) NO_SKILLS=1 ;;
+    --with-webwright) WITH_WEBWRIGHT=1 ;;
     -h|--help) sed -n '2,/^# Safe to run again/p' "$0"; exit 0 ;;
     *) echo "未知參數：$arg" >&2; exit 2 ;;
   esac
@@ -147,6 +157,10 @@ BOARD_DIR="$(data_path "${PI_ATRIUM_BOARD:-}" board "$HOME/.pi/board")"
 STATE_DIR="$(data_path "${PI_ATRIUM_STATE:-}" atrium-state "$HOME/.pi/atrium-state")"
 TASKS_DIR="$(data_path "${PI_ATRIUM_TASKS_ROOT:-}" tasks "$HOME/pi-tasks")"
 ATRIUM_CONFIG="$(data_path "${PI_ATRIUM_CONFIG:-}" atrium.json "$HOME/.pi/atrium.json")"
+WEBWRIGHT_DIR="$(data_path "${PI_ATRIUM_WEBWRIGHT:-}" webwright "$HOME/.pi/webwright")"
+# skills go where pi reads them, ~/.agents/skills, unless PI_ATRIUM_SKILLS_DIR says otherwise
+# (PI_ATRIUM_DATA moves pi-atrium's data, not pi's skills)
+SKILLS_DIR="$(expand_home "${PI_ATRIUM_SKILLS_DIR:-$HOME/.agents/skills}")"
 
 ORIG_PATH="$PATH"
 export PATH="$BIN_DIR:$HOME/.local/bin:$PATH"
@@ -285,10 +299,10 @@ chmod +x "$ATRIUM_HOME"/bin/pi-*
 ok "檔案已複製"
 
 mkdir -p "$BIN_DIR"
-for b in pi-dispatcher pi-owner pi-worker pi-reviewer pi-assistant pi-admin pi-atrium; do ln -sfn "$ATRIUM_HOME/bin/$b" "$BIN_DIR/$b"; done
+for b in pi-dispatcher pi-owner pi-worker pi-reviewer pi-verifier pi-assistant pi-admin pi-atrium; do ln -sfn "$ATRIUM_HOME/bin/$b" "$BIN_DIR/$b"; done
 # remove the launcher of the old single-project layout
 if [ -L "$BIN_DIR/pi-lead" ]; then rm -f "$BIN_DIR/pi-lead"; fi
-ok "啟動指令：$BIN_DIR/{pi-dispatcher,pi-owner,pi-worker,pi-reviewer,pi-assistant,pi-admin}，引擎介面：$BIN_DIR/pi-atrium"
+ok "啟動指令：$BIN_DIR/{pi-dispatcher,pi-owner,pi-worker,pi-reviewer,pi-verifier,pi-assistant,pi-admin}，引擎介面：$BIN_DIR/pi-atrium"
 case ":$ORIG_PATH:" in
   *":$BIN_DIR:"*) ;;
   *) warn "$BIN_DIR 不在你的 PATH。請加到 ~/.zprofile（macOS）或 ~/.profile：export PATH=\"$BIN_DIR:\$PATH\"" ;;
@@ -505,7 +519,7 @@ if command -v hc >/dev/null || [ -d "$(dirname "$HC_TEMPLATES")" ]; then
     fi
     mv "$tmp" "$dest"
   done
-  ok "templates：pi-owner、pi-worker、pi-worker-fast、pi-reviewer、pi-assistant、pi-admin"
+  ok "templates：pi-owner、pi-worker、pi-worker-fast、pi-reviewer、pi-verifier、pi-assistant、pi-admin"
 fi
 
 # 9. global AGENTS.md, memory, ledger, safer pi settings ---------------------------
@@ -547,6 +561,56 @@ elif ! cmp -s "$ATRIUM_HOME/agents/AGENTS.md" "$PI_AGENT_DIR/AGENTS.md"; then
   warn "你已經有 AGENTS.md，沒有覆蓋。pi-atrium 版本放在 AGENTS.pi-atrium.md，需要的話自己合併。"
 fi
 ok "記憶：${MEMORY_DIR}　看板：${BOARD_DIR}　紀錄：${LEDGER_DIR}　狀態：${STATE_DIR}　無專案任務：${TASKS_DIR}"
+
+# 9b. development skills and webwright ---------------------------------------------
+# webwright's browser: a venv of its own (never the system Python's packages), pinned with hashes.
+if [ -x "$WEBWRIGHT_DIR/bin/python" ] && [ "$WITH_WEBWRIGHT" = 0 ]; then
+  ok "webwright：沿用 ${WEBWRIGHT_DIR}（要重新安裝請加 --with-webwright）"
+else
+  want_ww=0
+  if [ "$WITH_WEBWRIGHT" = 1 ]; then want_ww=1
+  elif [ "$YES" = 0 ] && [ "$NO_SKILLS" = 0 ] && confirm "要安裝 webwright 的瀏覽器嗎（驗收網頁用；Python venv + Playwright + Firefox，約 300 MB）"; then want_ww=1
+  fi
+  if [ "$want_ww" = 1 ]; then
+    say "安裝 webwright 到 $WEBWRIGHT_DIR"
+    ww_ok=0
+    if command -v uv >/dev/null; then
+      uv venv --python-preference only-system "$WEBWRIGHT_DIR" >/dev/null \
+        && uv pip install --python "$WEBWRIGHT_DIR/bin/python" --require-hashes -r "$ATRIUM_HOME/tools/webwright/requirements.txt" \
+        && ww_ok=1
+    elif command -v python3 >/dev/null; then
+      python3 -m venv "$WEBWRIGHT_DIR" \
+        && "$WEBWRIGHT_DIR/bin/python" -m pip install --quiet --require-hashes -r "$ATRIUM_HOME/tools/webwright/requirements.txt" \
+        && ww_ok=1
+    else
+      warn "沒有 python3 也沒有 uv，webwright 沒有安裝"
+    fi
+    if [ "$ww_ok" = 1 ] && "$WEBWRIGHT_DIR/bin/python" -m playwright install firefox; then
+      ok "webwright：${WEBWRIGHT_DIR}/bin/python"
+    elif [ "$ww_ok" = 1 ]; then
+      warn "Playwright 裝好了，但 Firefox 下載失敗：之後執行 ${WEBWRIGHT_DIR}/bin/python -m playwright install firefox"
+    else
+      warn "webwright 安裝失敗，其他部分照常；之後可再執行 ./install.sh --with-webwright"
+    fi
+  fi
+fi
+
+if [ "$NO_SKILLS" = 1 ]; then
+  ok "skills：依 --no-skills 沒有安裝"
+else
+  say "安裝開發用 skills 到 $SKILLS_DIR"
+  if skills_out="$(node "$ATRIUM_HOME/scripts/install-skills.mjs" install --from "$ATRIUM_HOME/skills" --to "$SKILLS_DIR" \
+      --manifest "$STATE_DIR/skills-installed.json" --var "WEBWRIGHT_PYTHON=$WEBWRIGHT_DIR/bin/python")"; then
+    added="$(grep -c '^\(installed\|updated\) ' <<<"$skills_out" || true)"
+    current="$(grep -c '^current ' <<<"$skills_out" || true)"
+    ok "skills：新裝或更新 ${added} 個，已是最新 ${current} 個"
+    while IFS= read -r line; do
+      case "$line" in kept\ *|removed\ *) echo "    ${line}" ;; esac
+    done <<<"$skills_out"
+  else
+    warn "skills 安裝失敗，其他部分照常；之後可再執行 ./install.sh"
+  fi
+fi
 
 # 10. verify ----------------------------------------------------------------------
 say "驗證"

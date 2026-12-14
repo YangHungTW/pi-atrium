@@ -31,7 +31,7 @@ export type Actor =
 	| { kind: "host"; name: string };
 
 /** Agent roles in use. atrium: desk, manager, worker, checker, post. pi-atrium: the rest. Others are allowed. */
-export const AGENT_ROLES = ["desk", "manager", "worker", "checker", "post", "dispatcher", "owner", "reviewer", "assistant", "admin", "solo"] as const;
+export const AGENT_ROLES = ["desk", "manager", "worker", "checker", "post", "dispatcher", "owner", "reviewer", "verifier", "assistant", "admin", "solo"] as const;
 
 /**
  * Host names in use. atrium's hub and its parts (verify and gate runs, PR following, a restart's

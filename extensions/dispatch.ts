@@ -6,6 +6,7 @@
  *   terminals()                       the agents in herdr (hc ls)
  *   worker_start(id, brief?)          (owner) the requirement's worker, in its worktree as the board has it
  *   reviewer_start(id, brief?)        (owner) its reviewer, there too
+ *   verifier_start(id, brief?)        (owner) its verifier (acceptance, lib/acceptance.ts), there too
  *
  * Every hc call is waited for, so a failure comes back as an error naming its cause (not in herdr / hc not
  * running, no such project, the name taken by something else, the start failed), never as a reason for the
@@ -15,16 +16,17 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { basename, join } from "node:path";
-import { agentName, appendLedger, getRole, officePrefix, ownerOf, realPath, slug, TASK_DIR } from "./lib/common.ts";
-import { readReq } from "./lib/board-store.ts";
+import { agentName, appendLedger, clock, getRole, officePrefix, ownerOf, realPath, slug, TASK_DIR } from "./lib/common.ts";
+import { readReq, writeReq } from "./lib/board-store.ts";
+import { loadProject } from "./lib/project.ts";
 import { projectPath } from "./lib/dispatch.ts";
 import { checkoutOf } from "./lib/main-checkout.ts";
 
 /** Why a dispatch did not happen. */
 export type DispatchFailure = "not_in_herdr" | "unknown_project" | "name_conflict" | "start_failed";
 
-/** Who each role may message: the dispatcher owners, task assistants and the admin; the owner its workers and reviewers. */
-const SEND_TO: Record<string, RegExp> = { dispatcher: /^(owner|a|admin)-/, owner: /^(w|r)-/ };
+/** Who each role may message: the dispatcher owners, task assistants and the admin; the owner its workers, reviewers and verifiers. */
+const SEND_TO: Record<string, RegExp> = { dispatcher: /^(owner|a|admin)-/, owner: /^(w|r|v)-/ };
 
 class Failed extends Error {
 	constructor(kind: DispatchFailure, message: string) {
@@ -108,7 +110,7 @@ export default function dispatchTools(pi: ExtensionAPI) {
 		name: "agent_send",
 		label: "Agent send",
 		description:
-			"Send a message to an agent of this office. Dispatcher: a project owner (owner-<project>), a task's assistant (a-<id>) or the admin (admin-<id>), to pass on what the person said. Owner: a requirement's worker (w-<id>) or reviewer (r-<id>). Not for starting work: owner_dispatch, task_start, worker_start and reviewer_start do that.",
+			"Send a message to an agent of this office. Dispatcher: a project owner (owner-<project>), a task's assistant (a-<id>) or the admin (admin-<id>), to pass on what the person said. Owner: a requirement's worker (w-<id>), reviewer (r-<id>) or verifier (v-<id>). Not for starting work: owner_dispatch, task_start, worker_start, reviewer_start and verifier_start do that.",
 		parameters: Type.Object({
 			name: Type.String({ description: "The agent's herdr name, e.g. owner-shop or a-20261207-nas-report" }),
 			text: Type.String({ description: "The message" }),
@@ -117,7 +119,7 @@ export default function dispatchTools(pi: ExtensionAPI) {
 			const name = p.name.trim();
 			const bare = name.startsWith(officePrefix()) ? name.slice(officePrefix().length) : name;
 			if (!(SEND_TO[getRole()] ?? SEND_TO.dispatcher!).test(bare)) {
-				throw new Error(getRole() === "owner" ? `負責人只傳訊息給 worker（w-*）和 reviewer（r-*），不能傳給 ${name}。` : `總管只傳訊息給負責人（owner-*）、助理（a-*）和管理員（admin-*），不能傳給 ${name}。`);
+				throw new Error(getRole() === "owner" ? `負責人只傳訊息給 worker（w-*）、reviewer（r-*）和驗收員（v-*），不能傳給 ${name}。` : `總管只傳訊息給負責人（owner-*）、助理（a-*）和管理員（admin-*），不能傳給 ${name}。`);
 			}
 			if (!p.text.trim()) throw new Error("訊息是空的。");
 			const target = name === bare ? agentName(bare) : name;
@@ -133,25 +135,30 @@ export default function dispatchTools(pi: ExtensionAPI) {
 		},
 	});
 
-	/** Start (or, when it runs there already, message) the requirement's worker or reviewer in its worktree. */
-	async function startInWorktree(kind: "worker" | "reviewer", cwd: string, id: string, brief: string | undefined) {
+	/** Start (or, when it runs there already, message) the requirement's worker, reviewer or verifier in its worktree. */
+	async function startInWorktree(kind: "worker" | "reviewer" | "verifier", cwd: string, id: string, brief: string | undefined) {
 		const here = checkoutOf(cwd);
 		const main = here?.mainTop ?? here?.top ?? cwd;
 		const project = slug(basename(main));
 		const r = readReq(project, id);
 		if (!r) throw new Error(`找不到需求 ${project}/${id}。`);
 		const wt = r.worktree ? checkoutOf(r.worktree) : undefined;
-		if (!r.worktree || !wt) throw new Error(`需求 ${project}/${id} 還沒有 worktree：先用 req_worktree 建立。worker 和 reviewer 只在需求的 worktree 裡工作。`);
+		if (!r.worktree || !wt) throw new Error(`需求 ${project}/${id} 還沒有 worktree：先用 req_worktree 建立。worker、reviewer 和驗收員只在需求的 worktree 裡工作。`);
 		if (wt.main || wt.branch !== r.branch) {
 			throw new Error(`${r.worktree} 不是需求 ${project}/${id} 的 worktree（${wt.main ? "是主 checkout" : `分支是 ${wt.branch || "（detached）"}，不是 ${r.branch}`}）。請使用者確認。`);
 		}
 		const reqMd = join(main, TASK_DIR, "req", id, "REQ.md");
 		const extra = brief?.trim() ? `\n\n${brief.trim()}` : "";
-		const task =
-			kind === "worker"
-				? `合約在 ${reqMd}。做法你決定；守住護欄、達成完成定義、run_gate（req=${id}）全過、commit。${extra}`
-				: `review ${r.branch}，base 是 origin/main，合約在 ${reqMd}。${extra}`;
-		const name = agentName(`${kind === "worker" ? "w" : "r"}-${id}`);
+		let task: string;
+		if (kind === "worker") task = `合約在 ${reqMd}。做法你決定；守住護欄、達成完成定義、run_gate（req=${id}）全過、commit。${extra}`;
+		else if (kind === "reviewer") task = `review ${r.branch}，base 是 origin/main，合約在 ${reqMd}。${extra}`;
+		else {
+			if (!r.spec?.done.length) throw new Error(`需求 ${project}/${id} 沒有完成定義，沒有東西可以驗收。先用 req_define 寫下。`);
+			const app = (await loadProject((c, a, o) => pi.exec(c, a, o), main)).config.verify?.app;
+			const how = app ? `服務用 \`${app.start}\` 啟動，網址 ${app.url}（專案設定 verify.app）。` : "專案沒有設定怎麼啟動服務（verify.app）：需要看畫面的條目，照 README 或專案的慣例啟動；啟動不了就標 fail 並寫明原因。";
+			task = `驗收需求 ${id}（${r.branch}），合約在 ${reqMd}。完成定義共 ${r.spec.done.length} 條，逐條實際操作驗證，最後用 verify_report 回報。${how}${extra}`;
+		}
+		const name = agentName(`${kind[0]}-${id}`);
 		const record = (ok: boolean, extra: Record<string, unknown>) => appendLedger({ type: "dispatch", by: getRole(), project, id, to: name, ok, ...extra });
 		try {
 			if (!process.env.HC_TERMINAL_ID) throw notInHerdr("沒有 HC_TERMINAL_ID");
@@ -165,6 +172,7 @@ export default function dispatchTools(pi: ExtensionAPI) {
 				const sent = await hc(["send", name, brief?.trim() || task]);
 				if (sent.code !== 0) throw unreachable(sent) ? notInHerdr(hcError(sent).message) : new Failed("start_failed", `送不到 ${name}：${hcError(sent).message}`);
 				record(true, { action: "sent", cwd: r.worktree });
+				if (kind === "verifier") markVerifyStarted(project, id);
 				return text(`${name} 已經在 ${r.worktree} 跑，已把訊息送給它。`);
 			}
 			const err = hcError(got);
@@ -172,11 +180,20 @@ export default function dispatchTools(pi: ExtensionAPI) {
 			const run = await hc(["run", "--bg", "--name", name, "--cwd", r.worktree, `pi-${kind}`, task]);
 			if (run.code !== 0) throw unreachable(run) ? notInHerdr(hcError(run).message) : new Failed("start_failed", `啟動 ${name} 失敗：${hcError(run).message}`);
 			record(true, { action: "started", cwd: r.worktree });
+			if (kind === "verifier") markVerifyStarted(project, id);
 			return text(`已在需求的 worktree ${r.worktree}（${r.branch}）啟動 ${name}。它會經由 <hc from="…"> 回報。`);
 		} catch (e) {
 			if (e instanceof Failed) record(false, { error: e.message.split("\n")[0] });
 			throw e;
 		}
+	}
+
+	/** When the verifier was last given the requirement: the watch (lib/watchdog.ts) looks for a report after it. */
+	function markVerifyStarted(project: string, id: string) {
+		const r = readReq(project, id);
+		if (!r) return;
+		r.verifyStarted = clock().toISOString();
+		writeReq(r);
 	}
 
 	pi.registerTool({
@@ -203,6 +220,20 @@ export default function dispatchTools(pi: ExtensionAPI) {
 		}),
 		async execute(_id, p, _signal, _onUpdate, ctx) {
 			return startInWorktree("reviewer", ctx.cwd, p.id, p.brief);
+		},
+	});
+
+	pi.registerTool({
+		name: "verifier_start",
+		label: "Verifier start",
+		description:
+			"Start the requirement's verifier (acceptance) in its worktree, as the board records it. It did not write the code: it runs the tests, starts the service when the project says how, exercises every item of the definition of done (in a browser with the webwright skill where an item is about a page), and records the result with verify_report, which tells you. open_pr needs its pass at the commit being opened, so after the worker changes anything, verify again. When it already runs there, the brief is sent to it instead.",
+		parameters: Type.Object({
+			id: Type.String({ description: "Requirement id" }),
+			brief: Type.Optional(Type.String({ description: "What changed since the last round, or what to look at in particular" })),
+		}),
+		async execute(_id, p, _signal, _onUpdate, ctx) {
+			return startInWorktree("verifier", ctx.cwd, p.id, p.brief);
 		},
 	});
 

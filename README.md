@@ -43,9 +43,17 @@
 ./install.sh              # 互動式：裝 pi、herdr-core，選模型來源和專案根目錄
 ./install.sh --with-app   # 加裝 Herdr App（圖形介面）
 ./install.sh --reconfigure  # 重設模型來源、模型、專案根目錄
+./install.sh --no-skills     # 不裝開發用 skill
+./install.sh --with-webwright  # 一併裝 webwright 的瀏覽器（Playwright + Firefox）
 ```
 
 需求：Node 22.19 以上、git、GitHub CLI（`gh auth login`）。重複執行沒關係，會更新程式，保留你的設定、看板和記憶。
+
+**開發用 skill**：安裝時把 `skills/` 裡的 10 個 skill 裝進 `~/.agents/skills/`（pi 會讀這裡，`PI_ATRIUM_SKILLS_DIR` 可改）：`code-review`、`debug`、`testing`、`commit-pr`、`rails-conventions`、`node-conventions`、`python-conventions`、`go-conventions`、`write-doc`、`webwright`。
+- 同名的 skill 已經存在、而且不是上次 pi-atrium 裝的那份，就**不碰**，安裝結束時列出來。你改過 pi-atrium 裝的 skill 也一樣：之後重跑 `install.sh` 不會蓋掉。
+- 裝了哪些記在 `~/.pi/atrium-state/skills-installed.json`。`uninstall.sh` 只移除這份紀錄裡、而且內容沒被改過的 skill。
+- `webwright` 讓 agent 用真的瀏覽器操作頁面（驗收員驗畫面時用）。它需要 Python 3 和 Playwright 的 Firefox，所以預設不裝瀏覽器：互動模式會問你（預設不裝），`--yes` 只有加 `--with-webwright` 才裝。裝在 `~/.pi/webwright/`（`PI_ATRIUM_WEBWRIGHT` 可改），套件版本用雜湊鎖住（`tools/webwright/requirements.txt`）。沒裝瀏覽器時 skill 一樣在，用到時會說沒有瀏覽器。
+- `--no-skills`：完全不裝，也不動已經裝的。
 
 **在另一台機器使用**：從 git clone 開始的完整步驟（前置需求、安裝、設定、確認、移除，以及不想全域安裝 pi 時怎麼做）見 [docs/install-elsewhere.md](docs/install-elsewhere.md)。`scripts/verify-fresh-install.sh` 會在暫存的 HOME 裡照著跑一次，`npm test` 也會跑。
 
@@ -88,15 +96,17 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | pi-atrium 本體 | `~/.pi/atrium/`（註冊為 pi package） |
 | 模型來源、模型 | `~/.pi/atrium.env` |
 | 其他設定（背壓、資料夾、herdr layout、確認次數） | `~/.pi/atrium.json`（`PI_ATRIUM_CONFIG` 可改），見〈設定檔〉 |
-| 啟動指令 | `~/.local/bin/pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer`、`pi-assistant`、`pi-admin` |
+| 啟動指令 | `~/.local/bin/pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer`、`pi-verifier`、`pi-assistant`、`pi-admin` |
 | 引擎介面（給 atrium 等前端讀狀態） | `~/.local/bin/pi-atrium`，見 [docs/engine-protocol.md](docs/engine-protocol.md) |
-| herdr templates | `~/.config/herdr-core/templates/pi-owner.md`、`pi-worker*.md`、`pi-reviewer.md`、`pi-assistant.md`、`pi-admin.md` |
+| herdr templates | `~/.config/herdr-core/templates/pi-owner.md`、`pi-worker*.md`、`pi-reviewer.md`、`pi-verifier.md`、`pi-assistant.md`、`pi-admin.md` |
 | 需求看板 | `~/.pi/board/<專案>/<需求 id>.json` |
 | 做不到的事 | `~/.pi/impossible.json` |
 | 無專案任務的資料夾 | `~/pi-tasks/<任務 id>/`（設定檔的 `tasksRoot` 可改） |
 | 管理員改過的檔案備份 | `~/.pi/atrium-state/backups/<時間>/` |
 | 專案記憶 | `~/.pi/memory/<git remote>/` |
 | 全域規則 | `~/.pi/agent/AGENTS.md`（已存在就不覆蓋） |
+| 開發用 skill | `~/.agents/skills/<名稱>/`（已存在就不覆蓋），紀錄在 `~/.pi/atrium-state/skills-installed.json` |
+| webwright 的瀏覽器（選裝） | `~/.pi/webwright/` |
 | 成本與操作紀錄 | `~/.pi/ledger/YYYY-MM.jsonl` |
 | 看板事件（給 `pi-atrium events`） | `~/.pi/atrium-state/events.jsonl`（每行有流水號 `seq`） |
 
@@ -274,7 +284,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | planning | 規劃中，正在寫合約 |
 | plan_review | 計畫待你確認 |
 | implementing | worker 實作中 |
-| verifying | 專案閘門、需求檢查、review、逐條對照完成定義 |
+| verifying | 專案閘門、需求檢查、review、驗收員逐條實際操作完成定義（〈驗收〉） |
 | in_pr | PR 階段：看板會顯示每個環境「PR 已開，等驗證」或「已驗證」 |
 | delivered | 任務已交付，等你確認收下（只有無專案任務） |
 | blocked | 卡住，需要你決定（規格、PR 要拆、修不好、等權限核准） |
@@ -288,6 +298,21 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 - **回報送不到時先存起來**：負責人和助理給總管的回報（`req_update` 等）用 `hc send` 送出；總管沒在跑、終端不見了或 `hc send` 失敗時，回報存進 `atrium-state/outbox.jsonl`，總管在跑時每分鐘取一次，用 `<atrium-outbox>` 補給自己再轉告你（`extensions/lib/outbox.ts`）。引擎模式照舊經由 `events.jsonl`，不存。
 - **看門狗**：總管每分鐘看一次進行中的需求（`extensions/lib/watchdog.ts`）。負責人的終端不見了、實作中的 worker 終端不見了又沒交 SUMMARY.md，或看板太久沒變化，就用 `<atrium-watchdog>` 告訴總管，總管轉告你並建議下一步（重新 `owner_dispatch`、請負責人 `worker_start`、問負責人）。每個問題只報一次，看板有變化後才會再報；看板本身不會被改。門檻見上表的 `watchdog`。
+
+### 驗收
+
+閘門證明指令會過，reviewer 讀 diff，但「完成定義的每一條真的成立嗎」以前只有 worker 自己說。所以多了一個角色：**驗收員**（`pi-verifier`，終端名稱 `v-<需求 id>`）。
+
+1. worker 交了 SUMMARY.md、review 過了之後，負責人在需求的 worktree 用 `verifier_start` 開驗收員。
+2. 驗收員不能改程式。它先跑 `run_gate`，再把完成定義一條一條實際操作：API 和指令真的執行，畫面用 `webwright` 開瀏覽器點過、截圖。每一條都要有證據（指令和 exit code、輸出、截圖路徑、頁面文字），**驗不了就算 fail**。
+3. 它用 `verify_report` 回報：記到看板（需求的 `acceptance`，含 commit）、寫 `.pi-task/VERIFY.md`、記一筆 ledger（`acceptance`），並自動通知負責人。
+4. 沒過：負責人帶著 VERIFY.md 派 worker 修，修完再驗。連續 3 次沒過，負責人把需求改成 blocked 問你。
+5. 過了：`open_pr` 才開得了 PR，而且只認**驗收時的那個 commit**；之後又有新 commit 就要重驗。PR 說明會附上驗收結果。流程裡沒有 PR 關卡的，`req_update done` 一樣要先驗收過。
+
+- 預設每個專案都要驗收。專案設定 `"verify": { "required": false }` 可以關掉，PR 說明會寫「這個專案沒有開驗收」。這個設定只讀主 checkout 的那份，分支裡改了不算。
+- `"verify": { "app": { "start": "bin/dev", "url": "http://localhost:3000" } }`：驗收員要怎麼啟動服務、開哪個網址。只開 `localhost` 或這裡設的網址。
+- 驗收員的模型是 `PI_VERIFY_MODEL`，沒設就依序用 `PI_REVIEW_MODEL`、`PI_OWNER_MODEL`。
+- 看門狗也看驗收員：需求在驗收中、驗收員的終端不見了、而且還沒回報，就跟總管說（`verifier-gone`）。
 
 ### 專案設定
 
@@ -309,6 +334,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - `.pi-task/` 會加進 `.git/info/exclude`，客戶 repo 不會多出任何檔案。
 - `worktreeFiles`（選填）：每個新 worktree 需要、但 git 不會帶過去的檔案。`req_worktree` 建好 worktree 後，從主 checkout 複製（`copy`）或做成連結（`link`，給大資料夾共用），agent 不用自己下 `cp ../shop/.env .`（指令裡有 `.env` 會跳確認）。只收 git 忽略的檔案（`git check-ignore`）、主 checkout 裡的相對路徑，不能用 `..`、`.git`、`.pi-task`；worktree 裡已經有的不覆蓋。例如 `"worktreeFiles": { "copy": [".env", "config/master.key"], "link": ["node_modules"] }`。agent 讀機密檔的內容照樣要確認。引擎模式下 worktree 是在沙箱外建的，這一步不會做。
 - `allowCommands`（選填）：這個專案裡不用再確認的指令，見〈確認閘會攔什麼〉的〈worktree 裡的日常動作〉。
+- `verify`（選填）：驗收要不要開、怎麼啟動服務，見〈驗收〉。
 
 ### 流程（關卡）
 
@@ -380,6 +406,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | worker | `pi-worker` | `PI_WORKER_MODEL` | 在需求的 worktree 實作並 commit，記憶唯讀。只在看板記錄的需求 worktree（`req/<id>` 分支）啟動，在主 checkout 或其他分支上拒絕啟動（reviewer 也一樣） |
 | fast worker | `pi-worker --fast` | `PI_FAST_MODEL` | 同上，用便宜模型 |
 | reviewer | `pi-reviewer` | `PI_REVIEW_MODEL` | 唯讀，只寫 `.pi-task/REVIEW.md` |
+| 驗收員 | `pi-verifier`（負責人用 `verifier_start` 啟動） | `PI_VERIFY_MODEL` | 不能改程式；跑閘門、實際操作每一條完成定義、用 `verify_report` 回報，只寫 `.pi-task/` 底下（VERIFY.md、截圖）。見〈驗收〉 |
 | 助理 | `pi-assistant`（總管啟動） | `PI_ASSISTANT_MODEL` | 無專案任務：在任務資料夾裡讀寫、執行指令，交付 RESULT.md。不能碰專案的需求和 PR |
 | 管理員 | `pi-admin`（總管啟動，先經你確認） | `PI_ADMIN_MODEL` | 全域設定與 skills。每個寫入（附 diff）和每個非唯讀指令都要你核准，改之前自動備份 |
 
@@ -643,9 +670,11 @@ jq -r 'select(.type=="gate") | "\(.decision) \(.rule)"' ~/.pi/ledger/*.jsonl | s
 
 ```
 extensions/   permission-gate、roles、board（看板、合約、PR、驗證、殺掉）、tasks（無專案任務）、admin（管理員的確認閘）、gate、metrics、impossible、memory、ledger；lib/ 是共用程式
-roles/        總管、負責人、worker、reviewer、助理、管理員的系統提示
-herdr-templates/  負責人、worker、reviewer、助理、管理員的 herdr template
-bin/          pi-dispatcher、pi-owner、pi-worker、pi-reviewer、pi-assistant、pi-admin；pi-atrium（引擎介面）
+roles/        總管、負責人、worker、reviewer、驗收員、助理、管理員的系統提示
+herdr-templates/  負責人、worker、reviewer、驗收員、助理、管理員的 herdr template
+bin/          pi-dispatcher、pi-owner、pi-worker、pi-reviewer、pi-verifier、pi-assistant、pi-admin；pi-atrium（引擎介面）
+skills/       安裝時裝進 ~/.agents/skills 的開發用 skill（scripts/install-skills.mjs 負責裝和移除）
+tools/webwright/  webwright 瀏覽器的套件清單（雜湊鎖住）
 docs/         引擎介面的說明與 JSON Schema
 packages/provenflow/  atrium 和 pi-atrium 共用的流程核心（零相依的純 TypeScript），見它自己的 README
 agents/       全域 AGENTS.md 範本
@@ -674,6 +703,8 @@ npm run lint:sh    # 需要 shellcheck
 | --- | --- |
 | `rules` | 64 條危險指令會被攔、43 條一般開發指令不會被誤攔；`git push` 的 74 種寫法（`git -C x push`、`xargs git push`、`bash -c "git push"`、`echo git push \| sh`、`git submodule foreach git push`、`git rebase -x 'git push'`、`git -c core.pager="git push" log`、`GIT_EDITOR="git push origin" git commit`…）會跳確認；只是提到 push 的，舊規則命中的（`echo git push`）照舊問，舊規則不命中的 51 條（`git status`、`git stash push`、`git log --grep push`、`git commit -m "fix git push"`…）不問；4 種已知會多問的寫法確實會問；舊規則會問的新規則都會問，沒有例外（365 條語料，含 Leo 三次驗收的所有寫法）；34 種包裝模板 × 50 個程式名的組合，舊規則命中的都會問；確認紀錄 `flow/` 在 `PI_ATRIUM_DATA`、`PI_ATRIUM_FLOW` 和兩者都設定時，用 shell 寫入（`rm`、`mv`、`cp`、`tee`、`>`）會跳確認，讀取不會 |
 | `watchdog` | 結果一律回到總管：回報送不到（沒有總管、`hc send` 失敗或沒執行）時存進 outbox，送到了、送給自己、引擎模式、solo 不存；outbox 依時間取出、只取一次、上次沒讀完的也取、最多列 20 則；看門狗找出負責人終端不見、worker 終端不見且沒交 SUMMARY.md、看板太久沒變化，剛變化的不報、等使用者或排隊的狀態不報、`hc ls` 失敗時只看卡住；每個問題只報一次、看板變了或問題消失再出現才再報；`watchdog` 設定的預設、設定檔、環境變數與錯誤 |
+| `skills-install` | 開發用 skill 的安裝：沒有的才裝、已經存在而且不是上次裝的那份不碰（包括 symlink 和檔案）、上次裝的沒改過才更新、你改過的保留並從紀錄拿掉；不再附帶的 skill 沒改過才移除；`@WEBWRIGHT_PYTHON@` 只在 .md 裡替換；移除只動紀錄裡、內容沒變的；CLI 參數錯誤回 2 |
+| `acceptance` | 驗收：預設要驗收、`verify` 設定的格式與錯誤；回報要每一條完成定義剛好一筆、有證據、verdict 和各條一致；沒驗收、驗收沒過、驗收後又有新 commit 都不能開 PR；通過後失敗次數歸零、連續 3 次沒過改成問你；VERIFY.md、PR 說明的驗收段落、給負責人的訊息 |
 | `config` | 設定檔：預設值、環境變數 > 設定檔 > 預設、寫錯或不認得的欄位會報錯、`allowCommands` 只能是指令字串的陣列且沒有環境變數、`confirm` 的三個設定和它們的舊值、各處的資料夾從設定檔取值；`PI_ATRIUM_DATA` 推出的資料位置、個別環境變數優先、沒設定時照舊；測試時鐘 `PI_ATRIUM_TEST_CLOCK` 沒設定時用真正的時間 |
 | `engine` | 引擎介面 `pi-atrium`：engine info、status、board、req get、events 的輸出符合 `docs/engine.schema.json`；`engine pair`：第一次成功、第二次回 7、token 放在參數或環境變數回 7、`--rotate` 少了或給錯目前的 token 回 7、換完之後舊 token 失效、雜湊檔 0700／0600、DATA 底下 grep 不到 token、ledger 只有 8 碼指紋，`engine info` 的 `paired`；錯誤的 exit code 與 JSON，`/status` 與 CLI 用同一份邏輯；每次狀態、關卡、PR 變化剛好一筆事件；`seq` 連續不重複（多個行程同時寫入也一樣），`--since-seq` 續接、同一毫秒的事件不漏、`--follow` 斷線後接回；schema 本身通過 2020-12 meta-schema（TypeBox）；engine info 的 commit、stageKinds、pi.version，需求的 stages、index、total（目前關卡已不在流程裡時 index 是 null）；install.sh 只從 checkout 寫 COMMIT；`PI_ATRIUM_DATA` 的檔案只在該資料夾、`PI_ATRIUM_ENV` 缺檔回 `config_missing`、啟動腳本的 `--session-dir` 與 `PI_ATRIUM_PI_BIN`；引擎模式下開著的確認列在 `status` 的 `awaiting.items`（`question`）和 `attention`，來源對不上的回答列成 `blocked`，`awaiting.changed` 事件；`dispatch`：沒有 token 回 7、配對後 `capabilities` 才列出、輸出加上辦公室前綴、同一個 `--key` 送兩次回同一個 `{project, id}` 而且只有一個需求、負責人只啟動一次、`--id` 被用掉時由引擎取名、負責人啟動不了（假的 hc 回 `spawn_failed`、`invalid_params`、找不到 hc）時 exit 0 加 `ownerError`、建立需求之前就失敗時 stdout 是空的而且 key 不留下、`--task` 開出跟 `task_start` 一樣的任務、超過 32 字的名稱縮短；`report` 仍回 5；`engine pair` 和 `--rotate` 的輸出符合 `pairOutput`；寫入子指令先驗 token：沒有 token 或 token 錯時，參數不認得也回 7，token 對了才回 usage 2；`token.sha256` 換成 symlink、多一個 hardlink、chmod 0644，或 `engine-auth/` 換成 symlink 時，`answer`、`decide`、`dispatch`、`pair --rotate` 都回 7、ledger 記原因、雜湊檔不變，恢復原狀後照常可以用；`engine-auth/` 是 symlink 時第一次 `engine pair` 也回 7；`engine info` 的 `fingerprint`：沒配對時 `null`，配對、`--rotate` 之後等於 `sha256(token)` 的前 8 碼（跟 `engine pair` 的輸出、雜湊檔開頭相同），雜湊檔被換成別的 token 的雜湊時跟著變；雜湊檔是 symlink、多一個 hardlink、0644、資料夾是 symlink 或 0755、內容不是 sha256 時是 `null`，`fingerprintProblem` 寫原因，恢復後回到正確的指紋；輸出通過 schema（兩種檢查器），文件的範例欄位和順序跟輸出相同 |
 | `security` | 角色的工具限制、機密檔、自我保護（包括 write / edit 寫進確認紀錄 `flow/` 直接擋下，位置跟著 `PI_ATRIUM_DATA` 或 `PI_ATRIUM_FLOW`）、記憶、紀錄 |

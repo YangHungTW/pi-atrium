@@ -68,6 +68,7 @@ import { DISPATCHER_FILE, hcSend, reportToDispatcher } from "./lib/herdr.ts";
 import { outboxMessage, takeOutbox } from "./lib/outbox.ts";
 import { watchOnce } from "./lib/watchdog.ts";
 import { applyKill, killConfirm, recordKillDecision } from "./lib/kill.ts";
+import { acceptanceRequired, DEFAULT_VERIFY, footerSection, notAccepted } from "./lib/acceptance.ts";
 import { approveFlow, blockedBy, completeStage, isStageDone, pointTo, renderFlow, type Stage, stageName, WHO } from "./lib/flow.ts";
 import { type LoadedProject, loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
 import { callProvider, type ProviderSetting, resolveProvider } from "./lib/providers.ts";
@@ -327,6 +328,12 @@ export default function board(pi: ExtensionAPI) {
 			if (status === "done") {
 				const f = await flowFor(r.worktree ?? proj.path, ctx);
 				if ("error" in f) return text(f.error);
+				// acceptance (lib/acceptance.ts): open_pr asks for it; a flow with no PR asks here
+				if (r.spec && !f.stages.some((s) => s.type === "pr")) {
+					const required = acceptanceRequired((await loadProject(exec, r.projectPath ?? proj.path)).config.verify);
+					const why = notAccepted(r, undefined, required);
+					if (why) return text(`還不能標記完成：${why}`);
+				}
 				// a merge wait that is already satisfied finishes here
 				for (const s of f.stages) {
 					if (isStageDone(r, s)) continue;
@@ -579,6 +586,12 @@ export default function board(pi: ExtensionAPI) {
 
 			const dirty = await exec("git", ["-C", wt, "status", "--porcelain", "--untracked-files=no"], { timeout: 10_000 });
 			if (dirty.stdout.trim()) return text(`worktree 有未 commit 的變更，請先讓 worker commit：\n${dirty.stdout.trim()}`);
+			// acceptance: the verifier's pass at this commit. The setting comes from the main checkout, so a branch
+			// cannot turn its own acceptance off.
+			const verifySetting = (await loadProject(exec, r.projectPath ?? proj.path)).config.verify ?? DEFAULT_VERIFY;
+			const headNow = (await exec("git", ["-C", wt, "rev-parse", "HEAD"], { timeout: 10_000 })).stdout.trim();
+			const unaccepted = notAccepted(r, headNow, acceptanceRequired(verifySetting));
+			if (unaccepted) return text(`還不能開 ${env.name} PR：${unaccepted}`);
 			const provider = await resolveProvider(exec, wt, project.config.provider);
 			if ("error" in provider) return text(provider.error);
 
@@ -613,7 +626,7 @@ export default function board(pi: ExtensionAPI) {
 				`開 ${env.name} PR：${r.project} ${r.branch} → ${env.base}（${provider.name}）`,
 				`${title}\n+${size.added} / -${size.deleted}，${size.files} 個檔案（上限 ${limit.maxLines} 行 / ${limit.maxFiles} 檔）\n閘門：通過${
 					gate.reqChecks ? `　需求檢查：${gate.reqChecks.passed}/${gate.reqChecks.total}` : "　（沒有自動化的需求檢查）"
-				}\n\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}\n\n${params.body.split("\n").slice(0, 15).join("\n")}`,
+				}${r.acceptance?.verdict === "pass" ? `\n驗收：通過（${r.acceptance.items.length} 條，第 ${r.acceptance.round} 輪）` : ""}\n\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}\n\n${params.body.split("\n").slice(0, 15).join("\n")}`,
 				config().confirm.autoStagingPr && !!r.plan && !isProdPr(f.stages, stage) ? POLICY.autoStagingPr : undefined,
 			);
 			const auto = asked.policy !== undefined;
@@ -631,7 +644,7 @@ export default function board(pi: ExtensionAPI) {
 			const created = await callProvider<{ url?: unknown }>(
 				provider,
 				"create_pr",
-				{ dir: wt, base: env.base, head: r.branch, title, body: `${params.body}\n\n${prFooter(r, env.name, gate.commit, gate.reqChecks)}` },
+				{ dir: wt, base: env.base, head: r.branch, title, body: `${params.body}\n\n${prFooter(r, env.name, gate.commit, gate.reqChecks, footerSection(r, verifySetting.required))}` },
 				ctx,
 			);
 			const url = created.ok && typeof created.data.url === "string" ? created.data.url : "";
@@ -1032,7 +1045,7 @@ ${
 `;
 }
 
-function prFooter(r: Requirement, env: string, commit: string, reqChecks?: { passed: number; total: number }): string {
+function prFooter(r: Requirement, env: string, commit: string, reqChecks?: { passed: number; total: number }, acceptance = ""): string {
 	const s = r.spec!;
 	return `---
 ### 完成定義
@@ -1042,7 +1055,7 @@ ${s.done.map((d) => `- ${d}`).join("\n")}
 - 專案閘門：通過
 - 需求檢查：${reqChecks ? `${reqChecks.passed}/${reqChecks.total} 通過` : "無自動檢查"}${s.checks.length ? `\n${s.checks.map((c) => `  - \`${c}\``).join("\n")}` : ""}
 - commit：${commit.slice(0, 12)}
-${s.kind === "experiment" ? `\n### 實驗\n- 指標：${s.metric}\n- 影響範圍：${s.scope}\n- 殺掉日期：${s.killBy}\n` : ""}
+${acceptance}${s.kind === "experiment" ? `\n### 實驗\n- 指標：${s.metric}\n- 影響範圍：${s.scope}\n- 殺掉日期：${s.killBy}\n` : ""}
 需求：${r.project}/${r.id}　環境：${env}
 `;
 }

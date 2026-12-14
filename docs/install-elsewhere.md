@@ -94,7 +94,7 @@ install.sh 會寫到這些地方（都在你的 HOME 底下；設了 `PI_ATRIUM_
 | 位置 | 內容 |
 | --- | --- |
 | `~/.pi/atrium/` | pi-atrium 本體（註冊為 pi package），加上 `COMMIT`（從 git checkout 安裝時才有） |
-| `~/.local/bin/` | `pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer`、`pi-assistant`、`pi-admin`、`pi-atrium` 的連結 |
+| `~/.local/bin/` | `pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer`、`pi-verifier`、`pi-assistant`、`pi-admin`、`pi-atrium` 的連結 |
 | `~/.pi/atrium.env` | 模型來源和模型（權限 600）；用的不是 PATH 上的 pi 時，加上 `PI_ATRIUM_PI_BIN` |
 | `~/.pi/atrium.json` | 背壓、資料夾、herdr layout。只在第一次建立，之後不會覆蓋 |
 | `~/.pi/atrium-credentials.env` | Bitbucket 的 token 欄位（權限 600，預設是空的） |
