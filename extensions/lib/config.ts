@@ -8,6 +8,10 @@
  *     "tasksRoot": "~/pi-tasks",
  *     "adminZones": [],                                          extra folders the admin may change
  *     "herdr": { "layout": null },
+ *     "watchdog": {                                              the dispatcher's watch on running requirements (lib/watchdog.ts)
+ *       "stallMinutes": 120,         a requirement being worked on whose board has not changed this long is reported; null: off
+ *       "goneMinutes": 10            an owner or worker whose herdr terminal is gone this long after the last board change is reported
+ *     },
  *     "confirm": {                                               how often the person is asked (lib/confirm-policy.ts)
  *       "gateCmdsWithPlan": true,    gate and check commands are approved with the plan; false: asked on first run
  *       "autoStagingPr": true,       a PR that is not the last (prod) one opens without asking once the plan is approved
@@ -55,6 +59,13 @@ export interface AtriumConfig {
 		/** Herdr App layout to show when the dispatcher starts. null: leave the window as it is. */
 		layout: string | null;
 	};
+	/** The dispatcher's watch on requirements being worked on (lib/watchdog.ts). */
+	watchdog: {
+		/** Minutes without a board change before a requirement being worked on is reported as stalled. null: never. */
+		stallMinutes: number | null;
+		/** Minutes after the last board change before a gone owner or worker terminal is reported. */
+		goneMinutes: number;
+	};
 	/** Fewer confirms; each setting at its old value (false, false, "all") behaves as before. */
 	confirm: {
 		/** Approving a plan also approves its gate and check commands (their hash); a change asks again. */
@@ -98,6 +109,8 @@ export const ENV_VARS = {
 	tasksRoot: "PI_ATRIUM_TASKS_ROOT",
 	adminZones: "PI_ATRIUM_ADMIN_ZONES",
 	"herdr.layout": "PI_ATRIUM_HERDR_LAYOUT",
+	"watchdog.stallMinutes": "PI_ATRIUM_STALL_MINUTES",
+	"watchdog.goneMinutes": "PI_ATRIUM_GONE_MINUTES",
 	"confirm.gateCmdsWithPlan": "PI_ATRIUM_GATE_CMDS_WITH_PLAN",
 	"confirm.autoStagingPr": "PI_ATRIUM_AUTO_STAGING_PR",
 	"confirm.doubleConfirm": "PI_ATRIUM_DOUBLE_CONFIRM",
@@ -175,6 +188,7 @@ export function defaults(env: Env = process.env): AtriumConfig {
 		tasksRoot: dataPath(undefined, "tasks", join(homedir(), "pi-tasks"), env),
 		adminZones: [],
 		herdr: { layout: null },
+		watchdog: { stallMinutes: 120, goneMinutes: 10 },
 		confirm: { gateCmdsWithPlan: true, autoStagingPr: true, doubleConfirm: "prod" },
 		shellEnv: { allow: [] },
 		sandbox: { hubPorts: [], denyRead: [] },
@@ -229,6 +243,8 @@ type Fields = {
 	tasksRoot?: string;
 	adminZones?: string[];
 	layout?: string | null;
+	stallMinutes?: number | null;
+	goneMinutes?: number;
 	gateCmdsWithPlan?: boolean;
 	autoStagingPr?: boolean;
 	doubleConfirm?: DoubleConfirm;
@@ -238,9 +254,10 @@ type Fields = {
 };
 
 const FIELDS: Record<string, readonly string[]> = {
-	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "confirm", "shellEnv", "sandbox"],
+	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "watchdog", "confirm", "shellEnv", "sandbox"],
 	backpressure: ["maxAwaiting", "remindAt"],
 	herdr: ["layout"],
+	watchdog: ["stallMinutes", "goneMinutes"],
 	confirm: ["gateCmdsWithPlan", "autoStagingPr", "doubleConfirm"],
 	shellEnv: ["allow"],
 	sandbox: ["hubPorts", "denyRead"],
@@ -303,6 +320,20 @@ function parseFile(raw: unknown): Fields | { error: string } {
 		if (h.layout !== undefined) {
 			if (h.layout !== null && !isLayoutName(h.layout)) return { error: "herdr.layout 要是 layout 名稱（英數、. _ -），或 null" };
 			out.layout = h.layout as string | null;
+		}
+	}
+	if (raw.watchdog !== undefined) {
+		const w = raw.watchdog;
+		if (!isObject(w)) return { error: 'watchdog 要是物件，例如 { "stallMinutes": 120, "goneMinutes": 10 }' };
+		const bad2 = unknownFields(w, "watchdog");
+		if (bad2) return { error: bad2 };
+		if (w.stallMinutes !== undefined) {
+			if (w.stallMinutes !== null && !positiveInt(w.stallMinutes)) return { error: "watchdog.stallMinutes 要是正整數（分鐘），或 null（不檢查）" };
+			out.stallMinutes = w.stallMinutes as number | null;
+		}
+		if (w.goneMinutes !== undefined) {
+			if (!positiveInt(w.goneMinutes)) return { error: "watchdog.goneMinutes 要是正整數（分鐘）" };
+			out.goneMinutes = w.goneMinutes as number;
 		}
 	}
 	if (raw.confirm !== undefined) {
@@ -391,6 +422,17 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 		if (isLayoutName(layout)) out.layout = layout;
 		else errors.push(`${ENV_VARS["herdr.layout"]}=${layout} 不對：要是 layout 名稱（英數、. _ -）`);
 	}
+	const stall = get(ENV_VARS["watchdog.stallMinutes"]);
+	if (stall !== undefined) {
+		if (stall === "none") out.stallMinutes = null;
+		else if (/^[1-9]\d*$/.test(stall)) out.stallMinutes = Number(stall);
+		else errors.push(`${ENV_VARS["watchdog.stallMinutes"]}=${stall} 不對：要是正整數（分鐘），或 none（不檢查）`);
+	}
+	const gone = get(ENV_VARS["watchdog.goneMinutes"]);
+	if (gone !== undefined) {
+		if (/^[1-9]\d*$/.test(gone)) out.goneMinutes = Number(gone);
+		else errors.push(`${ENV_VARS["watchdog.goneMinutes"]}=${gone} 不對：要是正整數（分鐘）`);
+	}
 	for (const k of ["gateCmdsWithPlan", "autoStagingPr"] as const) {
 		const name = ENV_VARS[`confirm.${k}`];
 		const v = get(name);
@@ -433,6 +475,8 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.tasksRoot !== undefined) c.tasksRoot = resolve(expandHome(p.tasksRoot));
 	if (p.adminZones !== undefined) c.adminZones = p.adminZones.map((x) => resolve(homedir(), expandHome(x)));
 	if (p.layout !== undefined) c.herdr.layout = p.layout;
+	if (p.stallMinutes !== undefined) c.watchdog.stallMinutes = p.stallMinutes;
+	if (p.goneMinutes !== undefined) c.watchdog.goneMinutes = p.goneMinutes;
 	if (p.gateCmdsWithPlan !== undefined) c.confirm.gateCmdsWithPlan = p.gateCmdsWithPlan;
 	if (p.autoStagingPr !== undefined) c.confirm.autoStagingPr = p.autoStagingPr;
 	if (p.doubleConfirm !== undefined) c.confirm.doubleConfirm = p.doubleConfirm;

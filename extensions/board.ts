@@ -64,13 +64,26 @@ import { autoApproved, isPlanStage, isProdPr, POLICY, type PolicyName, planWante
 import { engineStatus, renderAttention as renderEngineAttention } from "./lib/engine.ts";
 import { hostGit } from "./lib/engine-git.ts";
 import { planHashes, runGate } from "./lib/gate-core.ts";
-import { DISPATCHER_FILE, dispatcherAddress, hcSend } from "./lib/herdr.ts";
+import { DISPATCHER_FILE, hcSend, reportToDispatcher } from "./lib/herdr.ts";
+import { outboxMessage, takeOutbox } from "./lib/outbox.ts";
+import { watchOnce } from "./lib/watchdog.ts";
 import { applyKill, killConfirm, recordKillDecision } from "./lib/kill.ts";
 import { approveFlow, blockedBy, completeStage, isStageDone, pointTo, renderFlow, type Stage, stageName, WHO } from "./lib/flow.ts";
 import { type LoadedProject, loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
 import { callProvider, type ProviderSetting, resolveProvider } from "./lib/providers.ts";
 import { BASH_RULES } from "./lib/rules.ts";
 import { describeShared, shareIgnoredFiles } from "./lib/worktree-files.ts";
+
+/**
+ * How often the dispatcher takes kept reports and runs the watch (lib/outbox.ts, lib/watchdog.ts), the first
+ * time one interval after it starts (it reads the board at start anyway). PI_ATRIUM_WATCH_EVERY_MS=0 turns
+ * it off: test/run.sh does, its scripted sessions take no turns they did not script.
+ */
+function watchEveryMs(): number {
+	const v = process.env.PI_ATRIUM_WATCH_EVERY_MS;
+	if (v === undefined || v === "") return 60_000;
+	return /^\d+$/.test(v) ? Number(v) : 60_000;
+}
 
 // --- tools -----------------------------------------------------------------------
 
@@ -113,7 +126,7 @@ export default function board(pi: ExtensionAPI) {
 	function announceNext(r: Requirement, next: Stage | undefined): string {
 		if (!next || WHO[next.type] !== "person") return "";
 		const what = next.type === "verify" ? `${next.env} PR 等你驗證：${r.prs[next.env!]?.url ?? ""}` : `等你核准「${stageName(next)}」`;
-		return hcSend(pi, dispatcherAddress(), `[${r.project}] ${r.id}「${r.title}」：${what}。`);
+		return reportToDispatcher(pi, `[${r.project}] ${r.id}「${r.title}」：${what}。`);
 	}
 
 	/** The commands approved with the plan (confirm.gateCmdsWithPlan), as lines for the person; empty when off. */
@@ -150,6 +163,34 @@ export default function board(pi: ExtensionAPI) {
 		return { name: slug(basename(main)), path: main };
 	}
 
+	/** The dispatcher's round: kept reports and the watch's findings, each as a message to its own session. */
+	let watchTimer: ReturnType<typeof setInterval> | undefined;
+	let watching = false;
+	async function watchRound(): Promise<void> {
+		if (watching) return;
+		watching = true;
+		try {
+			const kept = outboxMessage(takeOutbox());
+			if (kept) pi.sendMessage({ customType: "atrium-outbox", content: kept, display: true }, { triggerTurn: true, deliverAs: "followUp" });
+			const found = await watchOnce(listReqs(), exec, config().watchdog);
+			if (found) pi.sendMessage({ customType: "atrium-watchdog", content: found, display: true }, { triggerTurn: true, deliverAs: "followUp" });
+		} catch (e) {
+			appendLedger({ type: "watchdog-error", error: (e as Error).message });
+		} finally {
+			watching = false;
+		}
+	}
+	function startWatch(): void {
+		const every = watchEveryMs();
+		if (watchTimer || every === 0) return;
+		watchTimer = setInterval(() => void watchRound(), every);
+		watchTimer.unref?.();
+	}
+	pi.on("session_shutdown", () => {
+		if (watchTimer) clearInterval(watchTimer);
+		watchTimer = undefined;
+	});
+
 	pi.on("session_start", async (_event, ctx) => {
 		// asks a pi that ended while it waited left open: nobody will take their answer (lib/ask-bridge.ts)
 		markSourcesSince(); // from now on every answer by the person has a source (lib/ask-view.ts)
@@ -163,6 +204,9 @@ export default function board(pi: ExtensionAPI) {
 				{ mode: 0o600 },
 			);
 		}
+		// Every result reaches the person's window: reports that could not be sent are taken once a minute
+		// (lib/outbox.ts), and the watch reports work that stopped with nobody reporting (lib/watchdog.ts).
+		startWatch();
 		// Verification is the bottleneck: say how many PRs wait for the person, once per session.
 		const reminder = awaitingReminder(listReqs(), config().backpressure.remindAt);
 		if (reminder && ctx.hasUI) ctx.ui.notify(reminder, "info");
@@ -321,7 +365,7 @@ export default function board(pi: ExtensionAPI) {
 			}
 			writeReq(r);
 			appendLedger({ type: "req", project: r.project, id: r.id, status: r.status });
-			const sent = hcSend(pi, dispatcherAddress(), `[${r.project}] ${r.id}「${r.title}」：${STATUS_LABEL[r.status]}。${params.note}${cmds}`);
+			const sent = reportToDispatcher(pi, `[${r.project}] ${r.id}「${r.title}」：${STATUS_LABEL[r.status]}。${params.note}${cmds}`);
 			return text(`已更新 ${r.project}/${r.id} → ${STATUS_LABEL[r.status]}。${sent}${flowNote}`);
 		},
 	});
@@ -388,7 +432,7 @@ export default function board(pi: ExtensionAPI) {
 			appendLedger({ type: "req-define", project: r.project, id: r.id, kind, checks: r.spec.checks.length });
 			let sent = "";
 			if (before && ["implementing", "verifying", "in_pr"].includes(r.status)) {
-				sent = hcSend(pi, dispatcherAddress(), `[${r.project}] ${r.id}「${r.title}」：實作開始後${changed}。新的驗收條件：${done.join("；")}`);
+				sent = reportToDispatcher(pi, `[${r.project}] ${r.id}「${r.title}」：實作開始後${changed}。新的驗收條件：${done.join("；")}`);
 			}
 			const n = r.spec.checks.length;
 			const approval = !config().confirm.gateCmdsWithPlan
@@ -524,9 +568,8 @@ export default function board(pi: ExtensionAPI) {
 			const waiting = listReqs().filter((x) => !(x.project === r.project && x.id === r.id) && awaitingPerson(x).length > 0);
 			if (limitWaiting !== null && waiting.length >= limitWaiting) {
 				const list = waiting.map((x) => `${x.project}/${x.id}（${awaitingPerson(x).join("、")}）`).join("、");
-				hcSend(
+				reportToDispatcher(
 					pi,
-					dispatcherAddress(),
 					`[${r.project}] ${r.id}「${r.title}」準備好開 ${env.name} PR，但已經有 ${waiting.length} 個 PR 在等你驗證（上限 ${limitWaiting}）：${list}。請先驗證、要求修改或殺掉其中幾個。`,
 				);
 				return text(
@@ -602,9 +645,8 @@ export default function board(pi: ExtensionAPI) {
 			const next = completeStage(r, f.stages, stage, role, url);
 			writeReq(r);
 			const reminder = awaitingReminder(listReqs(), config().backpressure.remindAt);
-			const sent = hcSend(
+			const sent = reportToDispatcher(
 				pi,
-				dispatcherAddress(),
 				`[${r.project}] ${r.id}「${r.title}」：${auto ? `已自動開 ${env.name} PR（計畫已核准，沒有再問你）` : `${env.name} PR 已開`} ${url}（+${size.added}/-${size.deleted}，${size.files} 檔）。${nextStep(f.stages, next)}${reminder ? `${reminder}。` : ""}`,
 			);
 			return text(`${auto ? `已自動開 ${env.name} PR（計畫已核准，政策 ${POLICY.autoStagingPr}）` : `已開 ${env.name} PR`}：${url}。${sent}${next ? `\n下一個關卡：${stageName(next)}` : ""}${reminder ? `\n${reminder}` : ""}`);
