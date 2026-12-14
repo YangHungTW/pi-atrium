@@ -21,6 +21,7 @@ import { readReq, writeReq } from "./lib/board-store.ts";
 import { loadProject } from "./lib/project.ts";
 import { projectPath } from "./lib/dispatch.ts";
 import { checkoutOf } from "./lib/main-checkout.ts";
+import { testChangesIn, testNote } from "./lib/test-changes.ts";
 
 /** Why a dispatch did not happen. */
 export type DispatchFailure = "not_in_herdr" | "unknown_project" | "name_conflict" | "start_failed";
@@ -150,13 +151,16 @@ export default function dispatchTools(pi: ExtensionAPI) {
 		const reqMd = join(main, TASK_DIR, "req", id, "REQ.md");
 		const extra = brief?.trim() ? `\n\n${brief.trim()}` : "";
 		let task: string;
-		if (kind === "worker") task = `合約在 ${reqMd}。做法你決定；守住護欄、達成完成定義、run_gate（req=${id}）全過、commit。${extra}`;
-		else if (kind === "reviewer") task = `review ${r.branch}，base 是 origin/main，合約在 ${reqMd}。${extra}`;
+		// What the branch did to the tests (lib/test-changes.ts), for whoever checks it: a deleted or skipped test also passes.
+		const tests = kind === "worker" ? "" : testNote(testChangesIn(r.worktree, "origin/main"));
+		const testsLine = tests ? `\n\n${tests}` : "";
+		if (kind === "worker") task = `合約在 ${reqMd}。做法你決定；守住護欄、達成完成定義、run_gate（req=${id}）全過、commit。不要為了通過而刪掉、跳過或放寬測試。${extra}`;
+		else if (kind === "reviewer") task = `review ${r.branch}，base 是 origin/main，合約在 ${reqMd}。${testsLine}${extra}`;
 		else {
 			if (!r.spec?.done.length) throw new Error(`需求 ${project}/${id} 沒有完成定義，沒有東西可以驗收。先用 req_define 寫下。`);
 			const app = (await loadProject((c, a, o) => pi.exec(c, a, o), main)).config.verify?.app;
 			const how = app ? `服務用 \`${app.start}\` 啟動，網址 ${app.url}（專案設定 verify.app）。` : "專案沒有設定怎麼啟動服務（verify.app）：需要看畫面的條目，照 README 或專案的慣例啟動；啟動不了就標 fail 並寫明原因。";
-			task = `驗收需求 ${id}（${r.branch}），合約在 ${reqMd}。完成定義共 ${r.spec.done.length} 條，逐條實際操作驗證，最後用 verify_report 回報。${how}${extra}`;
+			task = `驗收需求 ${id}（${r.branch}），合約在 ${reqMd}。完成定義共 ${r.spec.done.length} 條，逐條實際操作驗證，最後用 verify_report 回報。${how}${testsLine}${extra}`;
 		}
 		const name = agentName(`${kind[0]}-${id}`);
 		const record = (ok: boolean, extra: Record<string, unknown>) => appendLedger({ type: "dispatch", by: getRole(), project, id, to: name, ok, ...extra });

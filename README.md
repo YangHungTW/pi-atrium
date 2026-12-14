@@ -312,6 +312,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - 預設每個專案都要驗收。專案設定 `"verify": { "required": false }` 可以關掉，PR 說明會寫「這個專案沒有開驗收」。這個設定只讀主 checkout 的那份，分支裡改了不算。
 - `"verify": { "app": { "start": "bin/dev", "url": "http://localhost:3000" } }`：驗收員要怎麼啟動服務、開哪個網址。只開 `localhost` 或這裡設的網址。
 - 驗收員的模型是 `PI_VERIFY_MODEL`，沒設就依序用 `PI_REVIEW_MODEL`、`PI_OWNER_MODEL`。
+- **測試被放寬會標出來**：被要求「讓檢查通過」的 agent，也可以靠刪測試、拿掉斷言、加 skip 讓它通過，閘門和驗收員看到的一樣是綠的。所以分支相對 base 刪掉測試檔、斷言變少或新加 skip / only 時，派驗收員和 reviewer 的任務訊息會寫「⚠ 測試可能被放寬」，要它們先看那部分；PR 說明多一段「測試變更」；這樣的分支開 staging PR 也一定跳確認視窗（`confirm.autoStagingPr` 不適用）。只是從 diff 數出來的提示，不是判定。worker 的規則也寫明不准這樣做。reviewer 先從 diff 自己判斷，最後才讀 worker 的 SUMMARY.md，當成要查證的說法。
 - 看門狗也看驗收員：需求在驗收中、驗收員的終端不見了、而且還沒回報，就跟總管說（`verifier-gone`）。
 
 ### 專案設定
@@ -685,7 +686,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 閘門，1484 項：provenflow 102 項，加上 test/run.sh 的 1382 項（權限規則 459 項：rules 258、routine 121、engine-guard 36、shell-env 44；設定檔 85 項；引擎介面 214 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 494 項）
+npm test           # 閘門，1652 項：provenflow 102 項，加上 test/run.sh 的 1550 項（權限規則 459 項：rules 258、routine 121、engine-guard 36、shell-env 44；設定檔 85 項；引擎介面 214 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 662 項）
 npm run test:slow  # 慢的測試，62 項：install-elsewhere 62 項（從 git clone 重新安裝一次）；不在閘門裡，每份計畫的檢查者都必須跑
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
@@ -704,6 +705,7 @@ npm run lint:sh    # 需要 shellcheck
 | `rules` | 64 條危險指令會被攔、43 條一般開發指令不會被誤攔；`git push` 的 74 種寫法（`git -C x push`、`xargs git push`、`bash -c "git push"`、`echo git push \| sh`、`git submodule foreach git push`、`git rebase -x 'git push'`、`git -c core.pager="git push" log`、`GIT_EDITOR="git push origin" git commit`…）會跳確認；只是提到 push 的，舊規則命中的（`echo git push`）照舊問，舊規則不命中的 51 條（`git status`、`git stash push`、`git log --grep push`、`git commit -m "fix git push"`…）不問；4 種已知會多問的寫法確實會問；舊規則會問的新規則都會問，沒有例外（365 條語料，含 Leo 三次驗收的所有寫法）；34 種包裝模板 × 50 個程式名的組合，舊規則命中的都會問；確認紀錄 `flow/` 在 `PI_ATRIUM_DATA`、`PI_ATRIUM_FLOW` 和兩者都設定時，用 shell 寫入（`rm`、`mv`、`cp`、`tee`、`>`）會跳確認，讀取不會 |
 | `watchdog` | 結果一律回到總管：回報送不到（沒有總管、`hc send` 失敗或沒執行）時存進 outbox，送到了、送給自己、引擎模式、solo 不存；outbox 依時間取出、只取一次、上次沒讀完的也取、最多列 20 則；看門狗找出負責人終端不見、worker 終端不見且沒交 SUMMARY.md、看板太久沒變化，剛變化的不報、等使用者或排隊的狀態不報、`hc ls` 失敗時只看卡住；每個問題只報一次、看板變了或問題消失再出現才再報；`watchdog` 設定的預設、設定檔、環境變數與錯誤 |
 | `skills-install` | 開發用 skill 的安裝：沒有的才裝、已經存在而且不是上次裝的那份不碰（包括 symlink 和檔案）、上次裝的沒改過才更新、你改過的保留並從紀錄拿掉；不再附帶的 skill 沒改過才移除；`@WEBWRIGHT_PYTHON@` 只在 .md 裡替換；移除只動紀錄裡、內容沒變的；CLI 參數錯誤回 2 |
+| `test-changes` | 測試被放寬：在臨時 git repo 上，刪掉測試、拿掉斷言、加 skip 的分支會被標出來並寫進 PR 說明；只加測試的不會；沒動到測試的什麼都不說；哪些路徑算測試 |
 | `acceptance` | 驗收：預設要驗收、`verify` 設定的格式與錯誤；回報要每一條完成定義剛好一筆、有證據、verdict 和各條一致；沒驗收、驗收沒過、驗收後又有新 commit 都不能開 PR；通過後失敗次數歸零、連續 3 次沒過改成問你；VERIFY.md、PR 說明的驗收段落、給負責人的訊息 |
 | `config` | 設定檔：預設值、環境變數 > 設定檔 > 預設、寫錯或不認得的欄位會報錯、`allowCommands` 只能是指令字串的陣列且沒有環境變數、`confirm` 的三個設定和它們的舊值、各處的資料夾從設定檔取值；`PI_ATRIUM_DATA` 推出的資料位置、個別環境變數優先、沒設定時照舊；測試時鐘 `PI_ATRIUM_TEST_CLOCK` 沒設定時用真正的時間 |
 | `engine` | 引擎介面 `pi-atrium`：engine info、status、board、req get、events 的輸出符合 `docs/engine.schema.json`；`engine pair`：第一次成功、第二次回 7、token 放在參數或環境變數回 7、`--rotate` 少了或給錯目前的 token 回 7、換完之後舊 token 失效、雜湊檔 0700／0600、DATA 底下 grep 不到 token、ledger 只有 8 碼指紋，`engine info` 的 `paired`；錯誤的 exit code 與 JSON，`/status` 與 CLI 用同一份邏輯；每次狀態、關卡、PR 變化剛好一筆事件；`seq` 連續不重複（多個行程同時寫入也一樣），`--since-seq` 續接、同一毫秒的事件不漏、`--follow` 斷線後接回；schema 本身通過 2020-12 meta-schema（TypeBox）；engine info 的 commit、stageKinds、pi.version，需求的 stages、index、total（目前關卡已不在流程裡時 index 是 null）；install.sh 只從 checkout 寫 COMMIT；`PI_ATRIUM_DATA` 的檔案只在該資料夾、`PI_ATRIUM_ENV` 缺檔回 `config_missing`、啟動腳本的 `--session-dir` 與 `PI_ATRIUM_PI_BIN`；引擎模式下開著的確認列在 `status` 的 `awaiting.items`（`question`）和 `attention`，來源對不上的回答列成 `blocked`，`awaiting.changed` 事件；`dispatch`：沒有 token 回 7、配對後 `capabilities` 才列出、輸出加上辦公室前綴、同一個 `--key` 送兩次回同一個 `{project, id}` 而且只有一個需求、負責人只啟動一次、`--id` 被用掉時由引擎取名、負責人啟動不了（假的 hc 回 `spawn_failed`、`invalid_params`、找不到 hc）時 exit 0 加 `ownerError`、建立需求之前就失敗時 stdout 是空的而且 key 不留下、`--task` 開出跟 `task_start` 一樣的任務、超過 32 字的名稱縮短；`report` 仍回 5；`engine pair` 和 `--rotate` 的輸出符合 `pairOutput`；寫入子指令先驗 token：沒有 token 或 token 錯時，參數不認得也回 7，token 對了才回 usage 2；`token.sha256` 換成 symlink、多一個 hardlink、chmod 0644，或 `engine-auth/` 換成 symlink 時，`answer`、`decide`、`dispatch`、`pair --rotate` 都回 7、ledger 記原因、雜湊檔不變，恢復原狀後照常可以用；`engine-auth/` 是 symlink 時第一次 `engine pair` 也回 7；`engine info` 的 `fingerprint`：沒配對時 `null`，配對、`--rotate` 之後等於 `sha256(token)` 的前 8 碼（跟 `engine pair` 的輸出、雜湊檔開頭相同），雜湊檔被換成別的 token 的雜湊時跟著變；雜湊檔是 symlink、多一個 hardlink、0644、資料夾是 symlink 或 0755、內容不是 sha256 時是 `null`，`fingerprintProblem` 寫原因，恢復後回到正確的指紋；輸出通過 schema（兩種檢查器），文件的範例欄位和順序跟輸出相同 |

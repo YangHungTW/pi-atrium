@@ -69,6 +69,7 @@ import { outboxMessage, takeOutbox } from "./lib/outbox.ts";
 import { watchOnce } from "./lib/watchdog.ts";
 import { applyKill, killConfirm, recordKillDecision } from "./lib/kill.ts";
 import { acceptanceRequired, DEFAULT_VERIFY, footerSection, notAccepted } from "./lib/acceptance.ts";
+import { testChangesIn, testFooter, testNote, testsWeakened } from "./lib/test-changes.ts";
 import { approveFlow, blockedBy, completeStage, isStageDone, pointTo, renderFlow, type Stage, stageName, WHO } from "./lib/flow.ts";
 import { type LoadedProject, loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
 import { callProvider, type ProviderSetting, resolveProvider } from "./lib/providers.ts";
@@ -618,6 +619,10 @@ export default function board(pi: ExtensionAPI) {
 			if (!gate.pass) return text(`檢查沒過，不開 PR：\n${gate.report}`);
 
 			const title = `[${env.name}] ${params.title}`;
+			// What the branch did to the tests (lib/test-changes.ts): shown in the dialog and the PR, and a branch
+			// that may have weakened them is always asked about, even where a staging PR opens without asking.
+			const tests = testChangesIn(wt, `origin/${env.base}`);
+			const weakened = !!tests && testsWeakened(tests);
 			// confirm.autoStagingPr: the plan is approved and this is not the last (prod) PR: no dialog
 			const asked = await confirmReq(
 				ctx,
@@ -626,8 +631,8 @@ export default function board(pi: ExtensionAPI) {
 				`開 ${env.name} PR：${r.project} ${r.branch} → ${env.base}（${provider.name}）`,
 				`${title}\n+${size.added} / -${size.deleted}，${size.files} 個檔案（上限 ${limit.maxLines} 行 / ${limit.maxFiles} 檔）\n閘門：通過${
 					gate.reqChecks ? `　需求檢查：${gate.reqChecks.passed}/${gate.reqChecks.total}` : "　（沒有自動化的需求檢查）"
-				}${r.acceptance?.verdict === "pass" ? `\n驗收：通過（${r.acceptance.items.length} 條，第 ${r.acceptance.round} 輪）` : ""}\n\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}\n\n${params.body.split("\n").slice(0, 15).join("\n")}`,
-				config().confirm.autoStagingPr && !!r.plan && !isProdPr(f.stages, stage) ? POLICY.autoStagingPr : undefined,
+				}${r.acceptance?.verdict === "pass" ? `\n驗收：通過（${r.acceptance.items.length} 條，第 ${r.acceptance.round} 輪）` : ""}${testNote(tests) ? `\n${testNote(tests)}` : ""}\n\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}\n\n${params.body.split("\n").slice(0, 15).join("\n")}`,
+				config().confirm.autoStagingPr && !!r.plan && !isProdPr(f.stages, stage) && !weakened ? POLICY.autoStagingPr : undefined,
 			);
 			const auto = asked.policy !== undefined;
 			if (auto) autoApproved({ type: "pr-approval", project: r.project, id: r.id, env: env.name, plan: r.plan!.at }, POLICY.autoStagingPr);
@@ -644,7 +649,7 @@ export default function board(pi: ExtensionAPI) {
 			const created = await callProvider<{ url?: unknown }>(
 				provider,
 				"create_pr",
-				{ dir: wt, base: env.base, head: r.branch, title, body: `${params.body}\n\n${prFooter(r, env.name, gate.commit, gate.reqChecks, footerSection(r, verifySetting.required))}` },
+				{ dir: wt, base: env.base, head: r.branch, title, body: `${params.body}\n\n${prFooter(r, env.name, gate.commit, gate.reqChecks, footerSection(r, verifySetting.required) + testFooter(tests))}` },
 				ctx,
 			);
 			const url = created.ok && typeof created.data.url === "string" ? created.data.url : "";
