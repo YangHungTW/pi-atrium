@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pi-atrium installer: pi + herdr-core + the pi-atrium package. Models come from any provider pi
 # supports (Amazon Bedrock, Anthropic, OpenAI, OpenRouter...), or from pi's own defaults.
-# Roles: pi-dispatcher (you talk to it) -> pi-owner (one per project) -> pi-worker / pi-reviewer,
+# Roles: pi-dispatcher (you talk to it) -> pi-owner (one per project) -> pi-worker / pi-reviewer / pi-verifier,
 #        pi-assistant for tasks that belong to no project, pi-admin for global settings and skills.
 #
 #   ./install.sh                 interactive
@@ -299,10 +299,10 @@ chmod +x "$ATRIUM_HOME"/bin/pi-*
 ok "檔案已複製"
 
 mkdir -p "$BIN_DIR"
-for b in pi-dispatcher pi-owner pi-worker pi-reviewer pi-assistant pi-admin pi-atrium; do ln -sfn "$ATRIUM_HOME/bin/$b" "$BIN_DIR/$b"; done
+for b in pi-dispatcher pi-owner pi-worker pi-reviewer pi-verifier pi-assistant pi-admin pi-atrium; do ln -sfn "$ATRIUM_HOME/bin/$b" "$BIN_DIR/$b"; done
 # remove the launcher of the old single-project layout
 if [ -L "$BIN_DIR/pi-lead" ]; then rm -f "$BIN_DIR/pi-lead"; fi
-ok "啟動指令：$BIN_DIR/{pi-dispatcher,pi-owner,pi-worker,pi-reviewer,pi-assistant,pi-admin}，引擎介面：$BIN_DIR/pi-atrium"
+ok "啟動指令：$BIN_DIR/{pi-dispatcher,pi-owner,pi-worker,pi-reviewer,pi-verifier,pi-assistant,pi-admin}，引擎介面：$BIN_DIR/pi-atrium"
 case ":$ORIG_PATH:" in
   *":$BIN_DIR:"*) ;;
   *) warn "$BIN_DIR 不在你的 PATH。請加到 ~/.zprofile（macOS）或 ~/.profile：export PATH=\"$BIN_DIR:\$PATH\"" ;;
@@ -493,7 +493,7 @@ if command -v hc >/dev/null || [ -d "$(dirname "$HC_TEMPLATES")" ]; then
     fi
     mv "$tmp" "$dest"
   done
-  ok "templates：pi-owner、pi-worker、pi-worker-fast、pi-reviewer、pi-assistant、pi-admin"
+  ok "templates：pi-owner、pi-worker、pi-worker-fast、pi-reviewer、pi-verifier、pi-assistant、pi-admin"
 fi
 
 # 9. global AGENTS.md, memory, ledger, safer pi settings ---------------------------

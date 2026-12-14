@@ -1,13 +1,13 @@
 /**
- * roles: dispatcher / owner / worker / reviewer, chosen by PI_ATRIUM_ROLE (set by the launchers).
+ * roles: dispatcher / owner / worker / reviewer / verifier, chosen by PI_ATRIUM_ROLE (set by the launchers).
  *
  * - Active tools per role.
  * - Appends roles/<role>.md to the system prompt.
  * - Dispatcher only reads and hands on: no bash, edit or write; read, grep, find, ls and the dispatch tools
  *   (extensions/dispatch.ts). The owner has no bash either: read tools, `write` inside .pi-task/ only, and
- *   worker_start / reviewer_start, which start them in the requirement's worktree. Reviewer: `write` inside
- *   .pi-task/ only.
- * - Worker and reviewer start only in a requirement's worktree (not a main checkout, on its req/<id> branch,
+ *   worker_start / reviewer_start / verifier_start, which start them in the requirement's worktree. Reviewer
+ *   and verifier: no edit, `write` inside .pi-task/ only; the verifier records its acceptance with verify_report.
+ * - Worker, reviewer and verifier start only in a requirement's worktree (not a main checkout, on its req/<id> branch,
  *   as the board has it). Anywhere else: nothing they are asked reaches the model, every tool is refused.
  * - Dispatcher and owner: herdr reports (`<hc from=...>`) that arrive while busy are
  *   queued as follow-ups instead of steering the current turn.
@@ -47,6 +47,8 @@ const ATRIUM_TOOLS = [
 	"terminals",
 	"worker_start",
 	"reviewer_start",
+	"verifier_start",
+	"verify_report",
 ];
 
 /** pi's own tools that only read: all the dispatcher has besides the dispatch tools. */
@@ -81,6 +83,7 @@ const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean
 			"req_worktree",
 			"worker_start",
 			"reviewer_start",
+			"verifier_start",
 			"agent_send",
 			"terminals",
 			"open_pr",
@@ -96,6 +99,7 @@ const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean
 	},
 	worker: { kit: ["memory_read", "run_gate"], noEdit: false, noWrite: false },
 	reviewer: { kit: ["memory_read", "run_gate"], noEdit: true, noWrite: false },
+	verifier: { kit: ["memory_read", "run_gate", "verify_report"], noEdit: true, noWrite: false },
 	assistant: { kit: ["task_update"], noEdit: false, noWrite: false },
 	admin: { kit: ["task_update"], noEdit: false, noWrite: false },
 };
@@ -105,13 +109,14 @@ const LABEL: Record<Role, string> = {
 	owner: "負責人",
 	worker: "WORKER",
 	reviewer: "REVIEWER",
+	verifier: "驗收員",
 	assistant: "助理",
 	admin: "管理員",
 	solo: "SOLO",
 };
 
 /**
- * Why a worker or reviewer may not work in `cwd`, or undefined when it is a requirement's worktree: a linked
+ * Why a worker, reviewer or verifier may not work in `cwd`, or undefined when it is a requirement's worktree: a linked
  * worktree (not a main checkout), on a req/ branch, recorded on the board as that requirement's worktree.
  */
 export function notReqWorktree(cwd: string): string | undefined {
@@ -135,14 +140,14 @@ function loadRolePrompt(role: Role): string {
 export default function roles(pi: ExtensionAPI) {
 	const role = getRole();
 	const rolePrompt = loadRolePrompt(role);
-	/** Set at session start for a worker or reviewer outside its requirement's worktree. */
+	/** Set at session start for a worker, reviewer or verifier outside its requirement's worktree. */
 	let refused: string | undefined;
 
 	pi.on("session_start", async (_event, ctx) => {
-		if (role === "worker" || role === "reviewer") {
+		if (role === "worker" || role === "reviewer" || role === "verifier") {
 			const why = notReqWorktree(ctx.cwd);
 			if (why) {
-				refused = `${LABEL[role]} 只在需求的 worktree 裡工作，不啟動：${why}請負責人用 ${role === "worker" ? "worker_start" : "reviewer_start"} 重新開。`;
+				refused = `${LABEL[role]} 只在需求的 worktree 裡工作，不啟動：${why}請負責人用 ${role}_start 重新開。`;
 				appendLedger({ type: "gate", rule: "not-req-worktree", decision: "blocked", detail: `${role} ${ctx.cwd}` });
 				try {
 					if (ctx.hasUI) ctx.ui.notify(refused, "error");
@@ -196,7 +201,7 @@ export default function roles(pi: ExtensionAPI) {
 			return { block: true, reason: "總管不執行指令。專案的事用 owner_dispatch 交給負責人，不屬於任何專案的事用 task_start。" };
 		}
 		if (role === "owner" && event.toolName === "bash") {
-			return { block: true, reason: "負責人不執行指令：建 worktree 用 req_worktree，派工用 worker_start、reviewer_start，跑閘門用 run_gate。" };
+			return { block: true, reason: "負責人不執行指令：建 worktree 用 req_worktree，派工用 worker_start、reviewer_start、verifier_start，跑閘門用 run_gate。" };
 		}
 		if (role === "owner" && event.toolName === "bash" && /\bgit\s+worktree\s+add\b/.test(String((event.input as { command?: unknown }).command ?? ""))) {
 			return { block: true, reason: "請用 req_worktree 建立需求的 worktree，位置和分支才會一致，也會記錄到看板。" };

@@ -18,6 +18,7 @@ import { BOARD_DIR, clock, type Role } from "./common.ts";
 import { openAsks } from "./ask-view.ts";
 import { config } from "./config.ts";
 import type { PlanApproval, PlanReview } from "./confirm-policy.ts";
+import type { Acceptance } from "./acceptance.ts";
 import { appendEvents, type NewEvent } from "./events.ts";
 import { STATUS_LABEL } from "./flow-text.ts";
 
@@ -43,6 +44,12 @@ export interface Requirement extends CoreRequirement {
 	plan?: PlanApproval;
 	/** The gate and check commands listed in the last plan report (confirm.gateCmdsWithPlan). */
 	planReview?: PlanReview;
+	/** The last acceptance report (verify_report, lib/acceptance.ts). */
+	acceptance?: Acceptance;
+	/** Failed acceptance rounds in a row (0 after a pass). */
+	acceptanceFails?: number;
+	/** When verifier_start last started or messaged the verifier (for the watch). */
+	verifyStarted?: string;
 }
 
 function reqFile(project: string, id: string): string {

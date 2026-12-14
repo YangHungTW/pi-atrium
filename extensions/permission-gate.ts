@@ -36,7 +36,7 @@ import { BASH_RULES, type BashRule, flowStoreDir, isSecretPath } from "./lib/rul
 export { BASH_RULES, isSecretPath } from "./lib/rules.ts";
 
 /** The roles that develop only in a requirement's worktree; solo (pi on its own) and the admin are not held to it. */
-const WORKTREE_ROLES = new Set(["dispatcher", "owner", "worker", "reviewer"]);
+const WORKTREE_ROLES = new Set(["dispatcher", "owner", "worker", "reviewer", "verifier"]);
 const MAIN_REASON = (main: string) =>
 	`不能改專案的主 checkout（${main}）。開發一律在需求的 worktree：負責人用 req_worktree 建好，再用 worker_start 派 worker（負責人只能寫自己的 .pi-task/）。`;
 

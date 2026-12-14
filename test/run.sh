@@ -85,6 +85,10 @@ export PI_ATRIUM_WATCH_EVERY_MS=0
 # sessions are scripted and compared with fixtures, so the installs here put them in the work folder
 # instead (test/skills-install.test.mjs tests the install itself).
 export PI_ATRIUM_SKILLS_DIR="$WORK/agent-skills"
+# Acceptance (extensions/lib/acceptance.ts) makes open_pr wait for a verifier's pass. The scripted flows here
+# predate it and have no verifier, so it is off for them; test/acceptance.test.mjs tests acceptance itself.
+# Not a PI_ATRIUM_ variable: baseline.test.mjs clears those to run on the defaults.
+export PIKIT_TEST_SKIP_VERIFY=1
 
 fail=0
 total=0
@@ -230,10 +234,10 @@ fi
 # `bash test/run.sh slow` (npm run test:slow) runs only the slow test left out of npm test (the gate):
 # install-elsewhere, a fresh clone installed from scratch (the install, not a security boundary). Every
 # plan's checker runs it.
-ORDER="rules config watchdog skills-install engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off worktree-only routine orphans confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline"
+ORDER="rules config watchdog skills-install acceptance engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off worktree-only routine orphans confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline"
 LANES=(
   "sandbox security approvals"
-  "sandbox-rules rules config watchdog skills-install system-prompt shell-env orphans"
+  "sandbox-rules rules config watchdog skills-install acceptance system-prompt shell-env orphans"
   "confirm-policy tasks worktree-only routine"
   "baseline sandbox-rest"
   "engine flow"

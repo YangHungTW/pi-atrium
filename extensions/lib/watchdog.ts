@@ -8,6 +8,8 @@
  *                project owner's herdr terminal is gone
  *   worker-gone  it is implementing, the owner runs, the worker's terminal is gone and the worker left
  *                no .pi-task/SUMMARY.md since the last board change
+ *   verifier-gone  it is verifying, the owner runs, verifier_start gave the verifier the requirement at least
+ *                watchdog.goneMinutes ago, its terminal (v-<id>) is gone and no acceptance came after that
  *   stalled      it is being worked on and its board has not changed for watchdog.stallMinutes
  * A gone terminal counts only watchdog.goneMinutes after the last board change, so a worker that is
  * just being started is not reported. Nothing on the board changes: the dispatcher tells the person
@@ -27,7 +29,7 @@ export const WATCHDOG_FILE = process.env.PI_ATRIUM_WATCHDOG ?? join(STATE_DIR, "
 /** Statuses in which someone of the office is expected to be working (not the person, not a queue). */
 export const WORKING = ["planning", "implementing", "verifying"] as const;
 
-export type FindingKind = "owner-gone" | "worker-gone" | "stalled";
+export type FindingKind = "owner-gone" | "worker-gone" | "verifier-gone" | "stalled";
 
 export interface Finding {
 	key: string;
@@ -109,6 +111,23 @@ export function findProblems(
 					"worker-gone",
 					`${head}：實作中，但 worker ${agentName(`w-${r.id}`)} 的終端已經不在了，也沒有交出 SUMMARY.md（${where}）。可以請負責人用 worker_start 重新開 worker。`,
 				);
+			}
+		}
+		// the verifier: timed from verifier_start (the board's `updated` need not change when it starts)
+		if (terminals && !gone && r.status === "verifying" && r.verifyStarted && r.worktree) {
+			const vSince = (now.getTime() - Date.parse(r.verifyStarted)) / 60_000;
+			const reported = !!r.acceptance && Date.parse(r.acceptance.at) >= Date.parse(r.verifyStarted);
+			const name = agentName(`v-${r.id}`);
+			if (Number.isFinite(vSince) && vSince >= opts.goneMinutes && !reported && !names.has(name)) {
+				gone = true;
+				out.push({
+					key: keyOf("verifier-gone", r),
+					kind: "verifier-gone",
+					project: r.project,
+					id: r.id,
+					updated: r.verifyStarted,
+					text: `${head}：驗收中，但驗收員 ${name} 的終端已經不在了，也沒有回報驗收結果（${duration(vSince)}前派出）。可以請負責人用 verifier_start 重新開驗收員。`,
+				});
 			}
 		}
 		if (!gone && opts.stallMinutes !== null && since >= opts.stallMinutes) {

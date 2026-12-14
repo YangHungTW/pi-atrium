@@ -20,6 +20,11 @@
  *   "allowCommands": [ "bin/seed-test *" ]
  *                          optional: commands the permission gate does not ask about, once you approve the
  *                          list (lib/allowlist.ts)
+ *   "verify": { "required": true, "app": { "start": "bin/dev", "url": "http://localhost:3000" } }
+ *                          optional: acceptance (lib/acceptance.ts). required (default true): open_pr needs the
+ *                          verifier's pass at the commit it opens. app: how the verifier starts the service and
+ *                          where it answers, for items it checks in a browser. Read from the main checkout's
+ *                          settings for required, so a branch cannot turn its own acceptance off.
  * }
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -28,6 +33,7 @@ import type { Environment } from "../../packages/provenflow/src/flow/requirement
 import { QUICK_CMD_MS } from "./common.ts";
 import { defaultFlow, flowEnvironments, parseFlow, type Stage } from "./flow.ts";
 import { checkAllowCommands } from "./allowlist.ts";
+import { parseVerifySetting, type VerifySetting } from "./acceptance.ts";
 import { parseProviderSetting, type ProviderSetting } from "./providers.ts";
 import { checkWorktreeFiles, type WorktreeFiles } from "./worktree-files.ts";
 
@@ -59,6 +65,8 @@ export interface ProjectConfig {
 	worktreeFiles?: WorktreeFiles;
 	/** Commands the permission gate does not ask about, once the person approves the list. */
 	allowCommands?: string[];
+	/** Acceptance (lib/acceptance.ts); undefined: the defaults (required, no app). */
+	verify?: VerifySetting;
 }
 
 export const DEFAULT_PR_LIMIT: PrLimit = {
@@ -150,6 +158,12 @@ export async function loadProject(exec: Exec, dir: string): Promise<LoadedProjec
 		const bad = checkAllowCommands(rawAllow);
 		if (bad) return { file, config, mainRoot: main, error: `${file}：${bad}` };
 		config.allowCommands = rawAllow as string[];
+	}
+	const rawVerify = (raw as { verify?: unknown }).verify;
+	if (rawVerify !== undefined) {
+		const v = parseVerifySetting(rawVerify);
+		if ("error" in v) return { file, config, mainRoot: main, error: `${file}：${v.error}` };
+		config.verify = v.setting;
 	}
 	let gateFile: string | undefined;
 	if (raw.gate) {
