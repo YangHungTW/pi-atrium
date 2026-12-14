@@ -278,5 +278,56 @@ check("allowCommands changed since the approval: asked again (no UI: blocked)", 
 // a worker in the main checkout never gets here: it does not start (worktree-only); and main-checkout is checked first
 check("the approvals file is in the state folder, which the agents cannot write (self-protect)", readFileSync(new URL("../extensions/permission-gate.ts", import.meta.url), "utf8").includes("isReallyWithin(target, STATE_DIR)"), "");
 
+// 5. the global list: allowCommands in atrium.json, for every project ---------------------------------------
+const { DEFAULT_ALLOW_COMMANDS, GLOBAL_NEVER_ALLOWED, globalAllowKey } = await import("../extensions/lib/allowlist.ts");
+const asking = (c) => BASH_RULES.filter((r) => r.severity !== "deny" && r.pattern.test(c)).map((r) => r.id);
+check("the global list never covers what a project's cannot, nor secrets", [...NEVER_ALLOWED].every((id) => GLOBAL_NEVER_ALLOWED.has(id)) && GLOBAL_NEVER_ALLOWED.has("secrets"), "");
+check(
+	"default list: each entry has a reason, would otherwise be asked, and hits nothing the global list never covers",
+	DEFAULT_ALLOW_COMMANDS.length > 0 &&
+		DEFAULT_ALLOW_COMMANDS.every((e) => typeof e.why === "string" && e.why.length > 0 && asking(e.command).length > 0 && asking(e.command).every((id) => !GLOBAL_NEVER_ALLOWED.has(id))),
+	show(DEFAULT_ALLOW_COMMANDS.map((e) => [e.command, asking(e.command)])),
+);
+check(
+	"default list: no * in it, so no entry covers more than the command it names",
+	DEFAULT_ALLOW_COMMANDS.every((e) => !e.command.includes("*")) &&
+		!DEFAULT_ALLOW_COMMANDS.some((e) => allowMatches(e.command, `${e.command} RAILS_ENV=development`) || allowMatches(e.command, `${e.command}; git push`)),
+	"",
+);
+
+const CONFIG = `${HOME}/.pi/atrium.json`;
+const configBefore = existsSync(CONFIG) ? readFileSync(CONFIG, "utf8") : undefined;
+const writeConfig = (list) => writeFileSync(CONFIG, JSON.stringify({ ...(configBefore ? JSON.parse(configBefore) : {}), allowCommands: list }));
+const SOLO = `${T}/solo`;
+mkdirSync(`${SOLO}/dist`, { recursive: true });
+writeFileSync(`${SOLO}/.env`, "SECRET=solo\n");
+const DIST = "rm -rf dist";
+const ENVCAT = "cat .env";
+const GLOBAL = [DIST, ENVCAT, "git push *"];
+rmSync(`${HOME}/.pi/atrium-state/allow-approvals.json`, { force: true });
+writeConfig(GLOBAL);
+const g1 = await run("solo", SOLO, [call("bash", { command: DIST })]);
+check("global list not approved yet, no UI to ask: asked as before (blocked)", g1[0]?.isError && gateOf(DIST).at(-1)?.decision === "blocked-no-ui" && existsSync(`${SOLO}/dist`), show([g1, gateOf(DIST)]));
+const approveGlobal = (list) => {
+	mkdirSync(`${HOME}/.pi/atrium-state`, { recursive: true });
+	writeFileSync(`${HOME}/.pi/atrium-state/allow-approvals.json`, JSON.stringify({ [globalAllowKey(CONFIG)]: allowFingerprint(list) }));
+};
+approveGlobal(GLOBAL);
+const g2 = await run("solo", SOLO, [call("bash", { command: DIST }), call("bash", { command: ENVCAT }), call("bash", { command: PUSH })]);
+const distEntry = gateOf(DIST).at(-1);
+check(
+	"global list approved: the matching command passes, recorded as auto-allowed by global-allow with the file and entry",
+	!g2[0]?.isError && !existsSync(`${SOLO}/dist`) && distEntry?.decision === "auto-allowed" && distEntry?.by === "global-allow" && distEntry?.entry === DIST && distEntry?.file === globalAllowKey(CONFIG),
+	show([g2[0], distEntry]),
+);
+check("global list never covers secrets, even when listed and approved", g2[1]?.isError && gateOf(ENVCAT).at(-1)?.decision === "blocked-no-ui", show([g2[1], gateOf(ENVCAT)]));
+check("global list never waives git push, even when listed and approved", g2[2]?.isError && gateOf(PUSH).at(-1)?.decision === "blocked-no-ui", show([g2[2], gateOf(PUSH)]));
+mkdirSync(`${SOLO}/dist`, { recursive: true });
+writeConfig([DIST, "rm -rf ../other"]);
+const g3 = await run("solo", SOLO, [call("bash", { command: DIST })]);
+check("global list changed since the approval: asked again (no UI: blocked)", g3[0]?.isError && gateOf(DIST).at(-1)?.decision === "blocked-no-ui" && existsSync(`${SOLO}/dist`), show([g3, gateOf(DIST)]));
+if (configBefore === undefined) rmSync(CONFIG, { force: true });
+else writeFileSync(CONFIG, configBefore);
+
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
 process.exit(failures ? 1 : 0);

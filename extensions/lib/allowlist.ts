@@ -12,11 +12,23 @@
  * - It never covers NEVER_ALLOWED (git push, production, sudo, protected config…), the rules that deny
  *   outright, the main checkout or the hook: those are checked before it and asked or blocked as always.
  * - A pass is written to the ledger: decision "auto-allowed", by "project-allow", with the file.
+ *
+ * The global list: `allowCommands` in your own atrium.json (lib/config.ts), for every project.
+ * - Same matching as above. Checked before the project's list.
+ * - install.sh adds DEFAULT_ALLOW_COMMANDS (default-allow-commands.json) once, when atrium.json has none, and records
+ *   that exact list as approved, so the list you installed is never asked about. Yours ("allowCommands": [] too)
+ *   is never changed.
+ * - An agent can change atrium.json only through a dialog that names the file, not what changed (writing outside
+ *   the project, or protected-config for the shell). So a list that differs from the approved one asks once,
+ *   showing the whole list, like a project's. Your own edit asks once too.
+ * - It never covers GLOBAL_NEVER_ALLOWED: NEVER_ALLOWED and secrets (.env, keys, credentials), nor what is
+ *   checked before it (rules that deny outright, the main checkout, the hook).
+ * - A pass: decision "auto-allowed", by "global-allow", with the file and the entry.
  * No pi imports: plain node.
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { STATE_DIR } from "./common.ts";
 
 /** Rules no allowlist entry can waive: each is asked (or blocked) every time. */
@@ -34,6 +46,19 @@ export const NEVER_ALLOWED = new Set([
 	"protected-config",
 	"protected-data",
 ]);
+
+/** What the global list (atrium.json) never covers, on top of NEVER_ALLOWED: reading or writing secrets. */
+export const GLOBAL_NEVER_ALLOWED = new Set([...NEVER_ALLOWED, "secrets"]);
+
+/** The list install.sh puts in atrium.json when it has no allowCommands; each entry with why it is safe. */
+export const DEFAULT_ALLOW_COMMANDS: { command: string; why: string }[] = JSON.parse(
+	readFileSync(new URL("./default-allow-commands.json", import.meta.url), "utf8"),
+);
+
+/** The key the global list's approval is kept under: the settings file's full path (install.sh writes the same). */
+export function globalAllowKey(configFile: string): string {
+	return resolve(configFile);
+}
 
 const APPROVALS = join(STATE_DIR, "allow-approvals.json");
 
