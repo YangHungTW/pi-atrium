@@ -456,6 +456,32 @@ CONFIG_EOF
   ok "已建立 ${ATRIUM_CONFIG}（背壓、資料夾、herdr layout；說明見 README〈設定檔〉）"
 fi
 
+# global allowlist: when atrium.json has no allowCommands, add the default list once and record that exact list
+# as approved (extensions/lib/allowlist.ts), so what you installed is never asked about. Your own list, even an
+# empty one ("allowCommands": [] turns it off), and every other setting in the file stay as they are.
+allow="$(CONFIG="$ATRIUM_CONFIG" DEFAULTS="$ATRIUM_HOME/extensions/lib/default-allow-commands.json" STATE="$STATE_DIR" node -e '
+  const fs = require("fs"); const path = require("path"); const crypto = require("crypto");
+  const file = process.env.CONFIG;
+  let cfg;
+  try { cfg = JSON.parse(fs.readFileSync(file, "utf8")); } catch { console.log("unreadable"); process.exit(0); }
+  if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) { console.log("unreadable"); process.exit(0); }
+  if (cfg.allowCommands !== undefined) { console.log("kept"); process.exit(0); }
+  const list = JSON.parse(fs.readFileSync(process.env.DEFAULTS, "utf8")).map((e) => e.command);
+  cfg.allowCommands = list;
+  fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n");
+  fs.mkdirSync(process.env.STATE, { recursive: true, mode: 0o700 });
+  const approvals = path.join(process.env.STATE, "allow-approvals.json");
+  let all = {}; try { all = JSON.parse(fs.readFileSync(approvals, "utf8")); } catch {}
+  all[path.resolve(file)] = crypto.createHash("sha256").update(JSON.stringify(list)).digest("hex");
+  fs.writeFileSync(approvals, JSON.stringify(all, null, 2), { mode: 0o600 });
+  console.log("added " + list.length);
+' || true)"
+case "$allow" in
+  added*) ok "已在 ${ATRIUM_CONFIG} 加入全域免確認清單（${allow#added } 個指令，所有專案共用；說明見 README〈全域免確認清單〉）" ;;
+  kept) ok "沿用你在 ${ATRIUM_CONFIG} 的 allowCommands" ;;
+  *) warn "讀不懂 ${ATRIUM_CONFIG}，沒有加入全域免確認清單" ;;
+esac
+
 # 7. register the pi package ---------------------------------------------------
 say "註冊 pi package"
 if grep -qF "$ATRIUM_HOME" <<<"$("$PI" list 2>/dev/null || true)"; then

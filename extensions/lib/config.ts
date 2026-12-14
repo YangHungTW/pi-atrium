@@ -24,13 +24,17 @@
  *     "sandbox": {                                               engine mode's sandbox (lib/sandbox.ts): only adds limits
  *       "hubPorts": [],              more TCP ports the agents never reach, on top of the hub's 4800 (atrium's ATRIUM_PORT)
  *       "denyRead": []               more folders they never read, e.g. atrium's hub folder (its own worktrees stay readable)
- *     }
+ *     },
+ *     "allowCommands": []                                        commands the permission gate does not ask about, in every
+ *                                                                project (lib/allowlist.ts); install.sh adds a default list once
  *   }
  *
  * Order: an environment variable that is set (atrium.env exports them too) > this file > built-in default.
  * Every field is optional. An unknown field or a wrong type is an error, never silently ignored:
  * the whole file is then left out (a wrong environment variable: that variable only), and the
  * error is shown at session start.
+ * allowCommands has no environment variable: atrium.env is read by the launchers and is not where a list that
+ * skips the permission gate belongs; it is set in this file only.
  * Models and AWS stay in atrium.env, which the launchers (bash) read.
  * Where the data lives (PI_ATRIUM_DATA, or PI_ATRIUM_BOARD, _LEDGER, _STATE...), the role and engine mode
  * (PI_ATRIUM_ENGINE, PI_ATRIUM_ADMIN, PI_ATRIUM_MANAGER) stay environment-only: they are set by the
@@ -87,6 +91,11 @@ export interface AtriumConfig {
 		/** Folders the sandbox never reads (atrium's hub folder). */
 		denyRead: string[];
 	};
+	/**
+	 * Commands the permission gate does not ask about, in every project (lib/allowlist.ts): same matching as a
+	 * project's allowCommands, never for its NEVER_ALLOWED rules or secrets. File only, no environment variable.
+	 */
+	allowCommands: string[];
 }
 
 export const DOUBLE_CONFIRM = ["prod", "all"] as const;
@@ -192,6 +201,7 @@ export function defaults(env: Env = process.env): AtriumConfig {
 		confirm: { gateCmdsWithPlan: true, autoStagingPr: true, doubleConfirm: "prod" },
 		shellEnv: { allow: [] },
 		sandbox: { hubPorts: [], denyRead: [] },
+		allowCommands: [],
 	};
 }
 
@@ -251,10 +261,11 @@ type Fields = {
 	shellAllow?: string[];
 	hubPorts?: number[];
 	denyRead?: string[];
+	allowCommands?: string[];
 };
 
 const FIELDS: Record<string, readonly string[]> = {
-	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "watchdog", "confirm", "shellEnv", "sandbox"],
+	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "watchdog", "confirm", "shellEnv", "sandbox", "allowCommands"],
 	backpressure: ["maxAwaiting", "remindAt"],
 	herdr: ["layout"],
 	watchdog: ["stallMinutes", "goneMinutes"],
@@ -376,6 +387,12 @@ function parseFile(raw: unknown): Fields | { error: string } {
 			out.denyRead = b.denyRead as string[];
 		}
 	}
+	if (raw.allowCommands !== undefined) {
+		const a = raw.allowCommands;
+		if (!Array.isArray(a) || !a.every((c) => typeof c === "string" && c.trim() !== "" && !/[\n\r]/.test(c)))
+			return { error: 'allowCommands 要是指令字串的陣列（不能是空字串、不能換行），例如 ["rm -rf node_modules"]' };
+		out.allowCommands = a as string[];
+	}
 	return out;
 }
 
@@ -483,6 +500,7 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.shellAllow !== undefined) c.shellEnv.allow = p.shellAllow;
 	if (p.hubPorts !== undefined) c.sandbox.hubPorts = p.hubPorts;
 	if (p.denyRead !== undefined) c.sandbox.denyRead = p.denyRead.map((x) => resolve(expandHome(x)));
+	if (p.allowCommands !== undefined) c.allowCommands = p.allowCommands;
 }
 
 function isDoubleConfirm(v: unknown): v is DoubleConfirm {
