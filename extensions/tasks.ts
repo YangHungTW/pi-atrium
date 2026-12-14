@@ -28,7 +28,7 @@ import { ID_RE, isOpen, readReq, type Requirement, STATUS_LABEL, type Status, wr
 import { appendLedger, clock, getRole, isWithin, TASKS_PROJECT, TASKS_ROOT } from "./lib/common.ts";
 import { confirmVia } from "./lib/ask-bridge.ts";
 import { adminEnabled, engineMode } from "./lib/config.ts";
-import { dispatcherAddress, hcSend } from "./lib/herdr.ts";
+import { hcSend, reportToDispatcher } from "./lib/herdr.ts";
 import { KIND_LABEL, KINDS, newId, renderTaskMd, taskRequirement } from "./lib/task-brief.ts";
 
 const TASK_STATUSES: Status[] = ["implementing", "blocked", "delivered", "cancelled"];
@@ -123,7 +123,7 @@ export default function tasks(pi: ExtensionAPI) {
 			writeReq(r);
 			appendLedger({ type: "task", id: r.id, status });
 			const where = status === "delivered" ? `成果在 ${r.worktree}（先看 RESULT.md）。` : "";
-			const sent = hcSend(pi, dispatcherAddress(), `[任務] ${r.id}「${r.title}」：${STATUS_LABEL[status]}。${p.note}${where}`);
+			const sent = reportToDispatcher(pi, `[任務] ${r.id}「${r.title}」：${STATUS_LABEL[status]}。${p.note}${where}`);
 			return text(`已更新任務 ${r.id} → ${STATUS_LABEL[status]}。${sent}`);
 		},
 	});

@@ -134,6 +134,8 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | `tasksRoot` | `~/pi-tasks` | 無專案任務的資料夾 | `PI_ATRIUM_TASKS_ROOT` |
 | `adminZones` | `[]` | 管理員另外可以改的資料夾（每次仍要你核准） | `PI_ATRIUM_ADMIN_ZONES`（`:` 分隔） |
 | `herdr.layout` | `null`（不切換） | 總管啟動時把 Herdr App 切到這個 layout，見〈Herdr App 的 layout〉 | `PI_ATRIUM_HERDR_LAYOUT` |
+| `watchdog.stallMinutes` | `120` | 進行中（規劃、實作、驗證）的需求，看板這麼多分鐘沒變化，總管就跟你說可能卡住了。`null`：不檢查 | `PI_ATRIUM_STALL_MINUTES`（`none` 是不檢查） |
+| `watchdog.goneMinutes` | `10` | 進行中的需求，負責人或 worker 的終端不見了，而且看板這麼多分鐘沒變化，總管就跟你說（剛開的 worker 不會被誤報） | `PI_ATRIUM_GONE_MINUTES` |
 | `confirm.gateCmdsWithPlan` | `true` | 核准計畫時，專案閘門和需求檢查指令一起核准；之後內容沒變就不再問。`false`：每組指令第一次執行時才問（舊行為） | `PI_ATRIUM_GATE_CMDS_WITH_PLAN`（`true` / `false`） |
 | `confirm.autoStagingPr` | `true` | 計畫已核准時，流程最後一個 PR（prod）以外的 PR 直接開，不再問。`false`：每個 PR 都問（舊行為） | `PI_ATRIUM_AUTO_STAGING_PR`（`true` / `false`） |
 | `confirm.doubleConfirm` | `"prod"` | 「跟總管說了，還要再按確認視窗」只留在進 prod 的那一步。`"all"`：每個核准和驗證都再按一次（舊行為） | `PI_ATRIUM_DOUBLE_CONFIRM`（`prod` / `all`） |
@@ -279,6 +281,11 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | cancelled | 重複或不再需要 |
 
 卡住時沒有 agent 會空轉：負責人回報後就去處理其他需求，或待命不花 token，等你經由總管回覆。總管每次啟動都會先讀看板，主動告訴你有哪些需求在等你。
+
+結果一律回到總管，負責人沒回報時也一樣：
+
+- **回報送不到時先存起來**：負責人和助理給總管的回報（`req_update` 等）用 `hc send` 送出；總管沒在跑、終端不見了或 `hc send` 失敗時，回報存進 `atrium-state/outbox.jsonl`，總管在跑時每分鐘取一次，用 `<atrium-outbox>` 補給自己再轉告你（`extensions/lib/outbox.ts`）。引擎模式照舊經由 `events.jsonl`，不存。
+- **看門狗**：總管每分鐘看一次進行中的需求（`extensions/lib/watchdog.ts`）。負責人的終端不見了、實作中的 worker 終端不見了又沒交 SUMMARY.md，或看板太久沒變化，就用 `<atrium-watchdog>` 告訴總管，總管轉告你並建議下一步（重新 `owner_dispatch`、請負責人 `worker_start`、問負責人）。每個問題只報一次，看板有變化後才會再報；看板本身不會被改。門檻見上表的 `watchdog`。
 
 ### 專案設定
 
@@ -641,6 +648,7 @@ npm run lint:sh    # 需要 shellcheck
 | 測試 | 涵蓋 |
 | --- | --- |
 | `rules` | 64 條危險指令會被攔、43 條一般開發指令不會被誤攔；`git push` 的 74 種寫法（`git -C x push`、`xargs git push`、`bash -c "git push"`、`echo git push \| sh`、`git submodule foreach git push`、`git rebase -x 'git push'`、`git -c core.pager="git push" log`、`GIT_EDITOR="git push origin" git commit`…）會跳確認；只是提到 push 的，舊規則命中的（`echo git push`）照舊問，舊規則不命中的 51 條（`git status`、`git stash push`、`git log --grep push`、`git commit -m "fix git push"`…）不問；4 種已知會多問的寫法確實會問；舊規則會問的新規則都會問，沒有例外（365 條語料，含 Leo 三次驗收的所有寫法）；34 種包裝模板 × 50 個程式名的組合，舊規則命中的都會問；確認紀錄 `flow/` 在 `PI_ATRIUM_DATA`、`PI_ATRIUM_FLOW` 和兩者都設定時，用 shell 寫入（`rm`、`mv`、`cp`、`tee`、`>`）會跳確認，讀取不會 |
+| `watchdog` | 結果一律回到總管：回報送不到（沒有總管、`hc send` 失敗或沒執行）時存進 outbox，送到了、送給自己、引擎模式、solo 不存；outbox 依時間取出、只取一次、上次沒讀完的也取、最多列 20 則；看門狗找出負責人終端不見、worker 終端不見且沒交 SUMMARY.md、看板太久沒變化，剛變化的不報、等使用者或排隊的狀態不報、`hc ls` 失敗時只看卡住；每個問題只報一次、看板變了或問題消失再出現才再報；`watchdog` 設定的預設、設定檔、環境變數與錯誤 |
 | `config` | 設定檔：預設值、環境變數 > 設定檔 > 預設、寫錯或不認得的欄位會報錯、`confirm` 的三個設定和它們的舊值、各處的資料夾從設定檔取值；`PI_ATRIUM_DATA` 推出的資料位置、個別環境變數優先、沒設定時照舊；測試時鐘 `PI_ATRIUM_TEST_CLOCK` 沒設定時用真正的時間 |
 | `engine` | 引擎介面 `pi-atrium`：engine info、status、board、req get、events 的輸出符合 `docs/engine.schema.json`；`engine pair`：第一次成功、第二次回 7、token 放在參數或環境變數回 7、`--rotate` 少了或給錯目前的 token 回 7、換完之後舊 token 失效、雜湊檔 0700／0600、DATA 底下 grep 不到 token、ledger 只有 8 碼指紋，`engine info` 的 `paired`；錯誤的 exit code 與 JSON，`/status` 與 CLI 用同一份邏輯；每次狀態、關卡、PR 變化剛好一筆事件；`seq` 連續不重複（多個行程同時寫入也一樣），`--since-seq` 續接、同一毫秒的事件不漏、`--follow` 斷線後接回；schema 本身通過 2020-12 meta-schema（TypeBox）；engine info 的 commit、stageKinds、pi.version，需求的 stages、index、total（目前關卡已不在流程裡時 index 是 null）；install.sh 只從 checkout 寫 COMMIT；`PI_ATRIUM_DATA` 的檔案只在該資料夾、`PI_ATRIUM_ENV` 缺檔回 `config_missing`、啟動腳本的 `--session-dir` 與 `PI_ATRIUM_PI_BIN`；引擎模式下開著的確認列在 `status` 的 `awaiting.items`（`question`）和 `attention`，來源對不上的回答列成 `blocked`，`awaiting.changed` 事件；`dispatch`：沒有 token 回 7、配對後 `capabilities` 才列出、輸出加上辦公室前綴、同一個 `--key` 送兩次回同一個 `{project, id}` 而且只有一個需求、負責人只啟動一次、`--id` 被用掉時由引擎取名、負責人啟動不了（假的 hc 回 `spawn_failed`、`invalid_params`、找不到 hc）時 exit 0 加 `ownerError`、建立需求之前就失敗時 stdout 是空的而且 key 不留下、`--task` 開出跟 `task_start` 一樣的任務、超過 32 字的名稱縮短；`report` 仍回 5；`engine pair` 和 `--rotate` 的輸出符合 `pairOutput`；寫入子指令先驗 token：沒有 token 或 token 錯時，參數不認得也回 7，token 對了才回 usage 2；`token.sha256` 換成 symlink、多一個 hardlink、chmod 0644，或 `engine-auth/` 換成 symlink 時，`answer`、`decide`、`dispatch`、`pair --rotate` 都回 7、ledger 記原因、雜湊檔不變，恢復原狀後照常可以用；`engine-auth/` 是 symlink 時第一次 `engine pair` 也回 7；`engine info` 的 `fingerprint`：沒配對時 `null`，配對、`--rotate` 之後等於 `sha256(token)` 的前 8 碼（跟 `engine pair` 的輸出、雜湊檔開頭相同），雜湊檔被換成別的 token 的雜湊時跟著變；雜湊檔是 symlink、多一個 hardlink、0644、資料夾是 symlink 或 0755、內容不是 sha256 時是 `null`，`fingerprintProblem` 寫原因，恢復後回到正確的指紋；輸出通過 schema（兩種檢查器），文件的範例欄位和順序跟輸出相同 |
 | `security` | 角色的工具限制、機密檔、自我保護（包括 write / edit 寫進確認紀錄 `flow/` 直接擋下，位置跟著 `PI_ATRIUM_DATA` 或 `PI_ATRIUM_FLOW`）、記憶、紀錄 |

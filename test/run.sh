@@ -78,6 +78,9 @@ export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$ROOT/test/home-gua
 # The bash tool passes on only the variables on its list (extensions/lib/shell-env.ts): add the guard's, so the
 # node processes a command starts in a test are watched too.
 export PI_ATRIUM_SHELL_ENV_ALLOW="NODE_OPTIONS:PIKIT_*"
+# The dispatcher's once-a-minute round (extensions/board.ts: kept reports, the watch) stays off: a scripted
+# session must take no turn it did not script. test/watchdog.test.mjs tests the round itself.
+export PI_ATRIUM_WATCH_EVERY_MS=0
 
 fail=0
 total=0
@@ -223,10 +226,10 @@ fi
 # `bash test/run.sh slow` (npm run test:slow) runs only the slow test left out of npm test (the gate):
 # install-elsewhere, a fresh clone installed from scratch (the install, not a security boundary). Every
 # plan's checker runs it.
-ORDER="rules config engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off worktree-only routine orphans confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline"
+ORDER="rules config watchdog engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off worktree-only routine orphans confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline"
 LANES=(
   "sandbox security approvals"
-  "sandbox-rules rules config system-prompt shell-env orphans"
+  "sandbox-rules rules config watchdog system-prompt shell-env orphans"
   "confirm-policy tasks worktree-only routine"
   "baseline sandbox-rest"
   "engine flow"
