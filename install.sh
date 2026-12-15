@@ -72,7 +72,10 @@ die()  { printf '\033[1;31m  x\033[0m %s\n' "$*" >&2; exit 1; }
 
 # Answers come from the terminal even when piped, opened once as fd 3. PI_ATRIUM_TTY names a file to
 # read them from instead, one per line (for tests). Without either, every question takes its default.
-if [ "$YES" = 0 ]; then { exec 3<"${PI_ATRIUM_TTY:-/dev/tty}"; } 2>/dev/null || true; fi
+# HAVE_TTY=1 when they can come from somewhere: questions whose default loosens a protection (allowWrite) are not
+# asked without one, as with --yes, so nothing is loosened that nobody saw.
+HAVE_TTY=0
+if [ "$YES" = 0 ]; then { exec 3<"${PI_ATRIUM_TTY:-/dev/tty}"; } 2>/dev/null && HAVE_TTY=1 || true; fi
 # ask "question" "default" -> echoes answer
 ask() {
   local q="$1" def="${2:-}" ans=""
@@ -497,26 +500,48 @@ case "$allow" in
   *) warn "讀不懂 ${ATRIUM_CONFIG}，沒有加入全域免確認清單" ;;
 esac
 
-# allowWrite: folders outside the project that write and edit change without asking. Asked once, when installing
-# interactively and atrium.json has none yet (the answer is kept, an empty list too, so the next install does not
-# ask), or again with --reconfigure. The defaults (scripts/allow-write-setup.mjs DEFAULT_FOLDERS), kept with Enter:
-# ~/pi-tasks, ~/.herdr and ~/.pi (all of it: ~/.pi/agent's global rules and settings, atrium.json). "n" drops them;
-# more can be added after. What is written here is approved here: pi does not ask again. --yes writes nothing.
+# allowWrite: folders outside the project that write and edit change without asking. Set once, when atrium.json has
+# none yet; a list already there (an empty one too: the person chose none) is never changed, --yes included, and is
+# asked about again only with --reconfigure (interactively). The defaults (scripts/allow-write-setup.mjs
+# DEFAULT_FOLDERS): ~/pi-tasks, ~/.herdr and ~/.pi (all of it: ~/.pi/agent's global rules and settings, atrium.json,
+# the ledger). Interactively Enter keeps them, "n" drops them, more can be added after; --yes writes them (the person
+# gave the flag). With no terminal to answer from and no --yes (HAVE_TTY=0: a pipe, CI, another program), nobody saw
+# or chose anything: nothing is written and allowWrite stays unset. What is written here is approved here
+# (allow-write-setup.mjs write): pi does not ask again.
 aw="$ATRIUM_HOME/scripts/allow-write-setup.mjs"
 aw_has="$(node "$aw" has "$ATRIUM_CONFIG" 2>/dev/null || echo unreadable)"
+aw_defaults=()
+while IFS= read -r f; do aw_defaults+=("$f"); done < <(node "$aw" defaults 2>/dev/null || true)
+aw_list="$(printf '%s、' ${aw_defaults[@]+"${aw_defaults[@]}"})"
+aw_list="${aw_list%、}"
+# aw_write FOLDER...: sets allowWrite to these and approves them; prints what was written
+aw_write() {
+  local done_
+  done_="$(node "$aw" write "$ATRIUM_CONFIG" "$STATE_DIR" "$@" 2>/dev/null || true)"
+  case "$done_" in
+    "written 0") ok "沒有設定免確認寫入的資料夾；之後要加，改 ${ATRIUM_CONFIG} 的 allowWrite 或執行 ./install.sh --reconfigure" ;;
+    written*) ok "已在 ${ATRIUM_CONFIG} 設定 allowWrite（${done_#written } 個資料夾，已核准，不會再問）" ;;
+    *) warn "讀不懂 ${ATRIUM_CONFIG}，沒有設定 allowWrite" ;;
+  esac
+}
 if [ "$aw_has" = unreadable ]; then
   : # the allowlist step above already said the file cannot be read
+elif [ "$aw_has" != unset ] && { [ "$YES" = 1 ] || [ "$HAVE_TTY" = 0 ] || [ "$RECONFIGURE" = 0 ] \
+  || ! confirm "要重新設定免確認寫入的資料夾（allowWrite，目前 ${aw_has#set } 個）嗎"; }; then
+  ok "沿用 ${ATRIUM_CONFIG} 的 allowWrite（${aw_has#set } 個資料夾）"
 elif [ "$YES" = 1 ]; then
-  [ "$aw_has" = unset ] || ok "沿用 ${ATRIUM_CONFIG} 的 allowWrite（${aw_has#set } 個資料夾）"
-elif [ "$aw_has" = unset ] || { [ "$RECONFIGURE" = 1 ] && confirm "要重新設定免確認寫入的資料夾（allowWrite，目前 ${aw_has#set } 個）嗎"; }; then
+  aw_write ${aw_defaults[@]+"${aw_defaults[@]}"}
+  echo "    --yes：免確認寫入的資料夾用預設 ${aw_list}（整個資料夾，含 ~/.pi/agent 的全域規則與設定、atrium.json、ledger）。"
+  echo "    要改：編輯 ${ATRIUM_CONFIG} 的 allowWrite，或在終端執行 ./install.sh --reconfigure。"
+elif [ "$HAVE_TTY" = 0 ]; then
+  warn "沒有終端可以回答，沒有設定免確認寫入的資料夾（allowWrite）；之後在終端執行 ./install.sh --reconfigure 設定，或用 ./install.sh --yes 寫入預設（${aw_list}）"
+else
   say "免確認寫入的資料夾（allowWrite）"
-  aw_defaults=()
-  while IFS= read -r f; do aw_defaults+=("$f"); done < <(node "$aw" defaults)
-  aw_list="$(printf '%s、' ${aw_defaults[@]+"${aw_defaults[@]}"})"
   echo "    agent 用 write、edit 寫入目前專案以外的檔案時，會先問你；列在這裡的資料夾不用再問。"
-  echo "    預設：${aw_list%、}，都是整個資料夾。~/.pi 包括 ~/.pi/agent 的全域規則（AGENTS.md）和 settings.json、"
-  echo "    ~/.pi/atrium.json 的設定、~/.pi/ledger，agent 改它們不會再問。pi-atrium 本身、看板、記憶、核准紀錄、機密檔照舊受保護；"
-  echo "    bash 指令不受影響。之後要改：編輯 ${ATRIUM_CONFIG} 的 allowWrite，或 ./install.sh --reconfigure。"
+  echo "    預設：${aw_list}，都是整個資料夾。~/.pi 包括 ~/.pi/agent 的全域規則（AGENTS.md）和 settings.json、"
+  echo "    ~/.pi/atrium.json 的設定、~/.pi/ledger 的稽核紀錄，agent 改它們不會再問。"
+  echo "    pi-atrium 本身、看板、記憶、核准紀錄、確認紀錄（flow/）、機密檔照舊受保護；bash 指令不受影響。"
+  echo "    之後要改：編輯 ${ATRIUM_CONFIG} 的 allowWrite，或 ./install.sh --reconfigure。"
   aw_folders=()
   if [[ "$(ask "    用這些預設嗎？直接按 Enter＝用，n＝不要" "Y")" =~ ^[Nn] ]]; then
     ok "不用預設"
@@ -541,14 +566,7 @@ elif [ "$aw_has" = unset ] || { [ "$RECONFIGURE" = 1 ] && confirm "要重新設�
       warn "略過 ${f}：${where}"
     fi
   done
-  aw_done="$(node "$aw" write "$ATRIUM_CONFIG" "$STATE_DIR" ${aw_folders[@]+"${aw_folders[@]}"} 2>/dev/null || true)"
-  case "$aw_done" in
-    "written 0") ok "沒有設定免確認寫入的資料夾；之後要加，改 ${ATRIUM_CONFIG} 的 allowWrite 或執行 ./install.sh --reconfigure" ;;
-    written*) ok "已在 ${ATRIUM_CONFIG} 設定 allowWrite（${aw_done#written } 個資料夾，已核准，不會再問）" ;;
-    *) warn "讀不懂 ${ATRIUM_CONFIG}，沒有設定 allowWrite" ;;
-  esac
-else
-  ok "沿用 ${ATRIUM_CONFIG} 的 allowWrite（${aw_has#set } 個資料夾）"
+  aw_write ${aw_folders[@]+"${aw_folders[@]}"}
 fi
 
 # 7. register the pi package ---------------------------------------------------

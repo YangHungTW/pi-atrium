@@ -57,7 +57,7 @@ const dest = (h) => join(h, ".config/herdr-app/layouts/pi-atrium.json");
 const modDest = (h) => join(h, ".config/herdr-app/mods/atrium");
 const modFiles = (dir) => readdirSync(dir).sort().map((f) => [f, read(join(dir, f))]);
 const shipped = () => MOD_FILES.map((f) => [f, read(join(MOD, f))]);
-const others = { backpressure: { maxAwaiting: 4, remindAt: 2 }, allowCommands: ["make"], projectsRoot: ["~/work"] };
+const others = { backpressure: { maxAwaiting: 4, remindAt: 2 }, allowCommands: ["make"], allowWrite: [], projectsRoot: ["~/work"] };
 
 test("repo layout: Herdr App's structure, the Atrium panel first, the dispatcher pin", () => {
 	const l = json(LAYOUT);
@@ -186,7 +186,7 @@ for (const [name, env] of [["HERDR_APP_HOME", (h) => ({ HERDR_APP_HOME: join(h, 
 	});
 }
 
-for (const text of ["{ not json", '{"allowCommands":[],"herdr":"x"}', '{"allowCommands":[],"herdr":null}']) {
+for (const text of ["{ not json", '{"allowCommands":[],"allowWrite":[],"herdr":"x"}', '{"allowCommands":[],"allowWrite":[],"herdr":null}']) {
 	test(`atrium.json ${text} (unreadable, or herdr not an object): left as it is, with a warning`, () => {
 		const h = home({ config: text });
 		assert.match(install(h), /讀不懂 .*atrium\.json，沒有設定 herdr\.layout/);
