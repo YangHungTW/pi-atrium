@@ -158,7 +158,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | `sandbox.hubPorts` | `[]` | 引擎模式的沙箱另外擋的 TCP 埠（任何位址），例如 atrium 的 hub 不在 4800 時的埠。4800 一直都擋。見〈引擎模式的沙箱〉 | `PI_ATRIUM_SANDBOX_HUB_PORTS`（`:`、逗號或空白分隔） |
 | `sandbox.denyRead` | `[]` | 引擎模式的沙箱另外不給讀的資料夾，例如 atrium 的 hub 資料夾；工作資料夾在裡面時照常可用。內建的黑名單一直都在 | `PI_ATRIUM_SANDBOX_DENY_READ`（`:` 分隔） |
 | `allowCommands` | `[]`（安裝程式會在沒有這個欄位時加入預設清單） | 所有專案共用的免確認指令，見〈全域免確認清單〉 | 沒有（只能寫在設定檔） |
-| `allowWrite` | `[]` | 免確認寫入的資料夾：agent 用 write、edit 改這些資料夾裡的檔案時，不再問「寫到目前專案以外的位置」，見〈免確認寫入的資料夾〉 | 沒有（只能寫在設定檔） |
+| `allowWrite` | `[]` | 免確認寫入的資料夾：agent 用 write、edit 改這些資料夾裡的檔案時，不再問「寫到目前專案以外的位置」，見〈免確認寫入的資料夾〉；`install.sh` 第一次會問 | 沒有（只能寫在設定檔） |
 
 - 優先順序：有設定的環境變數（包含 `atrium.env` export 的）> `atrium.json` > 預設。環境變數是空字串時當作沒設。
 - 路徑要用 `/` 或 `~/` 開頭。
@@ -594,6 +594,7 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 { "allowWrite": ["~/notes", "~/pi-tasks"] }
 ```
 
+- `install.sh` 會問：互動安裝、而且 `atrium.json` 還沒有 `allowWrite` 時，一行輸入一個資料夾，直接按 Enter 結束（`/` 開頭或 `~/` 開頭；相對路徑、`/`、整個家目錄、檔案會被略過並說明原因；還不存在的資料夾可以先列）。在安裝時輸入就等於核准，之後 pi 不會再問這份清單。什麼都不輸入會寫入空清單，下次安裝不再問；要改就編輯 `atrium.json`，或 `./install.sh --reconfigure` 重新問一次。`--yes` 不問、不改。
 - 只跳過「寫到目前專案以外的位置」這一個確認。在它之前的檢查照舊：pi-atrium 本體、看板、記憶、確認紀錄直接擋下；機密檔（`.env`、金鑰…）照樣問；需求的主 checkout 照樣擋。
 - 看的是真正的位置：資料夾裡有連到別處的連結，寫進連結裡照樣問。`~/notes-old` 不算在 `~/notes` 裡。
 - 跟全域免確認清單一樣，清單第一次用到、或改過之後，會列出整份清單問你一次（記在 `atrium-state/allow-approvals.json`）。沒有互動介面、還沒核准時照舊擋下。
@@ -754,7 +755,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 閘門，2094 項：provenflow 104 項，加上 test/run.sh 的 1990 項（權限規則 577 項：rules 295、routine 199、engine-guard 36、shell-env 47；設定檔 97 項；引擎介面 216 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 970 項，其中 Herdr App 的 layout 和 mod 32 項、免確認寫入的資料夾 12 項、自動偵測 merge 24 項）
+npm test           # 閘門，2106 項：provenflow 104 項，加上 test/run.sh 的 2002 項（權限規則 577 項：rules 295、routine 199、engine-guard 36、shell-env 47；設定檔 97 項；引擎介面 216 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 982 項，其中 Herdr App 的 layout 和 mod 32 項、免確認寫入的資料夾 24 項、自動偵測 merge 24 項）
 npm run test:slow  # 慢的測試，62 項：install-elsewhere 62 項（從 git clone 重新安裝一次）；不在閘門裡，每份計畫的檢查者都必須跑
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck

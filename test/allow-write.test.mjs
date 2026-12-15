@@ -88,5 +88,33 @@ setConfig({ allowWrite: [`${T}/notes`] });
 r = pi([write(`${T}/notes/e.md`)], [], { role: "worker" });
 check("the approved list (back to the first one) applies in every role, without asking", r.shown.length === 0 && r.out[0] === null, show(r));
 
+// 6. the installer's questions (scripts/allow-write-setup.mjs): what is typed there is approved there
+const SETUP = `${REPO}/scripts/allow-write-setup.mjs`;
+const setup = (...args) => spawnSync(process.execPath, [SETUP, ...args], { encoding: "utf8", env: { ...process.env, HOME: T } });
+let s = setup("check", `${T}/notes`);
+check("setup check: a folder from / is fine", s.status === 0 && s.stdout.trim() === `${T}/notes`, show(s));
+s = setup("check", "~/later");
+check("setup check: ~/ is the home folder; one that does not exist yet is fine, and said", s.status === 0 && s.stdout.startsWith(`${T}/later`) && /還不存在/.test(s.stdout), show(s));
+for (const [bad, why] of [["notes", /完整路徑/], ["/", /家目錄/], ["~", /家目錄/], [`${T}/atrium.json`, /是檔案/]]) {
+	s = setup("check", bad);
+	check(`setup check: ${bad} is refused, with why`, s.status === 1 && why.test(s.stdout), show(s));
+}
+setConfig({ allowCommands: ["make"] });
+check("setup has: no allowWrite yet", setup("has", CONFIG).stdout.trim() === "unset");
+s = setup("write", CONFIG, `${DATA}/atrium-state`, `${T}/notes`, "notes", `${T}/notes/`, `${T}/other`);
+const written = JSON.parse(readFileSync(CONFIG, "utf8"));
+check(
+	"setup write: the usable folders, once each, the rest of the file kept",
+	s.stdout.trim() === "written 2" && show(written.allowWrite) === show([`${T}/notes`, `${T}/other`]) && show(written.allowCommands) === show(["make"]),
+	show({ s, written }),
+);
+check("setup has: now set", setup("has", CONFIG).stdout.trim() === "set 2");
+r = pi([write(`${T}/notes/f.md`), write(`${T}/other/g.md`)], []);
+check("installed list: pi does not ask about it, the writes go through", r.shown.length === 0 && r.out.every((x) => x === null), show(r));
+setup("write", CONFIG, `${DATA}/atrium-state`);
+check("setup write with nothing: an empty list, so the next install does not ask", show(JSON.parse(readFileSync(CONFIG, "utf8")).allowWrite) === "[]" && setup("has", CONFIG).stdout.trim() === "set 0");
+writeFileSync(CONFIG, "{ not json");
+check("setup with an unreadable file: says so, changes nothing", setup("has", CONFIG).stdout.trim() === "unreadable" && setup("write", CONFIG, `${DATA}/atrium-state`, `${T}/notes`).stdout.trim() === "unreadable" && readFileSync(CONFIG, "utf8") === "{ not json");
+
 console.log(failures ? `\n${failures} failed` : "\nall passed");
 process.exit(failures ? 1 : 0);

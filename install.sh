@@ -7,7 +7,7 @@
 #   ./install.sh                 interactive
 #   ./install.sh --with-app      also install the Herdr App (GUI)
 #   ./install.sh --skip-herdr    do not install herdr, nor the Herdr App layout (herdr.layout stays as it is)
-#   ./install.sh --reconfigure   ask for the provider / models / projects folder again
+#   ./install.sh --reconfigure   ask for the provider / models / projects folder again (and the allowWrite folders)
 #   ./install.sh --yes           no questions; reads PI_ATRIUM_PROVIDER (default: skip, or mixed when
 #                                a model below is provider/model), AWS_PROFILE, AWS_REGION (Bedrock
 #                                only), PI_ATRIUM_PROJECTS_ROOT, PI_OWNER_MODEL, PI_DISPATCHER_MODEL,
@@ -496,6 +496,40 @@ case "$allow" in
   kept) ok "沿用你在 ${ATRIUM_CONFIG} 的 allowCommands" ;;
   *) warn "讀不懂 ${ATRIUM_CONFIG}，沒有加入全域免確認清單" ;;
 esac
+
+# allowWrite: folders outside the project that write and edit change without asking. Asked once, when installing
+# interactively and atrium.json has none yet (an empty answer is kept, so the next install does not ask), or again
+# with --reconfigure. What you type here is approved here (scripts/allow-write-setup.mjs): pi does not ask again.
+aw="$ATRIUM_HOME/scripts/allow-write-setup.mjs"
+aw_has="$(node "$aw" has "$ATRIUM_CONFIG" 2>/dev/null || echo unreadable)"
+if [ "$aw_has" = unreadable ]; then
+  : # the allowlist step above already said the file cannot be read
+elif [ "$YES" = 1 ]; then
+  [ "$aw_has" = unset ] || ok "沿用 ${ATRIUM_CONFIG} 的 allowWrite（${aw_has#set } 個資料夾）"
+elif [ "$aw_has" = unset ] || { [ "$RECONFIGURE" = 1 ] && confirm "要重新設定免確認寫入的資料夾（allowWrite，目前 ${aw_has#set } 個）嗎"; }; then
+  say "免確認寫入的資料夾（allowWrite）"
+  echo "    agent 寫入或修改目前專案以外的檔案時，會先問你。下面列的資料夾（例如筆記、共用文件）不用再問。"
+  echo "    一行一個，/ 或 ~/ 開頭；直接按 Enter 結束。不能是 / 或整個家目錄。機密檔、看板、pi-atrium 本身照舊受保護。"
+  aw_folders=()
+  while :; do
+    f="$(ask "    資料夾" "")"
+    [ -z "$f" ] && break
+    if where="$(node "$aw" check "$f")"; then
+      aw_folders+=("$f")
+      ok "$where"
+    else
+      warn "略過 ${f}：${where}"
+    fi
+  done
+  aw_done="$(node "$aw" write "$ATRIUM_CONFIG" "$STATE_DIR" ${aw_folders[@]+"${aw_folders[@]}"} 2>/dev/null || true)"
+  case "$aw_done" in
+    "written 0") ok "沒有設定免確認寫入的資料夾；之後要加，改 ${ATRIUM_CONFIG} 的 allowWrite 或執行 ./install.sh --reconfigure" ;;
+    written*) ok "已在 ${ATRIUM_CONFIG} 設定 allowWrite（${aw_done#written } 個資料夾，已核准，不會再問）" ;;
+    *) warn "讀不懂 ${ATRIUM_CONFIG}，沒有設定 allowWrite" ;;
+  esac
+else
+  ok "沿用 ${ATRIUM_CONFIG} 的 allowWrite（${aw_has#set } 個資料夾）"
+fi
 
 # 7. register the pi package ---------------------------------------------------
 say "註冊 pi package"
