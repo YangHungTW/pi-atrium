@@ -213,20 +213,20 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - pi-atrium 完全不讀 layout，用到 herdr 的只有三件事：
   - 總管用 `owner_dispatch`、`agent_send`、`terminals`、`task_start` 啟動 agent 和轉話（`extensions/dispatch.ts`、`extensions/tasks.ts`、`roles/dispatcher.md`）；負責人、worker、reviewer 用 `hc run` / `hc send` 派工和回報（`roles/owner.md`、`extensions/lib/herdr.ts`）
   - Herdr App 設定裡的 `worktrees.directory`，決定 worktree 放哪裡（`extensions/lib/common.ts` 的 `herdrWorktreesRoot`）
-  - 建 worktree 後順手 `herdr-app do space.new` 開一個 space（`extensions/board.ts` 的 `req_worktree`），失敗也不影響流程
+  - `herdr.worktreeSpace` 設成 `"auto"` 時，建 worktree 後順手 `herdr-app do space.new` 開一個 space（`extensions/board.ts` 的 `req_worktree`），失敗也不影響流程；預設不開，見下面〈需求的 space〉
 
 要注意的地方：
 
 - 切換 layout 會關掉當下開著的浮動視窗（overlay）。
-- layout 還在載入時，`space.new` 這類調整視窗結構的指令會失敗：worktree 照樣建好，只是沒有自動開 space，自己在 App 裡開就好。
+- layout 還在載入時，`space.new` 這類調整視窗結構的指令會失敗（`"auto"` 時）：worktree 照樣建好，只是沒有自動開 space，自己在 App 裡開就好。
 - 新的 layout 如果沒有顯示 space 的區塊，新開的 worktree space 會看不到，但看板和流程都不受影響。
 
 在 `atrium.json` 設 `"herdr": { "layout": "<名稱>" }`（或 `PI_ATRIUM_HERDR_LAYOUT`，優先於設定檔），總管每次啟動時就會把 Herdr App 切到那個 layout。切換失敗（App 沒開、沒有這個 layout）只會顯示提醒，不影響工作；之後你在 App 裡怎麼換都可以。
 
 **附帶的 `pi-atrium` layout**（`herdr-layouts/pi-atrium.json`）加上 `atrium` mod（`herdr-mods/atrium/`）：
 
-- 左側：spaces（每個需求的 worktree 一個 space）和 agents 列表，跟 Herdr 內建的一樣。
-- 左側欄的 **Agents** 是一棵樹（像 NERDTree）：最上面是總管，自己一列、下面一條線；接著每個專案是一個分支，底下是負責人和每個需求（用看板上的標題，字比專案淡），需求底下是在做它的 agent（實作、審查、驗收）；不是 pi-atrium 的 agent 在「其他」。樹的線連到每一列，專案和需求都可以收起來（收起時右邊寫裡面有幾個 agent，有需要你的就寫「需要你」）。所有 agent（包括總管）的名字都是同一個顏色，專案和需求是一般文字，一眼就分得出哪些是 agent；狀態用字寫在右邊，需要你的用強調色；點 agent 就到那個終端。
+- 左側：spaces 和 agents 列表，跟 Herdr 內建的一樣。需求的 worktree 在你點它之後才有 space（見〈需求的 space〉）。
+- 左側欄的 **Agents** 是一棵樹（像 NERDTree）：最上面是總管，自己一列、下面一條線；接著每個專案是一個分支，底下是負責人和每個需求（用看板上的標題，字比專案淡），需求底下是在做它的 agent（實作、審查、驗收）；不是 pi-atrium 的 agent 在「其他」。還沒完成、已經建了 worktree 的需求，底下沒有 agent 也會列出；需求完成、底下也沒有 agent 了就從樹上消失。樹的線連到每一列，專案和需求都可以收起來（收起時右邊寫裡面有幾個 agent，有需要你的就寫「需要你」）。所有 agent（包括總管）的名字都是同一個顏色，專案和需求是一般文字，一眼就分得出哪些是 agent；狀態用字寫在右邊，需要你的用強調色；點 agent 就到那個終端；點需求的標題就到它 worktree 的 space（還沒有就開一個），點標題前的箭頭是收合。
 - 右側面板預設是 **Atrium**，另外兩個分頁是 Changes 和 Files。**Changes** 列出目前終端所在 repo 變更的檔案；點檔案，差異會開在主畫面，兩邊都標行號，再點別的檔案就換成那個檔案的差異。開在哪裡可以在 Settings > Look 的「Diff 開在哪」選：蓋在終端上（預設：開在終端旁邊再放大成整個分頁，按「關閉」回到終端）、終端旁邊，或全螢幕（蓋住整個視窗，Esc 關掉）。在差異裡點一行，再點另一行選一段，下面會出現問 agent 的欄位：選要問哪個 agent（預設是你點 Changes 前所在的終端），打問題按 Enter，選的那幾行（最多 200 行）和檔案位置會跟著問題用 `hc send` 送過去。原本 Herdr 的 Changes 面板有 commit 欄位，這裡沒有：commit 照舊在終端裡做。Atrium 讀 `pi-atrium status`，列出：
   - 等你處理的事，最急的在最上面：卡在權限確認的 agent（含完整指令）、等你回答的確認、等你驗證的 PR、卡住、過期的實驗。
   - 進行中的需求，依專案分組，寫出階段和第幾關。
@@ -244,6 +244,11 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - 沒有 Herdr App，或加了 `--skip-herdr`，就不裝也不設定。
 
 不想每次啟動都切換：把 `herdr.layout` 改回 `null`（重跑 `install.sh` 會再設回 `"pi-atrium"`），或在 `atrium.env` 設 `PI_ATRIUM_HERDR_LAYOUT=<其他 layout>`。`uninstall.sh` 會移除它裝的 layout 和 mod（你改過的或你自己的不刪，`.bak` 會放回去），`herdr.layout` 是 `"pi-atrium"` 時改回 `null`。畫面對不對只能親眼確認：`herdr-app do layout.switch --name pi-atrium`；mod 能不能載入用 `herdr-app check ~/.config/herdr-app/mods/atrium` 檢查。
+
+**需求的 space**：`req_worktree` 預設只建 worktree，不在 Herdr App 開 space，免得需求一多側邊欄就塞滿。要看哪個需求，在 Agents 樹點它的標題：已經有開在這個 worktree 的 space（space 的資料夾，或裡面某個終端的目前資料夾，在 worktree 底下）就切過去，沒有就用 `space.new {folder: <worktree>}` 開一個不具名的 space，照 Herdr 的規則收在 repo 底下（邏輯在 `herdr-mods/atrium/lib.js` 的 `reqSpaceAction`）。需求完成後 space 不會自動關（裡面可能有你自己的終端），用 Herdr App 的 Remove worktree 時一起關掉就好。
+
+- 不用 atrium layout：在 `atrium.json` 設 `"herdr": { "worktreeSpace": "auto" }`（或 `atrium.env` 設 `PI_ATRIUM_HERDR_WORKTREE_SPACE=auto`，優先於設定檔），`req_worktree` 就照舊在建好 worktree 時開 space。預設值是 `"click"`；其他值是設定錯誤，跟其他設定鍵一樣在啟動時顯示（設定檔整份不用，環境變數只略過那一個）。
+- 不改設定、手動開：在 Herdr App 的側邊欄對 worktree 開一個 space，或執行 `req_worktree` 結果裡給的 `herdr-app do space.new --folder <worktree>`。
 
 **開發一定在需求的 worktree**：負責人用 `req_worktree` 建 `req/<id>` 的 worktree，`worker_start` 讓 worker 在那裡改、commit，`reviewer_start` 讓 reviewer 檢查。總管和負責人都沒有 bash；任何角色寫主 checkout 都會被 permission-gate 擋下（負責人自己的 `.pi-task/` 除外；bash 指令裡只是讀主 checkout 的檔案不算，例如 `cat <主 checkout>/.pi-task/req/<id>/REQ.md; git status; ls`，同一行有 `git -C <主 checkout> …`、`cd <主 checkout>`、`cp`、導向進去的照擋）；worker 和 reviewer 不在需求的 worktree 就不啟動。`req_worktree` 會在專案的 repo 裝 pre-commit hook（`.git/hooks/pre-commit`），在主 checkout 的 main、master 或預設分支上 commit 會被拒絕：
 

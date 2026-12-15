@@ -276,8 +276,9 @@ export function isAgentName(name, base, office = "") {
  *   { dispatcher, projects: [{ project, owner, reqs: [{ id, title, open, members: [{ role, label, agent }] }] }], others }
  * `agents`: Herdr's agents() (address, status, …); `names`: address → terminal name; `reqs`: pi-atrium status's
  * requirements, open or not (a finished one's agents may still run: they stay under it, `open: false`); `dispatcher`:
- * its address. A project shows when it has an owner or a member; requirements without a running member are left out,
- * open ones first. Everything not pi-atrium's goes to `others`.
+ * its address. A project shows when it has an owner or a requirement row. An open requirement with a worktree is listed
+ * even with nobody on it (a click opens its space), with its `worktree`; other requirements without a running member
+ * are left out; open ones first. Everything not pi-atrium's goes to `others`.
  */
 export function groupAgents({ agents, names, reqs, dispatcher, office = "" }) {
 	const left = new Map(agents.map((a) => [a.address, a]));
@@ -302,7 +303,9 @@ export function groupAgents({ agents, names, reqs, dispatcher, office = "" }) {
 				const agent = take((n) => isAgentName(n, `${role}-${r.id}`, office));
 				if (agent) members.push({ role, label: ROLE_LABEL[role], agent });
 			}
-			if (members.length) rows.push({ id: r.id, title: r.title || r.id, open: r.open !== false, members });
+			const open = r.open !== false;
+			const worktree = open && typeof r.worktree === "string" && r.worktree ? r.worktree : null;
+			if (members.length || worktree) rows.push({ id: r.id, title: r.title || r.id, open, worktree, members });
 		}
 		if (owner || rows.length) out.projects.push({ project, owner, reqs: rows });
 	}
@@ -346,7 +349,7 @@ export function agentTree(g, folded = new Set()) {
 		for (const r of p.reqs) {
 			kids.push({
 				key: `r:${p.project}/${r.id}`,
-				row: { kind: "req", label: r.title, done: !r.open, members: r.members.map((m) => m.agent) },
+				row: { kind: "req", label: r.title, done: !r.open, worktree: r.worktree ?? null, members: r.members.map((m) => m.agent) },
 				children: r.members.map((m) => ({ row: { kind: "agent", label: m.label, agent: m.agent } })),
 			});
 		}
@@ -357,4 +360,37 @@ export function agentTree(g, folded = new Set()) {
 		branch("others", "others", "其他", g.others, g.others.map((a) => ({ row: { kind: "agent", label: null, agent: a } })));
 	}
 	return rows;
+}
+
+// --- A requirement's space: opened on a click in the Agents tree, not when its worktree is made ----------------
+
+/** Whether `path` is `folder` itself or inside it ("/wt/req-a" is not inside "/wt/req"). */
+export function within(path, folder) {
+	if (typeof path !== "string" || typeof folder !== "string" || !folder) return false;
+	const f = folder.length > 1 ? folder.replace(/\/+$/, "") : folder;
+	const p = path.length > 1 ? path.replace(/\/+$/, "") : path;
+	return p === f || p.startsWith(f === "/" ? "/" : `${f}/`);
+}
+
+/**
+ * The space already open on a worktree, among Herdr's spaces() and panes(): one on this machine whose folder is in the
+ * worktree, else one with a terminal whose cwd is in it. null when there is none.
+ */
+export function worktreeSpace(spaces, panes, worktree) {
+	if (!worktree) return null;
+	const local = (spaces ?? []).filter((s) => !s.machine);
+	const byFolder = local.find((s) => within(s.folder, worktree));
+	if (byFolder) return byFolder;
+	const tabs = new Set((panes ?? []).filter((p) => p.terminal && within(p.cwd, worktree)).map((p) => p.tab));
+	return local.find((s) => (s.tabs ?? []).some((t) => tabs.has(t.id))) ?? null;
+}
+
+/**
+ * What a click on a requirement's title runs: select its space when one is open on its worktree, else open an unnamed
+ * one there (Herdr nests it under the repo). null when the requirement has no worktree (the click folds instead).
+ */
+export function reqSpaceAction(spaces, panes, worktree) {
+	if (!worktree) return null;
+	const s = worktreeSpace(spaces, panes, worktree);
+	return s ? { command: "space.select", args: { id: s.id } } : { command: "space.new", args: { folder: worktree } };
 }

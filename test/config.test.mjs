@@ -140,6 +140,16 @@ check(
 	badEnv.error?.includes("PI_ATRIUM_MAX_AWAITING=lots") && badEnv.config.backpressure.maxAwaiting === 5 && badEnv.config.herdr.layout === "main",
 	show(badEnv),
 );
+// herdr.worktreeSpace: "click" by default (the Agents tree opens a requirement's space); "auto": req_worktree opens it
+check("no file: herdr.worktreeSpace is click", none.config.herdr.worktreeSpace === "click", show(none.config));
+const autoSpace = loadConfig(withFile({ herdr: { worktreeSpace: "auto" } }));
+check("file: herdr.worktreeSpace auto", autoSpace.error === undefined && autoSpace.config.herdr.worktreeSpace === "auto" && autoSpace.config.herdr.layout === null, show(autoSpace));
+const badSpace = loadConfig(withFile({ herdr: { layout: "office", worktreeSpace: "always" } }));
+check("file: wrong herdr.worktreeSpace refused, whole file left out", badSpace.error?.includes("herdr.worktreeSpace") && badSpace.config.herdr.worktreeSpace === "click" && badSpace.config.herdr.layout === null, show(badSpace));
+const envSpace = loadConfig({ ...withFile({ herdr: { worktreeSpace: "click" } }), PI_ATRIUM_HERDR_WORKTREE_SPACE: "auto" });
+check("env beats file: herdr.worktreeSpace", envSpace.error === undefined && envSpace.config.herdr.worktreeSpace === "auto", show(envSpace));
+const badEnvSpace = loadConfig({ ...withFile({ herdr: { worktreeSpace: "auto" } }), PI_ATRIUM_HERDR_WORKTREE_SPACE: "yes" });
+check("wrong PI_ATRIUM_HERDR_WORKTREE_SPACE: reported, the file's value kept", badEnvSpace.error?.includes("PI_ATRIUM_HERDR_WORKTREE_SPACE=yes") && badEnvSpace.config.herdr.worktreeSpace === "auto", show(badEnvSpace));
 check("defaults() is a fresh copy each time", defaults() !== defaults() && defaults().backpressure !== defaults().backpressure && defaults().confirm !== defaults().confirm);
 
 // 4b. confirm: fewer confirms by default, each setting can go back to its old value -----------------
