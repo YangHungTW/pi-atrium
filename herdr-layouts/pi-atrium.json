@@ -66,12 +66,7 @@
             }
           ]
         },
-        {
-          "id": "sidebar-footer",
-          "type": "block",
-          "size": { "px": 32 },
-          "content": { "mod": "sheet-side", "props": { "part": "foot" } }
-        }
+        { "id": "sidebar-footer", "type": "block", "size": { "px": 32 }, "content": { "mod": "sheet-side", "props": { "part": "foot" } } }
       ]
     },
     {
@@ -79,13 +74,7 @@
       "type": "column",
       "resizable": false,
       "children": [
-        {
-          "id": "tabs",
-          "type": "block",
-          "size": { "px": 46 },
-          "window_drag": true,
-          "content": { "mod": "sheet-tabs" }
-        },
+        { "id": "tabs", "type": "block", "size": { "px": 46 }, "window_drag": true, "content": { "mod": "sheet-tabs" } },
         {
           "id": "work-body",
           "type": "row",
@@ -112,11 +101,7 @@
                       "focus_lone": false,
                       "veil": 0.15,
                       "lone": true,
-                      "header": {
-                        "content": { "mod": "sheet-pane" },
-                        "program_background": true,
-                        "height": 32
-                      }
+                      "header": { "content": { "mod": "sheet-pane" }, "program_background": true, "height": 32 }
                     }
                   }
                 },
@@ -132,16 +117,8 @@
                       "type": "stack",
                       "active": "files",
                       "children": [
-                        {
-                          "id": "files",
-                          "type": "block",
-                          "content": { "mod": "files", "props": { "bare": true } }
-                        },
-                        {
-                          "id": "changes",
-                          "type": "block",
-                          "content": { "mod": "changes", "props": { "bare": true } }
-                        }
+                        { "id": "files", "type": "block", "content": { "mod": "files", "props": { "bare": true } } },
+                        { "id": "changes", "type": "block", "content": { "mod": "changes", "props": { "bare": true } } }
                       ]
                     }
                   ],
