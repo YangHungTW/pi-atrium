@@ -7,7 +7,8 @@
  *   While the dialog waits it is also an open ask in the flow store (lib/permission-ask.ts): who asks, in which
  *   terminal, under which rule, the whole command. The dispatcher is told of it and lists it (board, /status),
  *   so the person knows what is asked and where. Only this pane's dialog answers it (engine mode: or a
- *   token-checked answer of the engine interface); the store is a record, never a way to approve.
+ *   token-checked answer of the engine interface); the store is a record, never a way to approve. The person
+ *   can have the keys pressed in this dialog from the dispatcher's pane (/asks, lib/ask-relay.ts).
  * - No UI (print/json mode): the action is blocked.
  * - Rules with severity "deny" (the engine's write commands and tokens; git push in engine mode) block
  *   outright, with no dialog: not even the person's approval lets them through.

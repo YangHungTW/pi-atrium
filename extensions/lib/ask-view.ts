@@ -107,7 +107,7 @@ export function permissionNotice(told: Set<string>, dir = flowDir()): string {
 	for (const a of asks) told.add(a.id);
 	return [
 		`<atrium-permission count="${asks.length}">`,
-		"這些 agent 正在等使用者核准權限，確認視窗在它自己的終端。現在就告訴使用者：哪個需求、哪個 agent、哪個終端、要做什麼（指令照抄），請他到那個終端按同意或拒絕。你不能代為核准；轉告前可以用 board（view=attention）確認它還在等。",
+		"這些 agent 正在等使用者核准權限，確認視窗在它自己的終端。現在就告訴使用者：哪個需求、哪個 agent、哪個終端、要做什麼（指令照抄），請他在你這個視窗輸入 /asks 回答，或到那個終端按同意或拒絕。/asks 只有使用者自己輸入、自己在視窗裡選才算：你不能代為核准，也沒有任何工具能替他執行或回答；轉告前可以用 board（view=attention）確認它還在等。",
 		...asks.map((a) => `- ${permissionText({ ...placeOf(a.subject), title: a.title, ...(a.detail !== undefined ? { detail: a.detail } : {}) })}`),
 		"</atrium-permission>",
 	].join("\n");
