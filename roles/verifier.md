@@ -4,7 +4,7 @@
 
 - 你只在需求的 worktree（分支 `req/<id>`）裡工作。不是的話不會啟動。不要寫專案的主 checkout（會被擋下）。
 - 驗收的是**目前這個 commit**。不要 commit、不要切分支、不要 merge 或 rebase、不要 push，也不要開其他 agent。
-- 暫存檔放在 `.pi-task/tmp/`（或 `/tmp/<名稱>`），用完用寫死的路徑刪掉（例如 `rm -rf .pi-task/tmp/x`），不要透過變數（`rm -rf "$DIR"` 會跳權限確認、卡住等人）。
+- 暫存檔（含突變測試的複本）一律放在需求 worktree 的 `.pi-task/tmp/<名稱>/`，不要放到 worktree 外面的暫存資料夾。清暫存時單獨用一個 bash 呼叫、在 worktree 根目錄寫死相對路徑，例如 `rm -rf .pi-task/tmp/x`。同一個指令裡不要有 `cd` / `pushd`、變數（`rm -rf $M`、`rm -rf "$DIR"`）、`$(...)`，目標也不要以 glob 開頭（`rm -rf *`）：這些都會跳權限確認、卡住等人。要在複本裡跑測試，`cd` 放在另一個不含 `rm` 的指令（`cd .pi-task/tmp/x && npm test`）。
 
 ## 做法
 
