@@ -12,6 +12,10 @@
  *       "stallMinutes": 120,         a requirement being worked on whose board has not changed this long is reported; null: off
  *       "goneMinutes": 10            an owner or worker whose herdr terminal is gone this long after the last board change is reported
  *     },
+ *     "gate": {                                                  the test gate (lib/gate-core.ts)
+ *       "reuseMinutes": 60           a full pass recorded for a requirement is used again, not run again, at the same commit
+ *                                    with the same commands on a clean tree, for this long; null: always run
+ *     },
  *     "confirm": {                                               how often the person is asked (lib/confirm-policy.ts)
  *       "gateCmdsWithPlan": true,    gate and check commands are approved with the plan; false: asked on first run
  *       "autoStagingPr": true,       a PR that is not the last (prod) one opens without asking once the plan is approved
@@ -70,6 +74,11 @@ export interface AtriumConfig {
 		/** Minutes after the last board change before a gone owner or worker terminal is reported. */
 		goneMinutes: number;
 	};
+	/** The test gate (lib/gate-core.ts). */
+	gate: {
+		/** Minutes a requirement's recorded full pass may stand in for a run (same commit, commands, clean tree). null: never. */
+		reuseMinutes: number | null;
+	};
 	/** Fewer confirms; each setting at its old value (false, false, "all") behaves as before. */
 	confirm: {
 		/** Approving a plan also approves its gate and check commands (their hash); a change asks again. */
@@ -120,6 +129,7 @@ export const ENV_VARS = {
 	"herdr.layout": "PI_ATRIUM_HERDR_LAYOUT",
 	"watchdog.stallMinutes": "PI_ATRIUM_STALL_MINUTES",
 	"watchdog.goneMinutes": "PI_ATRIUM_GONE_MINUTES",
+	"gate.reuseMinutes": "PI_ATRIUM_GATE_REUSE_MINUTES",
 	"confirm.gateCmdsWithPlan": "PI_ATRIUM_GATE_CMDS_WITH_PLAN",
 	"confirm.autoStagingPr": "PI_ATRIUM_AUTO_STAGING_PR",
 	"confirm.doubleConfirm": "PI_ATRIUM_DOUBLE_CONFIRM",
@@ -198,6 +208,7 @@ export function defaults(env: Env = process.env): AtriumConfig {
 		adminZones: [],
 		herdr: { layout: null },
 		watchdog: { stallMinutes: 120, goneMinutes: 10 },
+		gate: { reuseMinutes: 60 },
 		confirm: { gateCmdsWithPlan: true, autoStagingPr: true, doubleConfirm: "prod" },
 		shellEnv: { allow: [] },
 		sandbox: { hubPorts: [], denyRead: [] },
@@ -255,6 +266,7 @@ type Fields = {
 	layout?: string | null;
 	stallMinutes?: number | null;
 	goneMinutes?: number;
+	reuseMinutes?: number | null;
 	gateCmdsWithPlan?: boolean;
 	autoStagingPr?: boolean;
 	doubleConfirm?: DoubleConfirm;
@@ -265,10 +277,11 @@ type Fields = {
 };
 
 const FIELDS: Record<string, readonly string[]> = {
-	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "watchdog", "confirm", "shellEnv", "sandbox", "allowCommands"],
+	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "watchdog", "gate", "confirm", "shellEnv", "sandbox", "allowCommands"],
 	backpressure: ["maxAwaiting", "remindAt"],
 	herdr: ["layout"],
 	watchdog: ["stallMinutes", "goneMinutes"],
+	gate: ["reuseMinutes"],
 	confirm: ["gateCmdsWithPlan", "autoStagingPr", "doubleConfirm"],
 	shellEnv: ["allow"],
 	sandbox: ["hubPorts", "denyRead"],
@@ -345,6 +358,16 @@ function parseFile(raw: unknown): Fields | { error: string } {
 		if (w.goneMinutes !== undefined) {
 			if (!positiveInt(w.goneMinutes)) return { error: "watchdog.goneMinutes 要是正整數（分鐘）" };
 			out.goneMinutes = w.goneMinutes as number;
+		}
+	}
+	if (raw.gate !== undefined) {
+		const g = raw.gate;
+		if (!isObject(g)) return { error: 'gate 要是物件，例如 { "reuseMinutes": 60 }' };
+		const bad2 = unknownFields(g, "gate");
+		if (bad2) return { error: bad2 };
+		if (g.reuseMinutes !== undefined) {
+			if (g.reuseMinutes !== null && !positiveInt(g.reuseMinutes)) return { error: "gate.reuseMinutes 要是正整數（分鐘），或 null（每次都重跑）" };
+			out.reuseMinutes = g.reuseMinutes as number | null;
 		}
 	}
 	if (raw.confirm !== undefined) {
@@ -450,6 +473,12 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 		if (/^[1-9]\d*$/.test(gone)) out.goneMinutes = Number(gone);
 		else errors.push(`${ENV_VARS["watchdog.goneMinutes"]}=${gone} 不對：要是正整數（分鐘）`);
 	}
+	const reuse = get(ENV_VARS["gate.reuseMinutes"]);
+	if (reuse !== undefined) {
+		if (reuse === "none") out.reuseMinutes = null;
+		else if (/^[1-9]\d*$/.test(reuse)) out.reuseMinutes = Number(reuse);
+		else errors.push(`${ENV_VARS["gate.reuseMinutes"]}=${reuse} 不對：要是正整數（分鐘），或 none（每次都重跑）`);
+	}
 	for (const k of ["gateCmdsWithPlan", "autoStagingPr"] as const) {
 		const name = ENV_VARS[`confirm.${k}`];
 		const v = get(name);
@@ -494,6 +523,7 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.layout !== undefined) c.herdr.layout = p.layout;
 	if (p.stallMinutes !== undefined) c.watchdog.stallMinutes = p.stallMinutes;
 	if (p.goneMinutes !== undefined) c.watchdog.goneMinutes = p.goneMinutes;
+	if (p.reuseMinutes !== undefined) c.gate.reuseMinutes = p.reuseMinutes;
 	if (p.gateCmdsWithPlan !== undefined) c.confirm.gateCmdsWithPlan = p.gateCmdsWithPlan;
 	if (p.autoStagingPr !== undefined) c.confirm.autoStagingPr = p.autoStagingPr;
 	if (p.doubleConfirm !== undefined) c.confirm.doubleConfirm = p.doubleConfirm;

@@ -228,6 +228,75 @@ export function pointTo(r: Requirement, stages: Stage[], say: Say): Stage | unde
 	return next;
 }
 
+/** A requirement's recorded flow and the project's flow as it is now, when they are not the same. */
+export interface FlowDrift {
+	/** The flow the requirement recorded when it last moved (an older record: only the stage it is at). */
+	was: { id: string; kind: string }[];
+	now: { id: string; kind: string }[];
+}
+
+/**
+ * Whether an already pointed requirement is on another flow than `stages` (the project's settings changed
+ * since it last moved): same stage ids and types in the same order is the same flow. undefined: the same,
+ * or the requirement was never pointed. An older record without a flow snapshot differs only when the
+ * stage it is at is not in `stages`.
+ */
+export function flowDrift(r: Requirement, stages: Stage[]): FlowDrift | undefined {
+	const now = stages.map((s) => ({ id: s.id, kind: s.type as string }));
+	if (r.flow) {
+		const same = r.flow.length === now.length && r.flow.every((f, i) => f.id === now[i]!.id && f.kind === now[i]!.kind);
+		return same ? undefined : { was: r.flow.map((f) => ({ id: f.id, kind: f.kind })), now };
+	}
+	if (!r.stage || now.some((s) => s.id === r.stage!.id)) return undefined;
+	return { was: [{ id: r.stage.id, kind: r.stage.type }], now };
+}
+
+/** Why a requirement cannot move to another flow: what it holds for an environment that flow has no PR for. */
+export type RealignRefusal = { code: "realign.open_pr"; env: string; url: string } | { code: "realign.verified"; env: string };
+
+export interface Realigned {
+	/** false: the requirement was on this flow already, nothing was touched. */
+	changed: boolean;
+	/** Completed stage ids kept (same id and type in the new flow), and those left out of it. */
+	kept: string[];
+	dropped: string[];
+	next?: Stage;
+}
+
+/**
+ * Move a requirement onto `stages` after its project's flow changed (flowDrift), without starting it over.
+ * - A completed stage stays completed, with its record, only when the new flow has a stage of the same id
+ *   and the same type; where the old type is not known, only a stage that is not the person's. So no
+ *   approve or verify stage of the new flow is done unless it was done under the old one.
+ * - Refused, with nothing changed, when an environment the new flow has no PR for holds a PR that is not
+ *   settled (`settledPrs`: environments whose PR the host found merged or closed) or a recorded verification.
+ * - It is then pointed at the first stage not done (pointTo). Everything else on it is left as it is.
+ */
+export function realignFlow(r: Requirement, stages: Stage[], say: Say, settledPrs: readonly string[] = []): Realigned | { refused: RealignRefusal[] } {
+	if (!flowDrift(r, stages)) return { changed: false, kept: Object.keys(r.stages ?? {}), dropped: [], next: currentStage(r, stages) };
+	const envs = new Set(stages.filter((s) => s.type === "pr").map((s) => s.name!));
+	const refused: RealignRefusal[] = [
+		...Object.entries(r.prs)
+			.filter(([env]) => !envs.has(env) && !settledPrs.includes(env))
+			.map(([env, pr]) => ({ code: "realign.open_pr" as const, env, url: pr.url })),
+		...Object.keys(r.verified)
+			.filter((env) => !envs.has(env))
+			.map((env) => ({ code: "realign.verified" as const, env })),
+	];
+	if (refused.length) return { refused };
+	const wasKind = new Map((r.flow ?? []).map((f) => [f.id, f.kind]));
+	const kept: string[] = [];
+	const dropped: string[] = [];
+	for (const id of Object.keys(r.stages ?? {})) {
+		const s = stages.find((x) => x.id === id);
+		const was = wasKind.get(id);
+		if (s && (was === undefined ? WHO[s.type] === "owner" : was === s.type)) kept.push(id);
+		else dropped.push(id);
+	}
+	for (const id of dropped) delete r.stages![id];
+	return { changed: true, kept, dropped, next: pointTo(r, stages, say) };
+}
+
 /** Why `target` cannot run yet: the first earlier stage not done, as a message for the agent. */
 export function blockedBy(r: Requirement, stages: Stage[], target: Stage): BlockedMessage | undefined {
 	for (const s of stages) {

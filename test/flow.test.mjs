@@ -249,4 +249,55 @@ writeFileSync(`${SHOP}/.pi-task/project.json`, JSON.stringify({ provider: "githu
 const o6 = await run("owner", SHOP, [call("req_update", { id: "20261207-delta", status: "planning", title: "Delta", note: "n" })], { terminal: "t2" });
 check("default flow needs no approval, starts at the staging PR", o6.dialogs.length === 0 && board("20261207-delta").stage?.id === "staging-pr", o6.results[0].text);
 
+// 7. the project's flow changes under an open requirement: said by every tool, moved only by req_realign ----
+// (what happened: the first requirement was created before project.json existed, so on the default flow)
+rmSync(`${SHOP}/.pi-task/project.json`);
+const E = "20261207-epsilon";
+const o7 = await run(
+	"owner",
+	SHOP,
+	[
+		call("req_update", { id: E, status: "planning", title: "Epsilon", note: "n" }),
+		call("req_define", { id: E, goal: "g", guardrails: [], done: ["d"], checks: [], constraints: [] }),
+		call("req_update", { id: E, status: "plan_review", note: "計畫好了" }),
+		call("req_worktree", { id: E }),
+	],
+	{ terminal: "t2" },
+);
+check("no settings file: req_update says the default flow is assumed and to settle project.json", o7.results[0].text.includes("還沒有設定檔") && o7.results[0].text.includes("預設流程（staging → prod）") && !o7.results[2].text.includes("還沒有設定檔"), o7.results[0].text);
+await run("dispatcher", ROOT, [call("stage_approve", { project: "shop", id: E })], { answers: [true], terminal: "t1" });
+check("plan approved on the default flow", !!board(E).plan?.at && board(E).stage?.id === "staging-pr", JSON.stringify(board(E)));
+// the owner settles the settings afterwards: prod only
+writeFileSync(`${SHOP}/.pi-task/project.json`, JSON.stringify({ provider: "github", gate: { commands: ["test -f README.md"] }, environments: [{ name: "prod", base: "main" }] }));
+const stale = (t) => t.includes("跟專案現在的流程不一樣") && t.includes("staging-pr → staging-verify → prod-pr → prod-merged") && t.includes("專案現在的流程：prod-pr → prod-merged") && t.includes("req_realign");
+const d7 = await run("dispatcher", ROOT, [call("stage_approve", { project: "shop", id: E }), call("board", {})], { answers: [true], terminal: "t1" });
+check("stage_approve and board state the mismatch: what it is on, what the flow is now", stale(d7.results[0].text) && stale(d7.results[1].text) && d7.results[0].text.includes("開 staging PR（staging-pr）"), d7.results[0].text + d7.results[1].text);
+const planAt = board(E).plan.at;
+const o8 = await run(
+	"owner",
+	SHOP,
+	[
+		call("req_update", { id: E, status: "implementing", note: "開始" }),
+		call("stage_done", { id: E }),
+		call("open_pr", { id: E, env: "prod", title: "E", body: "b" }),
+		call("req_update", { id: E, status: "done", note: "x" }),
+		() => {
+			check("nothing acted on either flow before the move", board(E).stage?.id === "staging-pr" && !board(E).stages && !board(E).prs.prod && board(E).status === "implementing", JSON.stringify(board(E)));
+			return call("req_realign", { id: E, note: "專案只有 prod" });
+		},
+		call("req_realign", { id: E }),
+		call("stage_done", { id: E }),
+	],
+	{ answers: [true], terminal: "t2" },
+);
+check("req_update records the status and states the mismatch", o8.results[0].text.includes("已更新") && stale(o8.results[0].text), o8.results[0].text);
+check("stage_done, open_pr and done stop on the mismatch", [1, 2, 3].every((i) => stale(o8.results[i].text)), o8.results.slice(1, 4).map((x) => x.text).join("|"));
+const moved = board(E);
+check("req_realign points it at the new flow's first stage not done, plan approval kept", o8.results[4].text.includes("▶ 開 prod PR") && moved.stage?.id === "prod-pr" && moved.flow.map((x) => x.id).join() === "prod-pr,prod-merged" && moved.plan?.at === planAt, o8.results[4].text + JSON.stringify(moved));
+const ledger = readdirSync(`${HOME}/.pi/ledger`).flatMap((f) => readFileSync(`${HOME}/.pi/ledger/${f}`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)));
+const lr = ledger.filter((e) => e.type === "flow-realign" && e.id === E);
+check("the move is in the history and the ledger, and the dispatcher is told", moved.history.at(-1).note.includes("流程改為 prod-pr → prod-merged") && moved.history.at(-1).note.includes("專案只有 prod") && lr.length === 1 && lr[0].from.stage === "staging-pr" && lr[0].stage === "prod-pr" && (await sent("t1", "需求已移到新流程")), JSON.stringify(lr) + JSON.stringify(moved.history.at(-1)));
+check("a requirement already on the flow: req_realign changes nothing", o8.results[5].text.includes("沒有變動") && board(E).history.length === moved.history.length && board(E).updated === moved.updated, o8.results[5].text);
+check("after the move the tools work on the new flow", o8.results[6].text.includes("open_pr（env=prod）") && !stale(o8.results[6].text), o8.results[6].text);
+
 process.exit(failures ? 1 : 0);

@@ -211,7 +211,10 @@ exit 0
     "reqChecks": {
       "passed": 1,
       "total": 1
-    }
+    },
+    "gateHash": "9d4d87963b86f1f5bf5ed90c061d6ec3c3d7b5d61a66ab97437491006a34ddda",
+    "checksHash": "f6dae38004aa0ded8be548cbf2880e1b5a08b66cc9803dc645c4ce2c7d419b51",
+    "clean": true
   },
   "killed": {
     "at": "2026-12-08T09:00:00.000Z",

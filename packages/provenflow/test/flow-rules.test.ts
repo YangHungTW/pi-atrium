@@ -16,6 +16,7 @@ import {
 	engineStages,
 	eventLine,
 	eventLines,
+	flowDrift,
 	FLOW_MESSAGE_CODES,
 	type FlowMessage,
 	lastSeqIn,
@@ -24,6 +25,7 @@ import {
 	parseFlow,
 	pointTo,
 	readEventLines,
+	realignFlow,
 	type Requirement,
 	reqEvents,
 	type Say,
@@ -142,6 +144,82 @@ test("currentStage, completeStage (the host gives the time), pointTo and blocked
 	r.prs.main = pr(1);
 	assert.equal(currentStage(r, stages), undefined);
 	assert.equal(blockedBy(r, stages, stages[2]!), undefined);
+});
+
+test("flowDrift and realignFlow: a requirement follows its project's flow after the flow changed", () => {
+	const PROD = defaultFlow([{ name: "prod", base: "main" }]);
+	const ids = (r: Requirement) => r.flow?.map((s) => s.id);
+	const flowOf = (raw: unknown): Stage[] => {
+		const p = parseFlow(raw);
+		assert.ok("stages" in p);
+		return p.stages;
+	};
+	const LONG = flowOf([{ type: "approve", id: "plan" }, { type: "implement" }, { type: "gate" }, { type: "pr", base: "staging" }, { type: "verify", env: "staging" }, { type: "pr", name: "prod", base: "main" }, { type: "wait", for: "merged", pr: "prod" }]);
+	const SHORT = flowOf([{ type: "approve", id: "plan" }, { type: "implement" }, { type: "pr", name: "prod", base: "main" }, { type: "wait", for: "merged", pr: "prod" }]);
+
+	// never pointed, or on the same flow: no drift, and realigning is a no-op that touches nothing
+	assert.equal(flowDrift(req(), PROD), undefined);
+	const same = req();
+	pointTo(same, DEFAULT, say);
+	const before = JSON.stringify(same);
+	assert.equal(flowDrift(same, DEFAULT), undefined);
+	assert.deepEqual(realignFlow(same, DEFAULT, say), { changed: false, kept: [], dropped: [], next: DEFAULT[0] });
+	assert.equal(JSON.stringify(same), before);
+
+	// the incident: created on the default flow, then the project turned out to have prod only; nothing done yet
+	const r = req({ status: "planning" });
+	pointTo(r, DEFAULT, say);
+	assert.deepEqual(flowDrift(r, PROD), {
+		was: [{ id: "staging-pr", kind: "pr" }, { id: "staging-verify", kind: "verify" }, { id: "prod-pr", kind: "pr" }, { id: "prod-merged", kind: "wait" }],
+		now: [{ id: "prod-pr", kind: "pr" }, { id: "prod-merged", kind: "wait" }],
+	});
+	const moved = realignFlow(r, PROD, say);
+	assert.ok(!("refused" in moved) && moved.changed && moved.next?.id === "prod-pr");
+	assert.equal(r.stage?.id, "prod-pr");
+	assert.deepEqual(ids(r), ["prod-pr", "prod-merged"]);
+	assert.equal(flowDrift(r, PROD), undefined);
+	assert.equal(r.history.length, 1); // the host records the move; the core leaves the rest alone
+
+	// after the plan was approved: the stage stays done with its record, and what the host keeps
+	// beside it (pi-atrium's plan approval) is not touched
+	const planned = { ...req(), plan: { at: AT, via: "confirm" } };
+	pointTo(planned, LONG, say);
+	completeStage(planned, LONG, LONG[0]!, "dispatcher", AT, say, "approved");
+	assert.deepEqual(realignFlow(planned, SHORT, say), { changed: true, kept: ["plan"], dropped: [], next: SHORT[1] });
+	assert.deepEqual(planned.stages, { plan: { at: AT, by: "dispatcher", note: "approved" } });
+	assert.deepEqual(planned.plan, { at: AT, via: "confirm" });
+
+	// after implement is done: kept; a done stage the new flow has not (gate) no longer counts
+	const built = req();
+	pointTo(built, LONG, say);
+	for (const s of LONG.slice(0, 3)) completeStage(built, LONG, s, "owner", AT, say);
+	assert.deepEqual(realignFlow(built, SHORT, say), { changed: true, kept: ["plan", "implement"], dropped: ["gate"], next: SHORT[2] });
+	assert.deepEqual(Object.keys(built.stages ?? {}), ["plan", "implement"]);
+
+	// an open staging PR, and a recorded verification, for an environment the new flow has no PR for: refused
+	const inPr = req({ prs: { staging: pr(1) } });
+	pointTo(inPr, DEFAULT, say);
+	const untouched = JSON.stringify(inPr);
+	assert.deepEqual(realignFlow(inPr, PROD, say), { refused: [{ code: "realign.open_pr", env: "staging", url: pr(1).url }] });
+	assert.equal(JSON.stringify(inPr), untouched);
+	inPr.verified.staging = AT;
+	assert.deepEqual(realignFlow(inPr, PROD, say, ["staging"]), { refused: [{ code: "realign.verified", env: "staging" }] });
+	// the host found that PR merged or closed, and nothing was verified there: it may be left behind
+	delete inPr.verified.staging;
+	const left = realignFlow(inPr, PROD, say, ["staging"]);
+	assert.ok(!("refused" in left) && left.next?.id === "prod-pr");
+
+	// a person's stage is never done by the move: the same id as another type, or done under a flow not recorded
+	const swapped = req();
+	const OWNER_FIRST = flowOf([{ type: "implement", id: "step" }, { type: "pr", base: "main" }]);
+	const PERSON_FIRST = flowOf([{ type: "approve", id: "step" }, { type: "pr", base: "main" }]);
+	pointTo(swapped, OWNER_FIRST, say);
+	completeStage(swapped, OWNER_FIRST, OWNER_FIRST[0]!, "owner", AT, say);
+	assert.deepEqual(realignFlow(swapped, PERSON_FIRST, say), { changed: true, kept: [], dropped: ["step"], next: PERSON_FIRST[0] });
+	const old = req({ stage: { id: "gone", name: "x", type: "gate", who: "owner" }, stages: { step: { at: AT, by: "owner" } } });
+	assert.deepEqual(flowDrift(old, PERSON_FIRST)?.was, [{ id: "gone", kind: "gate" }]);
+	const kept = realignFlow(old, PERSON_FIRST, say);
+	assert.ok(!("refused" in kept) && kept.dropped.join() === "step" && kept.next?.id === "step");
 });
 
 test("reqEvents: order and fields; awaiting.changed only when given", () => {

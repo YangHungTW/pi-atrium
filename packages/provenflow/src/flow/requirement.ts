@@ -49,6 +49,14 @@ export interface Evidence {
 	dir: string;
 	gate: boolean;
 	reqChecks?: { passed: number; total: number };
+	/**
+	 * What it is evidence of besides the commit: digests of the gate commands and of the requirement's check
+	 * commands that ran (the host's hashes, the same ones a plan approval keeps), and whether the tree was
+	 * clean, at `commit`, before and after the run. Absent on evidence recorded before these were kept.
+	 */
+	gateHash?: string;
+	checksHash?: string;
+	clean?: boolean;
 }
 
 /** A PR environment: its name and the branch its PR goes to. */

@@ -200,10 +200,11 @@ check("prod PR: still asked (one dialog, the PR); the gate is not asked again", 
 check("prod PR: opened as usual, not automatically", a5.results[0].startsWith("已開 prod PR：https://"), a5.results[0]);
 const prodA = entries("web", A).filter((e) => e.type === "pr-approval" && e.env === "prod");
 check("ledger: the prod PR is the person's own approval", prodA.length === 1 && prodA[0].decision === "approved" && !("policy" in prodA[0]), show(prodA));
-// 6: the plan's approval, the staging PR, and the gate and checks on each of the two PRs (each pass is logged)
+// 4: the plan's approval, the staging PR, and the gate and checks once. The prod PR is at the staging PR's commit with the
+// same commands on a clean tree: its gate result is the recorded one (ledger gate-reuse), so no commands ran to be approved.
 check(
 	"ledger: every entry naming a policy is auto-approved by policy, none says approved",
-	ledger().filter((e) => "policy" in e).length === 6 && ledger().every((e) => !("policy" in e) || (e.decision === "auto-approved" && e.by === "policy")),
+	ledger().filter((e) => "policy" in e).length === 4 && ledger().filter((e) => e.type === "gate-reuse").length === 1 && ledger().every((e) => !("policy" in e) || (e.decision === "auto-approved" && e.by === "policy")),
 	show(ledger().filter((e) => "policy" in e)),
 );
 

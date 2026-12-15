@@ -115,7 +115,9 @@ exit 0
     "at": "2026-12-08T09:00:00.000Z",
     "commit": "741ba39cc4188b1ebfffe00b76216c892a3ebb7b",
     "dir": "<T>/herdr-worktrees/web/req-20261208-login",
-    "gate": true
+    "gate": true,
+    "gateHash": "9d4d87963b86f1f5bf5ed90c061d6ec3c3d7b5d61a66ab97437491006a34ddda",
+    "clean": true
   },
   "stages": {
     "staging-pr": {

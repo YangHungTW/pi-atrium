@@ -129,6 +129,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
   "tasksRoot": "~/pi-tasks",
   "adminZones": [],
   "herdr": { "layout": null },
+  "gate": { "reuseMinutes": 60 },
   "confirm": { "gateCmdsWithPlan": true, "autoStagingPr": true, "doubleConfirm": "prod" },
   "shellEnv": { "allow": [] },
   "sandbox": { "hubPorts": [], "denyRead": [] },
@@ -147,6 +148,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | `herdr.layout` | `null`（不切換） | 總管啟動時把 Herdr App 切到這個 layout，見〈Herdr App 的 layout〉 | `PI_ATRIUM_HERDR_LAYOUT` |
 | `watchdog.stallMinutes` | `120` | 進行中（規劃、實作、驗證）的需求，看板這麼多分鐘沒變化，總管就跟你說可能卡住了。`null`：不檢查 | `PI_ATRIUM_STALL_MINUTES`（`none` 是不檢查） |
 | `watchdog.goneMinutes` | `10` | 進行中的需求，負責人或 worker 的終端不見了，而且看板這麼多分鐘沒變化，總管就跟你說（剛開的 worker 不會被誤報） | `PI_ATRIUM_GONE_MINUTES` |
+| `gate.reuseMinutes` | `60` | 需求的閘門和檢查在同一個 commit、同樣的指令、乾淨的工作目錄已經全過時，這麼多分鐘內再跑就沿用那次結果，不重跑（見〈閘門結果的沿用〉）。`null`：每次都重跑 | `PI_ATRIUM_GATE_REUSE_MINUTES`（`none` 是每次都重跑） |
 | `confirm.gateCmdsWithPlan` | `true` | 核准計畫時，專案閘門和需求檢查指令一起核准；之後內容沒變就不再問。`false`：每組指令第一次執行時才問（舊行為） | `PI_ATRIUM_GATE_CMDS_WITH_PLAN`（`true` / `false`） |
 | `confirm.autoStagingPr` | `true` | 計畫已核准時，流程最後一個 PR（prod）以外的 PR 直接開，不再問。`false`：每個 PR 都問（舊行為） | `PI_ATRIUM_AUTO_STAGING_PR`（`true` / `false`） |
 | `confirm.doubleConfirm` | `"prod"` | 「跟總管說了，還要再按確認視窗」只留在進 prod 的那一步。`"all"`：每個核准和驗證都再按一次（舊行為） | `PI_ATRIUM_DOUBLE_CONFIRM`（`prod` / `all`） |
@@ -317,7 +319,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 ### 專案設定
 
-第一次在某個專案工作時，負責人會跟你確認後，寫在主 checkout 的 `.pi-task/project.json`。專案自己有 commit `.pi/project.json` 的話，優先用那份。
+第一次在某個專案工作時，負責人會跟你確認後，寫在主 checkout 的 `.pi-task/project.json`，**在建立第一個需求之前**。專案自己有 commit `.pi/project.json` 的話，優先用那份。完全沒有設定檔就建立需求時，`req_update` 的結果會說明它假設了預設流程（staging → prod），請負責人先跟你確定設定。
 
 ```json
 {
@@ -369,6 +371,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | `wait` | 負責人 | `stage_done` 檢查 PR 是否 merge（目前只支援 `"for": "merged"`） |
 
 - 關卡一定依序完成；`id` 可以省略，會自動產生。
+- **流程在需求建立之後改了**（改了 `environments` 或 `flow`）：進行中的需求記著它建立時的流程，不會自己換。`req_update`、`stage_done`、`open_pr`、`stage_approve`、`req_verify`、`board` 會說明需求記錄的流程和專案現在的流程哪裡不同；除了 `req_update` 照常記下狀態，其他都先停下來。負責人用 `req_realign` 把需求移到現在的流程，不用殺掉重建：已完成、新流程也有的關卡（`id` 和類型都相同）保留，連同紀錄；需求指到新流程第一個還沒完成的關卡；計畫的核准保留。你的關卡（`approve`、`verify`）不會因為搬移而算完成。新流程拿掉的環境如果還有開著的 PR，或你已經驗證過，會拒絕並說明原因。搬移記在需求的歷程和 `ledger/`（`flow-realign`），總管會告訴你。寫在設定裡的 `flow` 一樣要你先核准才會用。
 - 寫錯或不認得的欄位會直接報錯，不會默默忽略。
 - PR 平台見下一節。工單系統（Jira、Linear）、外部 reviewer 核准、部署檢查、release 分支、企業預設之後會加進來。
 
@@ -658,6 +661,18 @@ jq -r 'select(.type=="gate") | "\(.decision) \(.rule)"' ~/.pi/ledger/*.jsonl | s
 
 `run_gate` 執行的是設定檔裡的 shell 指令。客戶 repo 如果自己放了 `.pi/gate.json`，或 agent 被 prompt injection 改了 `.pi-task/gate.json`，就可能借閘門執行任意指令。所以每份閘門設定第一次執行前會跳確認、列出所有指令；內容一改就要重新核准。核准紀錄在 `~/.pi/atrium-state/gate-approvals.json`。預設在核准計畫時就一起核准（雜湊記在需求的 `plan`），見〈確認次數〉。
 
+### 閘門結果的沿用
+
+閘門的結果是「某個 commit、某一組指令」的證據。看板上每個需求的證據除了時間和結果，也記下 commit、閘門指令和需求檢查指令的雜湊（跟計畫核准用的是同一組雜湊），以及執行前後工作目錄是不是乾淨的。帶 `req` 的 `run_gate`、`open_pr` 和 `gate` 關卡，在下面每一項都成立時沿用記下的結果，不重跑；有一項不成立就真的跑：
+
+- HEAD 是同一個 commit，在同一個 worktree；
+- 閘門指令和需求檢查指令的雜湊都相同（只改參數也算不同）；
+- 工作目錄現在是乾淨的（沒有 staged、未 staged、未追蹤且沒被忽略的檔案），那次執行前後也是；
+- 那次閘門和每一條檢查都通過（沒過的結果不會沿用）；
+- 那次執行距離現在不超過 `gate.reuseMinutes`（預設 60 分鐘；`null` 關掉沿用）。
+
+沿用時結果會寫明是沿用、哪個時間、哪個 commit；`ledger/` 記成 `gate-reuse`，真的執行才是 `gate-run`；看板上的證據仍然是原本那次執行的，不會因為沿用而更新時間。`run_gate` 加 `force=true` 一律重跑：git 管不到的東西變了（相依套件、`.env` 之類被忽略的檔案、外部服務）時用。`open_pr` 也沿用：條件跟上面一樣，所以 PR 只會開在「這個 commit、這組指令真的全過」的地方；只要有一項對不上就在開 PR 前重跑。證據只有工具寫得進去（看板擋直接寫入），沿用本身不寫證據。
+
 ### 已知限制
 
 - **regex 不是沙箱**：繞得過。引擎模式下 pi 在沙箱裡，見〈引擎模式的沙箱〉（它也有擋不住的部分）；非引擎模式沒有沙箱。用 Bedrock 時，上面的 Bedrock 專用權限才是底線；用其他 provider 時，請確認 shell 環境裡沒有其他雲端或服務的高權限憑證。要更強的隔離，可以讓 worker 跑在容器或另一個 macOS 使用者底下。
@@ -706,6 +721,7 @@ npm run lint:sh    # 需要 shellcheck
 | `watchdog` | 結果一律回到總管：回報送不到（沒有總管、`hc send` 失敗或沒執行）時存進 outbox，送到了、送給自己、引擎模式、solo 不存；outbox 依時間取出、只取一次、上次沒讀完的也取、最多列 20 則；看門狗找出負責人終端不見、worker 終端不見且沒交 SUMMARY.md、看板太久沒變化，剛變化的不報、等使用者或排隊的狀態不報、`hc ls` 失敗時只看卡住；每個問題只報一次、看板變了或問題消失再出現才再報；`watchdog` 設定的預設、設定檔、環境變數與錯誤 |
 | `skills-install` | 開發用 skill 的安裝：沒有的才裝、已經存在而且不是上次裝的那份不碰（包括 symlink 和檔案）、上次裝的沒改過才更新、你改過的保留並從紀錄拿掉；不再附帶的 skill 沒改過才移除；`@WEBWRIGHT_PYTHON@` 只在 .md 裡替換；移除只動紀錄裡、內容沒變的；CLI 參數錯誤回 2 |
 | `test-changes` | 測試被放寬：在臨時 git repo 上，刪掉測試、拿掉斷言、加 skip 的分支會被標出來並寫進 PR 說明；只加測試的不會；沒動到測試的什麼都不說；哪些路徑算測試 |
+| `gate-reuse` | 閘門結果的沿用：同一個 commit、同樣指令、乾淨的工作目錄才沿用；commit 不同、閘門或檢查指令改了、工作目錄有 staged / 未 staged / 未追蹤的變更、髒目錄上通過的結果、另一個 worktree、太舊、上次沒過、`force`、關掉沿用，都會真的跑；沿用不寫證據，ledger 記成 `gate-reuse`；`gate.reuseMinutes` 的設定檔和環境變數 |
 | `acceptance` | 驗收：預設要驗收、`verify` 設定的格式與錯誤；回報要每一條完成定義剛好一筆、有證據、verdict 和各條一致；沒驗收、驗收沒過、驗收後又有新 commit 都不能開 PR；通過後失敗次數歸零、連續 3 次沒過改成問你；VERIFY.md、PR 說明的驗收段落、給負責人的訊息 |
 | `config` | 設定檔：預設值、環境變數 > 設定檔 > 預設、寫錯或不認得的欄位會報錯、`allowCommands` 只能是指令字串的陣列且沒有環境變數、`confirm` 的三個設定和它們的舊值、各處的資料夾從設定檔取值；`PI_ATRIUM_DATA` 推出的資料位置、個別環境變數優先、沒設定時照舊；測試時鐘 `PI_ATRIUM_TEST_CLOCK` 沒設定時用真正的時間 |
 | `engine` | 引擎介面 `pi-atrium`：engine info、status、board、req get、events 的輸出符合 `docs/engine.schema.json`；`engine pair`：第一次成功、第二次回 7、token 放在參數或環境變數回 7、`--rotate` 少了或給錯目前的 token 回 7、換完之後舊 token 失效、雜湊檔 0700／0600、DATA 底下 grep 不到 token、ledger 只有 8 碼指紋，`engine info` 的 `paired`；錯誤的 exit code 與 JSON，`/status` 與 CLI 用同一份邏輯；每次狀態、關卡、PR 變化剛好一筆事件；`seq` 連續不重複（多個行程同時寫入也一樣），`--since-seq` 續接、同一毫秒的事件不漏、`--follow` 斷線後接回；schema 本身通過 2020-12 meta-schema（TypeBox）；engine info 的 commit、stageKinds、pi.version，需求的 stages、index、total（目前關卡已不在流程裡時 index 是 null）；install.sh 只從 checkout 寫 COMMIT；`PI_ATRIUM_DATA` 的檔案只在該資料夾、`PI_ATRIUM_ENV` 缺檔回 `config_missing`、啟動腳本的 `--session-dir` 與 `PI_ATRIUM_PI_BIN`；引擎模式下開著的確認列在 `status` 的 `awaiting.items`（`question`）和 `attention`，來源對不上的回答列成 `blocked`，`awaiting.changed` 事件；`dispatch`：沒有 token 回 7、配對後 `capabilities` 才列出、輸出加上辦公室前綴、同一個 `--key` 送兩次回同一個 `{project, id}` 而且只有一個需求、負責人只啟動一次、`--id` 被用掉時由引擎取名、負責人啟動不了（假的 hc 回 `spawn_failed`、`invalid_params`、找不到 hc）時 exit 0 加 `ownerError`、建立需求之前就失敗時 stdout 是空的而且 key 不留下、`--task` 開出跟 `task_start` 一樣的任務、超過 32 字的名稱縮短；`report` 仍回 5；`engine pair` 和 `--rotate` 的輸出符合 `pairOutput`；寫入子指令先驗 token：沒有 token 或 token 錯時，參數不認得也回 7，token 對了才回 usage 2；`token.sha256` 換成 symlink、多一個 hardlink、chmod 0644，或 `engine-auth/` 換成 symlink 時，`answer`、`decide`、`dispatch`、`pair --rotate` 都回 7、ledger 記原因、雜湊檔不變，恢復原狀後照常可以用；`engine-auth/` 是 symlink 時第一次 `engine pair` 也回 7；`engine info` 的 `fingerprint`：沒配對時 `null`，配對、`--rotate` 之後等於 `sha256(token)` 的前 8 碼（跟 `engine pair` 的輸出、雜湊檔開頭相同），雜湊檔被換成別的 token 的雜湊時跟著變；雜湊檔是 symlink、多一個 hardlink、0644、資料夾是 symlink 或 0755、內容不是 sha256 時是 `null`，`fingerprintProblem` 寫原因，恢復後回到正確的指紋；輸出通過 schema（兩種檢查器），文件的範例欄位和順序跟輸出相同 |

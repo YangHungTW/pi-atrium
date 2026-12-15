@@ -172,15 +172,26 @@ export function renderBoard(reqs: Requirement[]): string {
 		.join("\n");
 }
 
-/** What the last check run proved, kept on the requirement (and shown in PRs and on the board). */
-export function recordEvidence(r: Requirement, dir: string, gate: { gatePass: boolean; commit: string; reqChecks?: { passed: number; total: number } }): void {
-	if (!gate.commit) return;
+/**
+ * What the last check run proved, kept on the requirement (and shown in PRs and on the board): the commit, and
+ * which gate and check commands ran there (their hashes), on a clean tree or not. Only a run writes it: a
+ * result used again (gate.reused, lib/gate-core.ts) leaves the evidence of the run it came from as it is.
+ */
+export function recordEvidence(
+	r: Requirement,
+	dir: string,
+	gate: { gatePass: boolean; commit: string; reqChecks?: { passed: number; total: number }; gateHash?: string; checksHash?: string; clean?: boolean; reused?: { at: string } },
+): void {
+	if (!gate.commit || gate.reused) return;
 	r.evidence = {
 		at: clock().toISOString(),
 		commit: gate.commit,
 		dir,
 		gate: gate.gatePass,
 		...(gate.reqChecks ? { reqChecks: gate.reqChecks } : {}),
+		...(gate.gateHash ? { gateHash: gate.gateHash } : {}),
+		...(gate.checksHash ? { checksHash: gate.checksHash } : {}),
+		clean: gate.clean === true,
 	};
 	writeReq(r);
 }
