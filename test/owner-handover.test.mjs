@@ -2,6 +2,7 @@
 // what is meant for the owner (verify_report: lib/herdr.ts reportToOwnerWith) reaches it: the board's address,
 // else owner-<project>, else the outbox, which sends it to owner-<project> again before the dispatcher gets it,
 // saying whose it was (lib/outbox.ts redeliverToOwners, outboxMessage). Only a fake hc: nothing reaches herdr.
+import "./no-real-remote.mjs"; // first: git and pi sessions kept to the test folders and local remotes
 import { execFile, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,5 +1,6 @@
 // What a branch did to the tests (extensions/lib/test-changes.ts): on a scratch git repo, a branch that deletes a test,
 // takes an assertion out and adds a skip is flagged; one that only adds a test is not; a branch with no test is silent.
+import "./no-real-remote.mjs"; // first: git and pi sessions kept to the test folders and local remotes
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

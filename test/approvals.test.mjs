@@ -1,4 +1,5 @@
 // UI paths: approve/deny dialogs, blockedKind, memory write, hc report -> followUp.
+import "./no-real-remote.mjs"; // first: git and pi sessions kept to the test folders and local remotes
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";

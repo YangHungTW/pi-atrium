@@ -4,6 +4,9 @@
 // new: every stall adds 8 s to the run, and a test that gives a fake a few seconds (`pi --version` in
 // engine info has 5) fails at random. These run each file until it starts at once, all files together (the
 // stalls end together), before anything is timed.
+// Every test that imports this also gets the guard against a real remote and a real checkout (they all run git
+// or pi sessions; test/no-real-remote.test.mjs checks it).
+import "./no-real-remote.mjs";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -2,6 +2,7 @@
 // the requirement's worktree under .pi-task/tmp/, never /tmp, and the way the texts tell them to clean up is one the
 // permission gate lets through on its own (extensions/lib/routine.ts, rm-in-worktree), while the ways they warn
 // against (cd, a variable, $(...), a leading glob) really ask. Read in a linked worktree made by hand in a temporary repo.
+import "./no-real-remote.mjs"; // first: git and pi sessions kept to the test folders and local remotes
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

@@ -1,5 +1,6 @@
 // The Herdr App layout install.sh brings (herdr-layouts/pi-atrium.json) and its herdr.layout setting. Every install runs in a throwaway
 // HOME with a clean environment and stand-ins for pi, hc, npm on a PATH of their own, so nothing touches your ~/.config or ~/.pi.
+import "./no-real-remote.mjs"; // first: git and pi sessions kept to the test folders and local remotes
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
