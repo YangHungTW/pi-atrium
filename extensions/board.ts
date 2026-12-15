@@ -71,7 +71,7 @@ import { engineStatus, renderAttention as renderEngineAttention } from "./lib/en
 import { hostGit } from "./lib/engine-git.ts";
 import { planHashes, runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, hcSend, reportToDispatcher } from "./lib/herdr.ts";
-import { outboxMessage, redeliverToOwners, takeOutbox } from "./lib/outbox.ts";
+import { type OutboxEntry, outboxMessage, redeliverToOwners, takeOutbox } from "./lib/outbox.ts";
 import { watchOnce } from "./lib/watchdog.ts";
 import { applyKill, killConfirm, recordKillDecision } from "./lib/kill.ts";
 import { acceptanceRequired, DEFAULT_VERIFY, footerSection, notAccepted } from "./lib/acceptance.ts";
@@ -198,9 +198,13 @@ export default function board(pi: ExtensionAPI) {
 			await withdrawOrphanAsks().catch((e) => appendLedger({ type: "flow-ask-error", command: "orphans", error: (e as Error).message }));
 			const asking = permissionNotice(toldAsks);
 			if (asking) pi.sendMessage({ customType: "atrium-permission", content: asking, display: true }, { triggerTurn: true, deliverAs: "followUp" });
-			// reports meant for a project's owner go to owner-<project> again first; what still fails comes here
-			const kept = outboxMessage(await redeliverToOwners(takeOutbox(), exec));
-			if (kept) pi.sendMessage({ customType: "atrium-outbox", content: kept, display: true }, { triggerTurn: true, deliverAs: "followUp" });
+			// the dispatcher's own reports now (taken, they are nowhere else); those meant for a project's owner go to
+			// owner-<project> again first, kept in a file meanwhile (lib/outbox.ts), and what still fails comes here
+			const taken = takeOutbox();
+			const ownerOnes = (e: OutboxEntry) => !!(e.project && e.req);
+			const giveKept = (kept: string) => kept && pi.sendMessage({ customType: "atrium-outbox", content: kept, display: true }, { triggerTurn: true, deliverAs: "followUp" });
+			giveKept(outboxMessage(taken.filter((e) => !ownerOnes(e))));
+			giveKept(outboxMessage(await redeliverToOwners(taken.filter(ownerOnes), exec)));
 			const found = await watchOnce(listReqs(), exec, config().watchdog);
 			if (found) pi.sendMessage({ customType: "atrium-watchdog", content: found, display: true }, { triggerTurn: true, deliverAs: "followUp" });
 		} catch (e) {
@@ -356,8 +360,6 @@ export default function board(pi: ExtensionAPI) {
 				};
 			}
 			if (r.type === "task") return text("這是無專案任務，請用 task_update。");
-			// whoever works on it now is its owner (a new owner took over): reports for the owner go to it
-			claimOwner(r);
 			let flowNote = "";
 			if (!r.stage && !r.stages && isOpen(r)) {
 				const f = await flowFor(r.worktree ?? proj.path, ctx);
@@ -418,6 +420,8 @@ export default function board(pi: ExtensionAPI) {
 			const back: Status[] = ["planning", "implementing", "verifying"];
 			if ((r.status === "in_pr" || r.status === "done") && back.includes(status)) r.rework = (r.rework ?? 0) + 1;
 			r.status = status;
+			// whoever works on it now is its owner (a new owner took over): reports for the owner go to it
+			claimOwner(r, false);
 			r.updated = now;
 			r.history.push({ ts: now, status, note: params.note, by: role });
 			// the commands the person is shown now are the ones the plan can approve (r.planReview)
@@ -467,7 +471,6 @@ export default function board(pi: ExtensionAPI) {
 			const r = readReq(proj.name, params.id);
 			if (!r) return text(`找不到需求 ${proj.name}/${params.id}，請先用 req_update 建立。`);
 			if (!isOpen(r)) return text(`這個需求已經${STATUS_LABEL[r.status]}。`);
-			claimOwner(r);
 			const kind = params.kind === "experiment" ? "experiment" : "feature";
 			const clean = (a: string[]) => a.map((x) => x.trim()).filter(Boolean);
 			const done = clean(params.done);
@@ -494,6 +497,7 @@ export default function board(pi: ExtensionAPI) {
 			r.updated = now;
 			const changed = before ? "修改了完成定義" : "寫下完成定義";
 			r.history.push({ ts: now, status: r.status, note: changed, by: role });
+			claimOwner(r, false);
 			writeReq(r);
 			await excludeTaskDir(proj.path);
 			const reqMd = join(proj.path, ".pi-task", "req", r.id, "REQ.md");
@@ -528,7 +532,6 @@ export default function board(pi: ExtensionAPI) {
 			const proj = await currentProject(ctx.cwd);
 			const r = readReq(proj.name, params.id);
 			if (!r) return text(`找不到需求 ${proj.name}/${params.id}，請先用 req_update 建立。`);
-			claimOwner(r);
 			if (r.worktree && existsSync(r.worktree)) return text(`worktree 已經存在：${r.worktree}（分支 ${r.branch}）`);
 
 			const f = await flowFor(proj.path, ctx);
@@ -550,6 +553,7 @@ export default function board(pi: ExtensionAPI) {
 				r.worktree = path;
 				r.updated = now;
 				r.history.push({ ts: now, status: r.status, note: `worktree：${path}（${r.branch}，沙箱外建好）`, by: role });
+				claimOwner(r, false);
 				writeReq(r);
 				appendLedger({ type: "worktree", project: r.project, id: r.id, path, from: "outside" });
 				return text(`已記下沙箱外建好的 worktree：${path}\n分支：${r.branch}`);
@@ -588,6 +592,7 @@ export default function board(pi: ExtensionAPI) {
 			r.worktree = path;
 			r.updated = now;
 			r.history.push({ ts: now, status: r.status, note: `worktree：${path}（${r.branch}，從 ${start}）`, by: role });
+			claimOwner(r, false);
 			writeReq(r);
 			appendLedger({ type: "worktree", project: r.project, id: r.id, path, from: start });
 
@@ -621,7 +626,6 @@ export default function board(pi: ExtensionAPI) {
 			const proj = await currentProject(ctx.cwd);
 			const r = readReq(proj.name, params.id);
 			if (!r) return text(`找不到需求 ${proj.name}/${params.id}，請先用 req_update 建立。`);
-			claimOwner(r);
 			if (!r.worktree || !existsSync(r.worktree)) return text("這個需求還沒有 worktree，請先用 req_worktree 建立。");
 			if (!r.spec) return text("這個需求沒有完成定義，不能開 PR。請先用 req_define。");
 			const wt = r.worktree;
@@ -729,6 +733,7 @@ export default function board(pi: ExtensionAPI) {
 			r.updated = now;
 			r.history.push({ ts: now, status: "in_pr", note: `${env.name} PR：${url}`, by: role });
 			const next = completeStage(r, f.stages, stage, role, url);
+			claimOwner(r, false);
 			writeReq(r);
 			const reminder = awaitingReminder(listReqs(), config().backpressure.remindAt);
 			const sent = reportToDispatcher(
@@ -843,7 +848,6 @@ export default function board(pi: ExtensionAPI) {
 			const r = readReq(proj.name, params.id);
 			if (!r) return text(`找不到需求 ${proj.name}/${params.id}，請先用 req_update 建立。`);
 			if (!isOpen(r)) return text(`這個需求已經${STATUS_LABEL[r.status]}。`);
-			claimOwner(r);
 			const f = await flowFor(r.worktree ?? proj.path, ctx);
 			if ("error" in f) return text(f.error);
 			const off = flowMismatch(r, f.stages);
@@ -905,6 +909,7 @@ export default function board(pi: ExtensionAPI) {
 			const next = completeStage(r, f.stages, stage, role, note.split("\n")[0]);
 			r.updated = now;
 			r.history.push({ ts: now, status: r.status, note: `完成關卡「${stageName(stage)}」${note ? `：${note.split("\n")[0]}` : ""}`, by: role });
+			claimOwner(r, false);
 			writeReq(r);
 			appendLedger({ type: "stage", project: r.project, id: r.id, stage: stage.id });
 			const sent = announceNext(r, next);
@@ -933,7 +938,6 @@ export default function board(pi: ExtensionAPI) {
 			if (!r) return text(`找不到需求 ${proj.name}/${params.id}，請先用 req_update 建立。`);
 			if (r.type === "task") return text("無專案任務沒有流程。");
 			if (!isOpen(r)) return text(`這個需求已經${STATUS_LABEL[r.status]}。`);
-			claimOwner(r);
 			// a written flow is used only once the person approved it (flowFor), here as everywhere
 			const f = await flowFor(r.worktree && existsSync(r.worktree) ? r.worktree : proj.path, ctx);
 			if ("error" in f) return text(f.error);
@@ -956,6 +960,7 @@ export default function board(pi: ExtensionAPI) {
 			}；現在的關卡：${moved.next ? stageName(moved.next) : "全部完成"}`;
 			r.updated = now;
 			r.history.push({ ts: now, status: r.status, note: `${summary}${params.note?.trim() ? `。${params.note.trim()}` : ""}`, by: role });
+			claimOwner(r, false);
 			writeReq(r);
 			appendLedger({ type: "flow-realign", project: r.project, id: r.id, from: was, to, kept: moved.kept, dropped: moved.dropped, stage: moved.next?.id ?? null });
 			const waits = moved.next && WHO[moved.next.type] === "person" ? "（等你）" : "";

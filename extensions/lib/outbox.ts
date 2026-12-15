@@ -12,7 +12,7 @@
  * A report meant for a project's owner (project and req set: lib/herdr.ts reportToOwnerWith) is first sent again
  * to owner-<project>, the owner now (redeliverToOwners); only when that fails too does the dispatcher get it.
  */
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { appendLedger, clock, ownerOf, STATE_DIR } from "./common.ts";
 
@@ -30,8 +30,8 @@ export interface OutboxEntry {
 	/** Meant for this project's owner (with `req`, the requirement): sent again to owner-<project> first (redeliverToOwners). */
 	project?: string;
 	req?: string;
-	/** Set by redeliverToOwners: sending it again to the project's owner failed too. */
-	redelivery?: "failed";
+	/** Set by redeliverToOwners: sending it again to the project's owner failed too (skipped: not tried, it failed just before). */
+	redelivery?: "failed" | "skipped";
 }
 
 /** Keep a report for the dispatcher. Never throws: a report that cannot be kept is logged to the ledger. */
@@ -98,9 +98,23 @@ type Exec = (cmd: string, args: string[], opts: { timeout: number }) => Promise<
  * The taken reports meant for a project's owner (project and req set) are sent again, to owner-<project>
  * (the owner now, whoever took over). Sent: dropped here, in the ledger (report-redelivered). Not sent: kept,
  * marked, for the dispatcher (outboxMessage), so each is given to it once. Every other report is kept as it is.
- * One failure for a project is enough for its other reports in this round.
+ * Once a project's owner did not take one, its other reports in this round are not tried (marked skipped).
+ * Until it returns, the owner reports are in a file takeOutbox takes too: a dispatcher that ends meanwhile
+ * loses none (the next take gets them, and they may reach the owner twice). Its caller hands the result to
+ * the dispatcher right away, with no await in between.
  */
-export async function redeliverToOwners(entries: OutboxEntry[], exec: Exec): Promise<OutboxEntry[]> {
+export async function redeliverToOwners(entries: OutboxEntry[], exec: Exec, file = OUTBOX_FILE): Promise<OutboxEntry[]> {
+	const mine = entries.filter((e) => e.project && e.req);
+	if (!mine.length) return entries;
+	const hold = `${file}.taking-hold-${process.pid}-${Date.now()}`;
+	try {
+		mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+		writeFileSync(hold, mine.map((e) => `${JSON.stringify(e)}\n`).join(""), { mode: 0o600 });
+	} catch (e) {
+		// cannot keep them while sending: the dispatcher gets them now, not sent again
+		appendLedger({ type: "report-redeliver-skipped", error: (e as Error).message, count: mine.length });
+		return entries;
+	}
 	const left: OutboxEntry[] = [];
 	const down = new Set<string>();
 	for (const e of entries) {
@@ -109,17 +123,23 @@ export async function redeliverToOwners(entries: OutboxEntry[], exec: Exec): Pro
 			continue;
 		}
 		const to = ownerOf(e.project);
-		let ok = false;
-		if (!down.has(to)) {
-			try {
-				ok = (await exec("hc", ["send", to, `（這則稍早沒送到，現在補上）${e.text}`], { timeout: 30_000 })).code === 0;
-			} catch {}
-			appendLedger({ type: "report-redelivered", project: e.project, id: e.req, to, ok, text: e.text.slice(0, 200) });
+		if (down.has(to)) {
+			appendLedger({ type: "report-redelivered", project: e.project, id: e.req, to, ok: false, skipped: true, text: e.text.slice(0, 200) });
+			left.push({ ...e, redelivery: "skipped" });
+			continue;
 		}
+		let ok = false;
+		try {
+			ok = (await exec("hc", ["send", to, `（這則稍早沒送到，現在補上）${e.text}`], { timeout: 30_000 })).code === 0;
+		} catch {}
+		appendLedger({ type: "report-redelivered", project: e.project, id: e.req, to, ok, text: e.text.slice(0, 200) });
 		if (ok) continue;
 		down.add(to);
 		left.push({ ...e, redelivery: "failed" });
 	}
+	try {
+		unlinkSync(hold);
+	} catch {}
 	return left;
 }
 
@@ -127,7 +147,7 @@ export async function redeliverToOwners(entries: OutboxEntry[], exec: Exec): Pro
 function outboxLine(e: OutboxEntry): string {
 	if (!e.project || !e.req) return `- ${e.ts}　${e.text}`;
 	const to = ownerOf(e.project);
-	const failed = e.redelivery === "failed" ? "，自動重送也失敗" : "";
+	const failed = e.redelivery === "failed" ? "，自動重送也失敗" : e.redelivery === "skipped" ? "，自動重送也失敗：同一個負責人這輪剛送不到，這則沒有再試" : "";
 	const was = e.to ? `（原收件人 ${e.to}）` : "";
 	return `- ${e.ts}　原本要給 ${e.project} 的負責人（需求 ${e.req}）${failed}${was}。請轉給 ${to}（負責人不在就用 owner_dispatch 交給它）：${e.text}`;
 }

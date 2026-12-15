@@ -74,14 +74,15 @@ export function readReq(project: string, id: string): Requirement | undefined {
 /**
  * The project owner working on `r` is its owner now (it took over from one that ended): its herdr terminal
  * becomes r.owner, so what is meant for the owner (verify_report) reaches this one. Only for the owner role in
- * herdr and a project requirement: without HC_TERMINAL_ID nothing changes. Saved when it changed; true then.
+ * herdr and an open project requirement: without HC_TERMINAL_ID nothing changes. Call it once the tool's checks
+ * passed. True when it changed; saved then unless `save` is false (the caller writes `r` right after).
  */
-export function claimOwner(r: Requirement): boolean {
+export function claimOwner(r: Requirement, save = true): boolean {
 	const me = process.env.HC_TERMINAL_ID;
-	if (getRole() !== "owner" || !me || r.type === "task" || r.owner === me) return false;
+	if (getRole() !== "owner" || !me || r.type === "task" || !isOpen(r) || r.owner === me) return false;
 	appendLedger({ type: "owner-handover", project: r.project, id: r.id, from: r.owner ?? null, to: me });
 	r.owner = me;
-	writeReq(r);
+	if (save) writeReq(r);
 	return true;
 }
 

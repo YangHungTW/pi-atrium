@@ -85,6 +85,23 @@ for (const tool of ["worker_start", "reviewer_start", "verifier_start"]) {
 	await on.tool_result({ toolName: tool, input: { id: "add-login" }, isError: false }, ctx);
 	check(`${tool} that went through takes it over`, readReq("shop", "add-login")?.owner === `x-${tool}`, show(readReq("shop", "add-login")?.owner));
 }
+// only the requirement of the project it was called in: the same id in cafe is cafe's
+const CAFE = `${T}/projects/cafe`;
+mkdirSync(CAFE, { recursive: true });
+spawnSync("git", ["init", "-q", CAFE]);
+writeReq(req("add-login", { project: "cafe", projectPath: CAFE, owner: "c1" }));
+process.env.HC_TERMINAL_ID = "w-cafe";
+await on.tool_result({ toolName: "worker_start", input: { id: "add-login" }, isError: false }, { cwd: CAFE, hasUI: false });
+check("worker_start in cafe: cafe's requirement taken, shop's left alone", readReq("cafe", "add-login")?.owner === "w-cafe" && readReq("shop", "add-login")?.owner === "x-verifier_start", show([readReq("cafe", "add-login")?.owner, readReq("shop", "add-login")?.owner]));
+// a refused or closed one is not taken
+process.env.HC_TERMINAL_ID = "w6:p6";
+said = await call("req_update", { id: "add-login", status: "blocked", reason: "waiting", note: "不對的原因" });
+check("req_update refused (an unknown reason): the owner stays", said.includes("reason 不對") && readReq("shop", "add-login")?.owner === "x-verifier_start", said);
+writeReq(req("gone", { status: "cancelled", owner: "t7" }));
+said = await call("req_update", { id: "gone", status: "planning", note: "接手" });
+said += await call("req_define", { id: "gone", goal: "g", guardrails: [], done: ["d"], checks: [], constraints: [] });
+await on.tool_result({ toolName: "worker_start", input: { id: "gone" }, isError: false }, ctx);
+check("a cancelled requirement: no tool takes it over", readReq("shop", "gone")?.owner === "t7" && !ledger().some((e) => e.type === "owner-handover" && e.id === "gone"), said);
 delete process.env.HC_TERMINAL_ID;
 takeOutbox();
 
@@ -133,8 +150,10 @@ let msg = outboxMessage(left);
 check("the old format shows as before", msg.includes(`- ${old.ts}　舊格式的回報`) && !msg.includes("驗收沒過"), msg);
 h = fakeHc(() => false);
 left = await redeliverToOwners([old, mine, { ...mine, ts: "2026-12-15T09:02:00.000Z", text: "第二則" }], h.run);
-check("resend fails: kept for the dispatcher, marked; one try a project a round", left.length === 3 && left[1].redelivery === "failed" && left[2].redelivery === "failed" && h.calls.length === 1, show([h.calls, left]));
+check("resend fails: kept for the dispatcher, marked; one try a project a round, the rest skipped", left.length === 3 && left[1].redelivery === "failed" && left[2].redelivery === "skipped" && h.calls.length === 1, show([h.calls, left]));
+check("skipped: in the ledger as skipped", ledger().some((e) => e.type === "report-redelivered" && e.skipped === true && e.text === "第二則"));
 msg = outboxMessage(left);
+check("skipped: the dispatcher reads that it was not tried", msg.includes("自動重送也失敗：同一個負責人這輪剛送不到，這則沒有再試（原收件人 t7）。請轉給 owner-shop（負責人不在就用 owner_dispatch 交給它）：第二則"), msg);
 check(
 	"the dispatcher reads whose it was, that the resend failed, and where to pass it on",
 	msg.includes("原本要給 shop 的負責人（需求 add-login），自動重送也失敗") && msg.includes("原收件人 t7") && msg.includes("請轉給 owner-shop") && msg.includes("owner_dispatch") && msg.includes("驗收沒過") && msg.includes(`- ${old.ts}　舊格式的回報`),
@@ -145,6 +164,18 @@ h = fakeHc(() => {
 });
 left = await redeliverToOwners([mine], h.run);
 check("hc does not run: still kept for the dispatcher, never lost", left.length === 1 && left[0].redelivery === "failed", show(left));
+// two projects in one round: shop's owner is gone, cafe's takes it
+const cafe = { ...mine, ts: "2026-12-15T09:03:00.000Z", text: "cafe 的", project: "cafe" };
+h = fakeHc((to) => to === "owner-cafe");
+left = await redeliverToOwners([mine, { ...mine, text: "shop 第二則" }, cafe], h.run);
+check("two projects: shop fails (its second skipped), cafe still sent", show(h.calls.map((c) => c[2])) === show(["owner-shop", "owner-cafe"]) && show(left.map((e) => [e.project, e.redelivery])) === show([["shop", "failed"], ["shop", "skipped"]]), show([h.calls, left]));
+check("nothing left behind in the outbox after a round", takeOutbox().length === 0);
+// the dispatcher ends while resending (hc never answers): the next take still has them
+const pending = redeliverToOwners([old, mine, cafe], () => new Promise(() => {}));
+await new Promise((r) => setTimeout(r, 20));
+const after = takeOutbox();
+check("ended mid-resend: the next take has the owner reports, none lost", show(after.map((e) => e.text).sort()) === show(["cafe 的", "驗收沒過"]) && after.every((e) => e.project && e.req && !e.redelivery), show(after));
+void pending;
 
 // the round itself (board.ts watchRound), as the dispatcher runs it: given to it once, never kept again
 const round = (hcOk) =>
@@ -171,9 +202,10 @@ out = round(false);
 got = JSON.parse(out.stdout || "{}");
 check(
 	"round, resend fails: given to the dispatcher once over many rounds, saying whose it was",
-	show(got.hc) === show(["owner-shop"]) && got.sent?.length === 1 && got.sent[0].includes("原本要給 shop 的負責人（需求 add-login），自動重送也失敗") && got.sent[0].includes("舊格式的回報"),
+	show(got.hc) === show(["owner-shop"]) && got.sent?.length === 2 && got.sent[0].includes("舊格式的回報") && got.sent[1].includes("原本要給 shop 的負責人（需求 add-login），自動重送也失敗"),
 	show([got, out.stderr]).slice(0, 600),
 );
 check("… and nothing left in the outbox", takeOutbox().length === 0);
 
+if (!process.env.PIKIT_TEST_TMP) rmSync(TMP, { recursive: true, force: true });
 process.exit(failures ? 1 : 0);
