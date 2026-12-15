@@ -264,6 +264,7 @@ pi-atrium 走核心的是這 7 處（S3 已完成）：board.ts 的 `open_pr`、
 - 函式直接回傳代碼：`stageName(s)`、`blockedBy(r, stages, target)`，還有 `parseFlow(raw)` 回傳的 `{ error }`。
 - 函式要產生存起來或顯示的字串時，宿主傳入 `say: (m: FlowMessage) => string`：
   - `pointTo(r, stages, say)` 和 `completeStage(…, at, say, note?)`：需求上記錄的關卡名稱；
+  - `realignFlow(r, stages, say, settledPrs?)`：專案的流程在需求建立之後改了，把需求移到新流程（先用 `flowDrift(r, stages)` 判斷有沒有不同：關卡的 id 和類型依序相同就是同一個流程）。已完成的關卡只有在新流程有相同 id、相同類型時保留（舊類型不明時，只保留不是使用者的關卡），所以新流程的 `approve`、`verify` 不會因為搬移而算完成；再用 `pointTo` 指到第一個還沒完成的關卡。新流程沒有 PR 的環境，如果還有 PR（宿主沒有放進 `settledPrs`，也就是還沒 merge 或關掉）或已經記錄驗證，回傳 `{ refused: [{ code: "realign.open_pr" | "realign.verified", env, … }] }`，需求不變。已經在這個流程上時回傳 `changed: false`，什麼都不動。歷程、通知、要不要先問使用者，都由宿主決定。
   - `toEngineRequirement(r, projectFlow, say)`：`statusLabel`；
   - `attention(reqs, daysLeft, say)`：`detail`。
 

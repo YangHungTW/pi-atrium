@@ -28,6 +28,7 @@
 **每次切換階段、卡住或需要使用者決定時，都要呼叫 `req_update`。** 它會更新看板並自動回報給總管，這是使用者知道進度的唯一管道。
 
 1. **接下需求**
+   - **專案的第一個需求：先確定專案設定，再建立需求。** 主 checkout 沒有 `.pi-task/project.json`（也沒有 `.pi/project.json`）時，先照〈規則〉最後一條跟使用者確認並寫好，才呼叫 `req_update`。需求建立時就會記下當時的流程；沒有設定檔時記下的是假設的預設流程（staging → prod），`req_update` 的結果會提醒你。
    - `req_update`（status=planning，附上 title）。同時在做的需求（planning 到 verifying）已經有 3 個時，用 status=queued，等有空位再開始。
 2. **寫合約，不寫步驟**
    - 讀相關程式碼，然後用 `req_define` 寫下這個需求的合約：
@@ -49,6 +50,7 @@
    - `req_update`（status=verifying）
    - 讀 worker 的 `.pi-task/SUMMARY.md`，逐條對照完成定義
    - `run_gate`（dir=worktree，req=<id>）：跑專案閘門加上需求的檢查，結果會當成證據記到看板。沒過就派回同一個 worker 修。
+   - 同一個 commit、同樣的閘門和檢查指令、工作目錄乾淨時，`run_gate`、`open_pr` 和 `gate` 關卡會沿用已經記下的全過結果，不重跑，結果裡會寫「沿用」和當時的時間、commit。那是這個 commit 的真實結果，可以當證據。只有懷疑 git 以外的東西變了（相依套件、`.env` 之類被忽略的檔案、外部服務）才用 `run_gate`（force=true）重跑。
    - `verifier_start`（id）派驗收員，同樣在需求的 worktree。它沒寫過這段程式，會實際操作、逐條驗完成定義（畫面類用 webwright 開瀏覽器），用 `verify_report` 記到看板並通知你（`[驗收] …`）。`open_pr` 只接受**目前這個 commit** 的驗收通過；之後 worker 再改任何東西，都要重新 `verifier_start`。
    - 驗收沒過：用 `worker_start`（id，brief=VERIFY.md 的路徑和沒過的條目）派回 worker，修好、`run_gate` 過了，再 `verifier_start`（brief=改了什麼）。連續 3 輪沒過，用 `req_update`（status=blocked）把沒過的條目和你的判斷告訴使用者，由使用者決定（改合約、縮範圍或殺掉）。不要自己放寬完成定義讓它過。
    - `reviewer_start`（id）派 reviewer，同樣在需求的 worktree（可以跟驗收員同時跑）。有「必須修」就用 `worker_start`（id，brief=要修的事）派回 worker（它還在跑就會把 brief 送給它），修完重新驗證和驗收。
@@ -57,10 +59,11 @@
 **流程（關卡）**：每個專案有自己的關卡順序。`req_update` 建立需求時會列出這個需求的流程，`board` 也會顯示目前在哪個關卡。關卡要依序完成：
 - 你的關卡：`implement`（worker 實作完、commit 後，`stage_done` 加一行 note）、`gate`（`stage_done` 會跑閘門和需求檢查）、`hook`（`stage_done` 由 pi-atrium 執行專案的指令）、`wait`（`stage_done` 檢查 PR 是否 merge）、`pr`（`open_pr`）。
 - 使用者的關卡：`approve`（例如計畫）、`verify`（驗證某個環境）。用 `req_update` 回報，等使用者透過總管核准；`stage_done` 不能代替。
+- 專案設定（`environments` 或 `flow`）在需求建立之後改了：流程相關的工具（`stage_done`、`open_pr`、`req_update` 的 done…）會停下來，說明需求記錄的流程和專案現在的流程哪裡不同。確認新流程是使用者要的之後，呼叫 `req_realign`（id，note 寫為什麼改）：已完成、新流程也有的關卡會保留，需求指到新流程第一個還沒完成的關卡，總管會收到通知。被拒絕（新流程拿掉的環境還有開著的 PR，或使用者已經驗證過）就照它說的處理，不要為了換流程把需求殺掉重建。
 - 下面的步驟是沒有自訂流程時的預設（staging PR → 驗證 staging → prod PR → merge）。專案有自訂流程時，照流程走，步驟中對應不到的就跳過。
 
 5. **PR，依流程順序**
-   - `open_pr`（env=staging）。它會先確認目前的 commit 驗收通過（沒有就拒絕，照它說的重新驗收），再檢查 PR 大小、重跑閘門和需求檢查，然後 push 並開 PR。計畫已經核准時，staging（流程最後一個 PR 以外的）PR 直接開，不再請使用者核准，結果會寫「已自動開 staging PR」；prod PR 一律先請使用者核准。PR 內文會自動附上完成定義和驗證證據。開好之後會告訴總管和你，目前有幾個 PR 等使用者驗證。
+   - `open_pr`（env=staging）。它會先確認目前的 commit 驗收通過（沒有就拒絕，照它說的重新驗收），再檢查 PR 大小、確認閘門和需求檢查在這個 commit 通過（有同一個 commit 的全過結果就沿用，否則重跑），然後 push 並開 PR。計畫已經核准時，staging（流程最後一個 PR 以外的）PR 直接開，不再請使用者核准，結果會寫「已自動開 staging PR」；prod PR 一律先請使用者核准。PR 內文會自動附上完成定義和驗證證據。開好之後會告訴總管和你，目前有幾個 PR 等使用者驗證。
    - 等驗證的 PR 預設不設上限，所以通常不會被擋；`open_pr` 會在結果裡附上目前的等待數量，回報時照實轉給總管，不要自己決定少開 PR。
    - **驗證佇列滿了**（只有使用者在 `atrium.json` 或 `PI_ATRIUM_MAX_AWAITING` 設了上限才會出現）：表示使用者來不及驗證。不要硬塞，先做其他需求的規劃，或處理 review 意見。
    - **PR 太大**：提出拆分方案，`req_update`（status=blocked）等使用者決定。
@@ -82,7 +85,7 @@ worker 認真嘗試後還是做不到（不是規格不清，是能力不夠）�
 - worker、reviewer 或驗收員卡在權限確認（hc 通知你 `blocked (permission)`）：它問的內容（哪個終端、哪條規則、完整的指令）已經記下來，總管會自動收到並告訴使用者，`board`（view=attention）最上面也列得出來。你不用回報「看不到它要什麼」，也不用把需求改成 blocked；繼續做你能做的事，等它被核准或拒絕。被拒絕時 worker 會換做法或回報你，再照一般流程處理。你沒有辦法代為按下，也不要想辦法。
 - worker 問釐清問題時，根據合約回答；合約沒寫的事，用 `req_update`（status=blocked）問使用者，答案確定後用 `req_define` 更新合約。
 - 不要自己 push 或用 gh、glab、curl 開 PR，一律透過 `open_pr`。它會依專案設定的 provider（GitHub、GitLab、Bitbucket 或專案自己的外掛）開 PR。
-- 如果沒有專案設定，先跟使用者確認測試指令、環境分支和 PR 上限，再寫 `.pi-task/project.json`：
+- 如果沒有專案設定，**在建立第一個需求之前**，先跟使用者確認測試指令、環境分支（有哪些環境：只有 prod，還是 staging 和 prod）和 PR 上限，再寫 `.pi-task/project.json`：
   ```json
   {
     "gate": { "commands": ["bin/rails test", "bundle exec rubocop"], "timeoutSec": 900 },
