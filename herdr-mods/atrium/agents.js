@@ -3,12 +3,12 @@
 // pi-atrium names its terminals by role (owner-<project>, w-/r-/v-<requirement>), and `pi-atrium status` gives the
 // requirements' titles and worktrees. A click goes to the agent's terminal; on a requirement, to its worktree's space
 // (opened then, not when the worktree is made; its chevron folds). The accent marks only what needs you.
-// The dispatcher's space is renamed PI-Atrium once per dispatcher, unless someone named it (lib.js dispatcherSpaceRename).
+// The dispatcher's space is renamed PI-Atrium once per dispatcher, unless someone named it (lib.js dispatcherSpaceStep).
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, checking, exec, home, panes, props, readTextFile, run, settings, spaces, terminals, watchFolder, window } from "herdr";
-import { agentTree, dispatcherAddress, dispatcherSpaceRename, groupAgents, reqSpaceAction } from "./lib.js";
+import { agentTree, dispatcherAddress, dispatcherSpaceStep, groupAgents, reqSpaceAction } from "./lib.js";
 import { groupRule } from "./ui.js";
 
 const WORD = { blocked: "需要你", working: "工作中", done: "完成", idle: "" };
@@ -28,7 +28,7 @@ export function initAgents(v, cx) {
 			// keep the last list: the names alone still group the owners
 		}
 		v.dispatcher = dispatcherAddress(await readTextFile(`${state}/dispatcher.json`).catch(() => null), terminals());
-		if (v.dispatcher !== v.namedFor) nameDispatcherSpace((v.namedFor = v.dispatcher));
+		nameDispatcherSpace(v);
 		cx.notify();
 	};
 	cx.spawn(async (cx) => {
@@ -47,10 +47,11 @@ export function initAgents(v, cx) {
 	});
 }
 
-/** Once per dispatcher (when it appears or changes, not on every read): its space is PI-Atrium unless someone named it. */
-function nameDispatcherSpace(address) {
-	const rename = dispatcherSpaceRename(spaces(), panes(), address);
-	if (rename) run("space.rename", rename);
+/** Once per dispatcher, when its space is found (each read until then, never on a redraw): PI-Atrium unless named. */
+function nameDispatcherSpace(v) {
+	const step = dispatcherSpaceStep(spaces(), panes(), v.dispatcher, v.namedFor);
+	v.namedFor = step.handled;
+	if (step.rename) run("space.rename", step.rename);
 }
 
 function goTo(address) {

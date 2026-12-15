@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-	activeByProject, agentTree, askText, groupAgents, reqSpaceAction, within, worktreeSpace, dispatcherSpaceRename, DISPATCHER_SPACE_NAME, isAgentName, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
+	activeByProject, agentTree, askText, groupAgents, reqSpaceAction, within, worktreeSpace, dispatcherSpaceRename, dispatcherSpaceStep, DISPATCHER_SPACE_NAME, isAgentName, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
 } from "../herdr-mods/atrium/lib.js";
 
 const LAYOUT = readFileSync(fileURLToPath(new URL("../herdr-layouts/pi-atrium.json", import.meta.url)), "utf8");
@@ -325,4 +325,51 @@ test("dispatcherSpaceRename: the dispatcher's space only, and only while Herdr n
 	// a mod pane (no terminal) never matches; nothing at all is fine
 	assert.equal(dispatcherSpaceRename(S, [{ pane: "pm", terminal: null, mod: "atrium", tab: "tab2" }], "t-disp"), null);
 	assert.equal(dispatcherSpaceRename(undefined, undefined, "t-disp"), null);
+});
+
+test("dispatcherSpaceStep: handled only once its space is found; until then each read tries again, after it never again", () => {
+	const space = (id, tabs, name = "Projects", named = false) => ({ id, name, named, folder: "", machine: null, active: false, tabs: tabs.map((t) => ({ id: t })) });
+	const pane = (tab, terminal) => ({ pane: `p-${terminal}`, terminal, tab, cwd: "/Users/me/Projects" });
+	// a fake Herdr: reads run the step the way agents.js does and count the renames
+	const herdr = { spaces: [], panes: [], renames: [] };
+	let handled = null;
+	const read = (dispatcher) => {
+		const step = dispatcherSpaceStep(herdr.spaces, herdr.panes, dispatcher, handled);
+		handled = step.handled;
+		if (step.rename) {
+			herdr.renames.push(step.rename);
+			const s = herdr.spaces.find((x) => x.id === step.rename.id);
+			Object.assign(s, { name: step.rename.name, named: true });
+		}
+	};
+	// layout still loading (no spaces, no panes): nothing, and not handled
+	read("t-disp");
+	assert.equal(handled, null);
+	assert.deepEqual(herdr.renames, []);
+	// only pinned: a space exists but the dispatcher is in none of its panes
+	herdr.spaces = [space("s1", ["tab1"])];
+	herdr.panes = [pane("tab1", "t-other")];
+	read("t-disp");
+	assert.equal(handled, null);
+	// then it is in a pane: renamed once
+	herdr.spaces.push(space("s2", ["tab2"]));
+	herdr.panes.push(pane("tab2", "t-disp"));
+	read("t-disp");
+	assert.equal(handled, "t-disp");
+	assert.deepEqual(herdr.renames, [{ id: "s2", name: "PI-Atrium" }]);
+	// later reads: never again, even after the person gives it "" (Herdr's automatic name back)
+	read("t-disp");
+	Object.assign(herdr.spaces[1], { name: "Projects", named: false });
+	read("t-disp");
+	read("t-disp");
+	assert.equal(herdr.renames.length, 1);
+	// a space someone named: handled without a rename, not looked at again
+	handled = null;
+	herdr.spaces = [space("s3", ["tab3"], "my desk", true)];
+	herdr.panes = [pane("tab3", "t-new")];
+	assert.deepEqual(dispatcherSpaceStep(herdr.spaces, herdr.panes, "t-new", null), { rename: null, handled: "t-new" });
+	// a new dispatcher not found yet keeps the old one handled, so the next read tries the new one again
+	assert.deepEqual(dispatcherSpaceStep([], [], "t-next", "t-disp"), { rename: null, handled: "t-disp" });
+	// no dispatcher: nothing changes
+	assert.deepEqual(dispatcherSpaceStep(herdr.spaces, herdr.panes, null, "t-disp"), { rename: null, handled: "t-disp" });
 });
