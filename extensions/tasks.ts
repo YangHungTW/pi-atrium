@@ -27,6 +27,7 @@ import { Type } from "typebox";
 import { ID_RE, isOpen, readReq, type Requirement, STATUS_LABEL, type Status, statusText, writeReq } from "./lib/board-store.ts";
 import { blockFor, REASON_HELP, releaseWaiters } from "./lib/blocked.ts";
 import { appendLedger, clock, getRole, isWithin, TASKS_PROJECT, TASKS_ROOT } from "./lib/common.ts";
+import { sendOrStart, StartError } from "./lib/restart.ts";
 import { confirmVia } from "./lib/ask-bridge.ts";
 import { adminEnabled, engineMode } from "./lib/config.ts";
 import { hcSend, reportToDispatcher } from "./lib/herdr.ts";
@@ -84,12 +85,14 @@ export default function tasks(pi: ExtensionAPI) {
 					`已建立任務 ${id}：${dir}\n不在 herdr 裡，沒辦法自動啟動${who}。請在 Herdr App 開分頁，到這個資料夾執行 ${launcher}，或：hc run --bg --outlive-parent --name ${r.owner} --cwd ${dir} ${launcher} "照 TASK.md 做"`,
 				);
 			}
-			const res = await pi.exec(
-				"hc",
-				["run", "--bg", "--outlive-parent", "--name", r.owner!, "--cwd", dir, launcher, `任務說明在 ${dir}/TASK.md，現在開始。`],
-				{ timeout: 60_000 },
-			);
-			if (res.code !== 0) return text(`已建立任務 ${id}（${dir}），但啟動${who}失敗：${res.stdout}`);
+			const name = r.owner!;
+			const hc = (args: string[], timeout = 60_000) => pi.exec("hc", args, { timeout });
+			try {
+				await sendOrStart(hc, { name, cwd: dir, message: `任務說明在 ${dir}/TASK.md，現在開始。`, run: (m) => ["run", "--bg", "--outlive-parent", "--name", name, "--cwd", dir, launcher, m], first: "run" });
+			} catch (e) {
+				if (!(e instanceof StartError) || !e.result) throw e;
+				return text(`已建立任務 ${id}（${dir}），但啟動${who}失敗：${e.result.stdout}`);
+			}
 			return text(`已開始任務 ${id}「${r.title}」：${who} ${r.owner} 在 ${dir} 工作${isAdmin ? "，每個變更都會請使用者核准" : ""}，交付時會回報。`);
 		},
 	});
