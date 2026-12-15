@@ -4,7 +4,7 @@
  * here, the same as before the core held none. No pi imports: bin/pi-atrium runs it with plain node.
  */
 import type { FlowMessage, StageNameMessage } from "../../packages/provenflow/src/flow/messages.ts";
-import type { Status } from "../../packages/provenflow/src/flow/requirement.ts";
+import type { BlockedOn, Status } from "../../packages/provenflow/src/flow/requirement.ts";
 import type { StageType } from "../../packages/provenflow/src/flow/stages.ts";
 
 export const STATUS_LABEL: Record<Status, string> = {
@@ -20,6 +20,22 @@ export const STATUS_LABEL: Record<Status, string> = {
 	killed: "已殺掉",
 	cancelled: "已取消",
 };
+
+/** Why a blocked requirement needs the person, when it is more than a plain decision. */
+function blockedWhy(b: BlockedOn): string {
+	if (b.reason === "permission") return `等你處理權限確認${b.terminal ? `：${b.terminal}` : ""}`;
+	if (b.reason !== "dependency" || !b.waitsOn) return `原因：${b.reason}`;
+	return b.waitsOnStatus ? `等的 ${b.waitsOn} ${STATUS_LABEL[b.waitsOnStatus]}，不會完成` : `等的 ${b.waitsOn} 不在看板上`;
+}
+
+/** Waiting on another requirement, nothing for the person to do: which one and where it is. */
+const heldBy = (b: BlockedOn) => (b.waitsOnStatus === "done" ? `等的 ${b.waitsOn} 已完成，可以繼續` : `等 ${b.waitsOn}（${STATUS_LABEL[b.waitsOnStatus!]}）`);
+
+/** A blocked requirement by its reason. A plain decision (and a board file with no reason) reads as STATUS_LABEL.blocked. */
+function blockedLabel(b: BlockedOn): string {
+	if (!b.needsPerson) return `${heldBy(b)}，不需要你處理`;
+	return b.reason === "decision" ? STATUS_LABEL.blocked : `${STATUS_LABEL.blocked}（${blockedWhy(b)}）`;
+}
 
 const TYPE_LABEL: Record<StageType, string> = {
 	approve: "等你核准",
@@ -97,6 +113,10 @@ export function say(m: FlowMessage): string {
 			return `要先完成關卡「${stageName(m.stage)}」（${m.id}）：用 stage_done 完成它。`;
 		case "status":
 			return STATUS_LABEL[m.status];
+		case "status.blocked":
+			return blockedLabel(m);
+		case "attention.blocked":
+			return m.needsPerson ? `〔${blockedWhy(m)}〕${m.note}` : heldBy(m);
 		case "attention.verify":
 			return m.prs.map((p) => `${p.env} ${p.url}`).join("、");
 		case "attention.overdue":

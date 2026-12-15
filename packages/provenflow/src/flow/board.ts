@@ -42,12 +42,20 @@ export function awaitingPrs(reqs: Requirement[]): AwaitingPr[] {
 /**
  * The events one write makes, in this order: req.created, req.status, req.stage, pr.opened (each),
  * pr.verified (each), awaiting.changed (when `awaiting`, the new board-wide count and the limit, is given).
+ * req.status to "blocked" carries the reason when the requirement has one (reason, and terminal or waitsOn);
+ * it is also made when a requirement stays blocked and these change.
  */
 export function reqEvents(before: Requirement | undefined, after: Requirement, awaiting?: { count: number; limit: number | null }): NewEvent[] {
 	const out: NewEvent[] = [];
 	const ev = (type: string, fields: Record<string, unknown> = {}) => out.push({ type, project: after.project, id: after.id, ...fields });
 	if (!before) ev("req.created", { title: after.title, kind: after.type === "task" ? "task" : "requirement" });
-	if (before && before.status !== after.status) ev("req.status", { from: before.status, to: after.status, note: after.history.at(-1)?.note ?? "" });
+	const why = (r: Requirement): Record<string, string> => {
+		const b = r.status === "blocked" ? r.blocked : undefined;
+		return b ? { reason: b.reason, ...(b.terminal ? { terminal: b.terminal } : {}), ...(b.waitsOn ? { waitsOn: b.waitsOn } : {}) } : {};
+	};
+	if (before && (before.status !== after.status || JSON.stringify(why(before)) !== JSON.stringify(why(after)))) {
+		ev("req.status", { from: before.status, to: after.status, note: after.history.at(-1)?.note ?? "", ...why(after) });
+	}
 	if ((before?.stage?.id ?? null) !== (after.stage?.id ?? null)) {
 		ev("req.stage", { stage: after.stage ? { id: after.stage.id, name: after.stage.name, type: after.stage.type, who: after.stage.who } : null });
 	}

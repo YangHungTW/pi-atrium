@@ -4,7 +4,7 @@
  * that wording back as a `Say` where a stored or shown string is needed (a stage's name on the board,
  * a status label, an attention detail).
  */
-import type { Status } from "./requirement.ts";
+import type { BlockedOn, Status } from "./requirement.ts";
 import type { StageType } from "./stages.ts";
 
 /** A stage's name: its own label, else from its type and settings. */
@@ -49,6 +49,10 @@ export type FlowMessage =
 	| BlockedMessage
 	/** a requirement status, as the engine's statusLabel */
 	| { code: "status"; status: Status }
+	/** the label of a blocked requirement that has a reason */
+	| ({ code: "status.blocked" } & BlockedOn)
+	/** attention / on-hold detail of a blocked requirement whose reason is not a plain decision; note: its last note */
+	| ({ code: "attention.blocked"; note: string } & BlockedOn)
 	/** attention detail: the PRs that wait for verification */
 	| { code: "attention.verify"; prs: { env: string; url: string }[] }
 	/** attention detail: an experiment past its kill date */
@@ -86,6 +90,8 @@ const CODES: Record<FlowMessageCode, true> = {
 	"blocked.pr": true,
 	"blocked.stage": true,
 	status: true,
+	"status.blocked": true,
+	"attention.blocked": true,
 	"attention.verify": true,
 	"attention.overdue": true,
 };

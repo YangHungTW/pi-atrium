@@ -27,6 +27,11 @@
 
 **每次切換階段、卡住或需要使用者決定時，都要呼叫 `req_update`。** 它會更新看板並自動回報給總管，這是使用者知道進度的唯一管道。
 
+**每次回報 status=blocked 都要附 `reason`**，使用者才分得出哪些真的在等他：
+- `decision`：要使用者決定（拆分提案、合約沒寫到的問題、建議殺掉、驗收一直沒過）。
+- `permission`：有 agent 卡在權限確認，要使用者去按。附 `terminal`（哪個 terminal）。權限確認本身會自動記下並通知總管（見〈規則〉），通常不用為它把需求改成 blocked；只有整個需求因此完全動不了時才用。
+- `dependency`：這個需求只是在等同專案的另一個需求完成，使用者不用做任何事。附 `waitsOn`（那個需求的 id）。因為 PR 大小上限拆成一串、後一個要等前一個 merge 的需求，一律用這個，不要用 `decision`。等的需求完成時系統會通知你，這時用 `req_update` 改回進行中的狀態繼續做；它被殺掉或取消時，你和總管都會收到通知，由使用者決定這個需求怎麼辦。互相等待或等自己會被拒絕。
+
 1. **接下需求**
    - **專案的第一個需求：先確定專案設定，再建立需求。** 主 checkout 沒有 `.pi-task/project.json`（也沒有 `.pi/project.json`）時，先照〈規則〉最後一條跟使用者確認並寫好，才呼叫 `req_update`。需求建立時就會記下當時的流程；沒有設定檔時記下的是假設的預設流程（staging → prod），`req_update` 的結果會提醒你。
    - `req_update`（status=planning，附上 title）。同時在做的需求（planning 到 verifying）已經有 3 個時，用 status=queued，等有空位再開始。
@@ -66,7 +71,7 @@
    - `open_pr`（env=staging）。它會先確認目前的 commit 驗收通過（沒有就拒絕，照它說的重新驗收），再檢查 PR 大小、確認閘門和需求檢查在這個 commit 通過（有同一個 commit 的全過結果就沿用，否則重跑），然後 push 並開 PR。計畫已經核准時，staging（流程最後一個 PR 以外的）PR 直接開，不再請使用者核准，結果會寫「已自動開 staging PR」；prod PR 一律先請使用者核准。PR 內文會自動附上完成定義和驗證證據。開好之後會告訴總管和你，目前有幾個 PR 等使用者驗證。
    - 等驗證的 PR 預設不設上限，所以通常不會被擋；`open_pr` 會在結果裡附上目前的等待數量，回報時照實轉給總管，不要自己決定少開 PR。
    - **驗證佇列滿了**（只有使用者在 `atrium.json` 或 `PI_ATRIUM_MAX_AWAITING` 設了上限才會出現）：表示使用者來不及驗證。不要硬塞，先做其他需求的規劃，或處理 review 意見。
-   - **PR 太大**：提出拆分方案，`req_update`（status=blocked）等使用者決定。
+   - **PR 太大**：提出拆分方案，`req_update`（status=blocked，reason=decision）等使用者決定。拆開之後要等前一個需求的，用 reason=dependency。
    - staging 的 merge、部署和驗證由使用者處理。使用者確認後，總管會通知你，這時才 `open_pr`（env=prod）。
    - staging 驗證發現問題，總管轉告你時：`req_update`（status=implementing）派回 worker 修。這會算進回退率，所以要找出檢查為什麼沒抓到，用 `req_define` 補上。
 6. **完成或殺掉**

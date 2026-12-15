@@ -15,7 +15,7 @@
  *
  * Tools
  *   task_start   (dispatcher)  create the folder and brief, start an assistant (or the admin) in herdr
- *   task_update  (assistant)   progress, blocked, delivered (needs RESULT.md); reports to the dispatcher
+ *   task_update  (assistant)   progress, blocked (with the reason: lib/blocked.ts), delivered (needs RESULT.md); reports to the dispatcher
  *   task_accept  (dispatcher)  the person accepted the delivery: done. In engine mode (PI_ATRIUM_ENGINE=1) the
  *                              person says so through the front end: an accept confirm (lib/ask-bridge.ts) it answers
  * Killing a task uses req_kill with project "_tasks".
@@ -24,7 +24,8 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { ID_RE, isOpen, readReq, type Requirement, STATUS_LABEL, type Status, writeReq } from "./lib/board-store.ts";
+import { ID_RE, isOpen, readReq, type Requirement, STATUS_LABEL, type Status, statusText, writeReq } from "./lib/board-store.ts";
+import { blockFor, REASON_HELP, releaseWaiters } from "./lib/blocked.ts";
 import { appendLedger, clock, getRole, isWithin, TASKS_PROJECT, TASKS_ROOT } from "./lib/common.ts";
 import { confirmVia } from "./lib/ask-bridge.ts";
 import { adminEnabled, engineMode } from "./lib/config.ts";
@@ -97,11 +98,14 @@ export default function tasks(pi: ExtensionAPI) {
 		name: "task_update",
 		label: "Task update",
 		description:
-			"Report progress on your task to the dispatcher (and the board). status: implementing (working; say what you are on), blocked (need the person: a decision, access, a missing file), delivered (done: RESULT.md must exist in the task folder), cancelled (not needed after all). Call it whenever something changes for the person.",
+			"Report progress on your task to the dispatcher (and the board). status: implementing (working; say what you are on), blocked (always with reason: decision when you need the person, e.g. a choice, access, a missing file; see reason), delivered (done: RESULT.md must exist in the task folder), cancelled (not needed after all). Call it whenever something changes for the person.",
 		parameters: Type.Object({
 			status: Type.String({ description: `One of: ${TASK_STATUSES.join(", ")}` }),
 			note: Type.String({ description: "One or two lines for the person" }),
 			id: Type.Optional(Type.String({ description: "Task id (default: this task folder)" })),
+			reason: Type.Optional(Type.String({ description: `With status=blocked, why. ${REASON_HELP.replaceAll("requirement", "task").replace("of this project ", "")}` })),
+			terminal: Type.Optional(Type.String({ description: "reason=permission: the terminal waiting at the permission dialog (default: yours)" })),
+			waitsOn: Type.Optional(Type.String({ description: "reason=dependency: the id of the task it waits for" })),
 		}),
 		async execute(_id, p, _signal, _onUpdate, ctx) {
 			if (role !== "assistant" && role !== "admin" && role !== "solo") return text("只有任務的助理或管理員能更新任務。");
@@ -115,6 +119,9 @@ export default function tasks(pi: ExtensionAPI) {
 			if (status === "delivered" && !existsSync(join(r.worktree ?? r.projectPath, "RESULT.md"))) {
 				return text("交付前要在任務資料夾寫 RESULT.md：結論、成果檔案、怎麼驗證的、還有什麼不確定。");
 			}
+			const why = status === "blocked" ? blockFor(r, p) : undefined;
+			if (why && "error" in why) return text(why.error);
+			if (why) r.blocked = why.blocked;
 			if (r.status === "delivered" && status === "implementing") r.rework = (r.rework ?? 0) + 1;
 			const now = clock().toISOString();
 			r.status = status;
@@ -123,8 +130,9 @@ export default function tasks(pi: ExtensionAPI) {
 			writeReq(r);
 			appendLedger({ type: "task", id: r.id, status });
 			const where = status === "delivered" ? `成果在 ${r.worktree}（先看 RESULT.md）。` : "";
-			const sent = reportToDispatcher(pi, `[任務] ${r.id}「${r.title}」：${STATUS_LABEL[status]}。${p.note}${where}`);
-			return text(`已更新任務 ${r.id} → ${STATUS_LABEL[status]}。${sent}`);
+			const sent = reportToDispatcher(pi, `[任務] ${r.id}「${r.title}」：${statusText(r)}。${p.note}${where}`);
+			const freed = releaseWaiters(r, role, (cmd, args, opts) => pi.exec(cmd, args, opts));
+			return text(`已更新任務 ${r.id} → ${statusText(r)}。${sent}${freed ? `\n${freed}` : ""}`);
 		},
 	});
 
@@ -154,7 +162,8 @@ export default function tasks(pi: ExtensionAPI) {
 			writeReq(r);
 			appendLedger({ type: "task", id: r.id, status: "done" });
 			const sent = hcSend(pi, r.owner, "使用者已經收下這個任務，可以結束了。");
-			return text(`已收下任務 ${r.id}。${sent}助理的 terminal 可以用 hc kill a-${r.id}; hc rm a-${r.id} 清掉。`);
+			const freed = releaseWaiters(r, role, (cmd, args, opts) => pi.exec(cmd, args, opts));
+			return text(`已收下任務 ${r.id}。${sent}${freed ? `（${freed}）` : ""}助理的 terminal 可以用 hc kill a-${r.id}; hc rm a-${r.id} 清掉。`);
 		},
 	});
 }

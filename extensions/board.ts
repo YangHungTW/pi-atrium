@@ -6,7 +6,8 @@
  * Tools
  *   projects_list  (dispatcher)  git repos under PI_ATRIUM_PROJECTS_ROOT, with a short description
  *   board          (everyone)    list requirements across projects
- *   req_update     (owner)       create a requirement / change its status; reports to the dispatcher
+ *   req_update     (owner)       create a requirement / change its status (blocked: with the reason, lib/blocked.ts);
+ *                                reports to the dispatcher
  *   req_define     (owner)       the contract: goal, guardrails, definition of done, checks, real constraints
  *   req_worktree   (owner)       the requirement's worktree, in herdr's worktree folder
  *   req_realign    (owner)       move a requirement onto the project's flow after the flow changed
@@ -55,8 +56,10 @@ import {
 	STATUSES,
 	recordEvidence,
 	type Status,
+	statusText,
 	writeReq,
 } from "./lib/board-store.ts";
+import { blockFor, REASON_HELP, releaseWaiters } from "./lib/blocked.ts";
 import { config, engineMode } from "./lib/config.ts";
 import { checkoutOf, installMainGuard } from "./lib/main-checkout.ts";
 import type { ConfirmKind } from "../packages/provenflow/src/types.ts";
@@ -284,7 +287,7 @@ export default function board(pi: ExtensionAPI) {
 		name: "board",
 		label: "Board",
 		description:
-			"List requirements across projects with their stage, PR links and verification evidence. view=attention lists only what waits for the person (plans to approve, blocked work, PRs to verify, experiments past their kill date) — start with that.",
+			"List requirements across projects with their stage, PR links and verification evidence. view=attention lists only what waits for the person (plans to approve, blocked work, PRs to verify, experiments past their kill date) — start with that. Its last group, requirements that only wait for another requirement, needs nothing from the person.",
 		parameters: Type.Object({
 			project: Type.Optional(Type.String({ description: "Project name (as in projects_list)" })),
 			view: Type.Optional(Type.String({ description: "attention (what waits for the person), open (default) or all" })),
@@ -302,13 +305,16 @@ export default function board(pi: ExtensionAPI) {
 		name: "req_update",
 		label: "Requirement update",
 		description:
-			"Create a requirement in this project or move it to a new status, with a one-line note. Every call is reported to the dispatcher, so call it at every stage change, when blocked, and when you need a decision. Statuses: queued (accepted, waiting for a free slot), planning, plan_review (needs req_define first; wait for the person's approval), implementing, verifying, in_pr (open_pr sets this), blocked, done (only after the last environment's PR is merged), cancelled (duplicate / no longer needed). Killing is the person's decision: ask for it with status=blocked; the dispatcher records it with req_kill.",
+			"Create a requirement in this project or move it to a new status, with a one-line note. Every call is reported to the dispatcher, so call it at every stage change, when blocked, and when you need a decision. Statuses: queued (accepted, waiting for a free slot), planning, plan_review (needs req_define first; wait for the person's approval), implementing, verifying, in_pr (open_pr sets this), blocked (always with reason: decision, permission or dependency, see reason), done (only after the last environment's PR is merged), cancelled (duplicate / no longer needed). Killing is the person's decision: ask for it with status=blocked, reason=decision; the dispatcher records it with req_kill.",
 		parameters: Type.Object({
 			id: Type.String({ description: "Requirement id, lowercase, e.g. 20261204-coupon-expiry" }),
 			status: Type.String({ description: `One of: ${STATUSES.join(", ")}` }),
 			note: Type.String({ description: "One or two lines for the person: what happened, what is needed" }),
 			title: Type.Optional(Type.String({ description: "Required when creating the requirement" })),
 			worktree: Type.Optional(Type.String({ description: "The requirement's worktree path, once created" })),
+			reason: Type.Optional(Type.String({ description: `With status=blocked, why. ${REASON_HELP}` })),
+			terminal: Type.Optional(Type.String({ description: "reason=permission: the terminal (agent name, e.g. w-<id>) waiting at the permission dialog" })),
+			waitsOn: Type.Optional(Type.String({ description: "reason=dependency: the id of the requirement of this project it waits for" })),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (role !== "owner" && role !== "solo") return text("只有專案負責人能更新需求。");
@@ -387,6 +393,10 @@ export default function board(pi: ExtensionAPI) {
 					return text(`還不能標記完成，還有這些關卡：\n${left.map((s) => `- ${s.type === "pr" ? `${s.name} 的 PR 還沒開` : stageName(s)}`).join("\n")}`);
 				}
 			}
+			// why it is blocked (lib/blocked.ts); writeReq drops it once the requirement moves on
+			const why = status === "blocked" ? blockFor(r, params) : undefined;
+			if (why && "error" in why) return text(why.error);
+			if (why) r.blocked = why.blocked;
 			if (params.title) r.title = params.title;
 			if (params.worktree) r.worktree = absPath(ctx.cwd, params.worktree);
 			// work going back after a PR was opened, or after done, is the slop signal
@@ -407,8 +417,10 @@ export default function board(pi: ExtensionAPI) {
 			}
 			writeReq(r);
 			appendLedger({ type: "req", project: r.project, id: r.id, status: r.status });
-			const sent = reportToDispatcher(pi, `[${r.project}] ${r.id}「${r.title}」：${STATUS_LABEL[r.status]}。${params.note}${cmds}`);
-			return text(`已更新 ${r.project}/${r.id} → ${STATUS_LABEL[r.status]}。${sent}${flowNote}`);
+			const sent = reportToDispatcher(pi, `[${r.project}] ${r.id}「${r.title}」：${statusText(r)}。${params.note}${cmds}`);
+			// requirements that waited on this one (lib/blocked.ts): their owner is this one
+			const freed = releaseWaiters(r, role, exec, true);
+			return text(`已更新 ${r.project}/${r.id} → ${statusText(r)}。${sent}${flowNote}${freed ? `\n${freed}` : ""}`);
 		},
 	});
 
@@ -792,7 +804,8 @@ export default function board(pi: ExtensionAPI) {
 			recordKillDecision(r, params.reason, ok);
 			if (!ok) return text("使用者沒有確認殺掉。");
 			const sent = applyKill(r, params.reason, role, (to, msg) => hcSend(pi, to, msg));
-			return text(`已殺掉 ${r.project}/${r.id}。${sent}`);
+			const freed = releaseWaiters(r, role, exec);
+			return text(`已殺掉 ${r.project}/${r.id}。${sent}${freed ? `\n${freed}` : ""}`);
 		},
 	});
 

@@ -5,7 +5,7 @@
  */
 import { awaitingPerson, type DaysLeft, overdueExperiment } from "./board.ts";
 import type { Say } from "./messages.ts";
-import { isOpen, type PrInfo, type Requirement, type Spec, type Status } from "./requirement.ts";
+import { type BlockedOn, blockedOn, finderIn, isOpen, type PrInfo, type Requirement, type Spec, type Status } from "./requirement.ts";
 
 export interface EngineStage {
 	id: string;
@@ -46,6 +46,8 @@ export interface EngineRequirement {
 	evidence: { at: string; commit: string; gate: boolean; reqChecks?: { passed: number; total: number } } | null;
 	killed: { at: string; reason: string } | null;
 	rework: number;
+	/** Only while status is "blocked": why, and whether the person has anything to do. */
+	blocked?: BlockedOn;
 }
 
 export type AttentionKind = "verify" | "overdue_experiment" | "accept" | "approve" | "plan_review" | "blocked";
@@ -62,12 +64,34 @@ export interface Attention {
 	items: AttentionItem[];
 }
 
+/** A requirement that only waits for another one: nothing for the person to do. */
+export interface OnHoldItem extends AttentionItem {
+	waitsOn: string;
+	waitsOnStatus: Status;
+}
+
+const lastNote = (r: Requirement) => r.history.at(-1)?.note ?? "";
+
+/**
+ * Blocked requirements that wait on another requirement and not on the person (blockedOn), with that
+ * requirement's status now. `reqs`: the whole board (closed ones too), so the other one is found.
+ */
+export function onHold(reqs: Requirement[], say: Say): OnHoldItem[] {
+	return reqs.flatMap((r) => {
+		const b = blockedOn(r, finderIn(reqs, r.project));
+		if (!b || b.needsPerson) return [];
+		const detail = say({ code: "attention.blocked", note: lastNote(r), ...b });
+		return [{ project: r.project, id: r.id, title: r.title, detail, waitsOn: b.waitsOn!, waitsOnStatus: b.waitsOnStatus! }];
+	});
+}
+
 /** A flow as a requirement records it (Requirement.flow), or as the host derives it from the project. */
 export type FlowSnapshot = { id: string; kind: string; name: string }[];
 
 /**
  * What waits for the person, most urgent first: verification is the bottleneck. Only kinds with items.
  * `daysLeft` (the host's calendar) decides which experiments are past their kill date; `say` words the details.
+ * blocked lists only what needs the person: a requirement that waits on another one is in onHold instead.
  */
 export function attention(reqs: Requirement[], daysLeft: DaysLeft, say: Say): Attention[] {
 	const open = reqs.filter(isOpen);
@@ -92,7 +116,15 @@ export function attention(reqs: Requirement[], daysLeft: DaysLeft, say: Say): At
 			kind: "plan_review",
 			items: open.filter((r) => r.status === "plan_review" && r.stage?.type !== "approve").map((r) => item(r, r.spec?.goal ?? "")),
 		},
-		{ kind: "blocked", items: open.filter((r) => r.status === "blocked").map((r) => item(r, r.history.at(-1)?.note ?? "")) },
+		{
+			kind: "blocked",
+			items: open.flatMap((r) => {
+				const b = blockedOn(r, finderIn(reqs, r.project));
+				if (!b?.needsPerson) return [];
+				// a plain decision (or no reason, as before reasons): the note as it is
+				return [item(r, b.reason === "decision" ? lastNote(r) : say({ code: "attention.blocked", note: lastNote(r), ...b }))];
+			}),
+		},
 	];
 	return all.filter((a) => a.items.length);
 }
@@ -122,16 +154,25 @@ export function stageIndex(r: Requirement, stages: EngineStage[]): number | null
 	return i < 0 ? stages.length : i;
 }
 
-/** The board file as the protocol shows it: every field present, internal ones left out. `say` words statusLabel. */
-export function toEngineRequirement(r: Requirement, projectFlow: () => FlowSnapshot | undefined, say: Say): EngineRequirement {
+/**
+ * The board file as the protocol shows it: every field present (but `blocked`, there only while it is
+ * blocked), internal ones left out. `say` words statusLabel. `find` looks up the requirement a blocked one waits on (same project); without it none is found.
+ */
+export function toEngineRequirement(
+	r: Requirement,
+	projectFlow: () => FlowSnapshot | undefined,
+	say: Say,
+	find: (id: string) => Requirement | undefined = () => undefined,
+): EngineRequirement {
 	const stages = engineStages(r, projectFlow);
+	const blocked = blockedOn(r, find);
 	return {
 		project: r.project,
 		id: r.id,
 		kind: r.type === "task" ? "task" : "requirement",
 		title: r.title,
 		status: r.status,
-		statusLabel: say({ code: "status", status: r.status }),
+		statusLabel: blocked && r.blocked ? say({ code: "status.blocked", ...blocked }) : say({ code: "status", status: r.status }),
 		open: isOpen(r),
 		branch: r.branch,
 		worktree: r.worktree ?? null,
@@ -153,5 +194,6 @@ export function toEngineRequirement(r: Requirement, projectFlow: () => FlowSnaps
 			: null,
 		killed: r.killed ?? null,
 		rework: r.rework ?? 0,
+		...(blocked ? { blocked } : {}),
 	};
 }
