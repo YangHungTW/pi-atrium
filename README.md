@@ -217,7 +217,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 選配：在 `atrium.json` 設 `"herdr": { "layout": "<名稱>" }`（或 `PI_ATRIUM_HERDR_LAYOUT`），總管每次啟動時就會把 Herdr App 切到那個 layout。切換失敗（App 沒開、沒有這個 layout）只會顯示提醒，不影響工作；之後你在 App 裡怎麼換都可以。
 
-**開發一定在需求的 worktree**：負責人用 `req_worktree` 建 `req/<id>` 的 worktree，`worker_start` 讓 worker 在那裡改、commit，`reviewer_start` 讓 reviewer 檢查。總管和負責人都沒有 bash；任何角色寫主 checkout 都會被 permission-gate 擋下（負責人自己的 `.pi-task/` 除外）；worker 和 reviewer 不在需求的 worktree 就不啟動。`req_worktree` 會在專案的 repo 裝 pre-commit hook（`.git/hooks/pre-commit`），在主 checkout 的 main、master 或預設分支上 commit 會被拒絕：
+**開發一定在需求的 worktree**：負責人用 `req_worktree` 建 `req/<id>` 的 worktree，`worker_start` 讓 worker 在那裡改、commit，`reviewer_start` 讓 reviewer 檢查。總管和負責人都沒有 bash；任何角色寫主 checkout 都會被 permission-gate 擋下（負責人自己的 `.pi-task/` 除外；bash 指令裡只是讀主 checkout 的檔案不算，例如 `cat <主 checkout>/.pi-task/req/<id>/REQ.md; git status; ls`，同一行有 `git -C <主 checkout> …`、`cd <主 checkout>`、`cp`、導向進去的照擋）；worker 和 reviewer 不在需求的 worktree 就不啟動。`req_worktree` 會在專案的 repo 裝 pre-commit hook（`.git/hooks/pre-commit`），在主 checkout 的 main、master 或預設分支上 commit 會被拒絕：
 
 - 你自己真的要在主 checkout 的 main 上 commit：`PI_ATRIUM_ALLOW_MAIN_COMMIT=1 git commit …`。
 - 原本就有 pre-commit hook 時，它會改名為 `pre-commit.pi-atrium-chained`，pi-atrium 的 hook 檢查完會接著執行它，內容不變。
@@ -462,13 +462,20 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 | --- | --- |
 | 刪除與覆寫 | `rm -r`、`git reset --hard`、`git clean -f`、`git branch -D` |
 | 對外動作 | `git push`、`gh pr merge`、`gh api -X POST`、`gh gist` |
-| 機密 | `.env`、`config/master.key`、`rails credentials:show`、`~/.aws`、`~/.ssh`、`printenv`、Keychain |
+| 機密 | `.env`、`config/master.key`、`rails credentials:show`、`~/.aws`、`~/.ssh`、Keychain；別的程式的 `printenv`（`docker compose run web printenv`）。bash 工具自己的 `env`、`env \| …`、`printenv [名稱]` 不問，見下面 |
 | 雲端與基礎設施 | `aws`（`sts get-caller-identity` 除外）、`gcloud`、`az`、`kubectl apply/delete`、`terraform apply` |
 | 資料外傳 | `curl -d/-F/-T/-X POST`、`scp`、`rsync` 到遠端、`nc`、`ngrok` |
 | 其他機器 | `ssh`、`hc run/exec --on`、`hc machine add` |
 | production | `RAILS_ENV=production`、`kamal deploy`、破壞性資料庫指令 |
 | 代為核准 | `hc keys`、`hc send --force` |
 | 改安全機制本身 | 改 `~/.pi/atrium`、`~/.pi/agent`、核准紀錄、需求看板、確認紀錄（`flow/`）、herdr 設定、`pi install/remove`（全域設定只有管理員能改，而且每次都要你核准） |
+
+兩種寫法不算命中：
+
+- **導向 `/dev/null` 或檔案描述元不算寫入**：`ls ~/.pi/atrium 2>/dev/null`、`cat ~/.config/herdr-app/layouts/main.json 2>&1 | head` 只是讀，不問。`>` 後面是其他東西（路徑、變數、`/dev/null` 後面還接字）照舊算寫入：`cmd 2> ~/.pi/atrium.json`、`cmd &> ~/.pi/board/x`、`cp a ~/.pi/atrium/x 2>/dev/null` 都照問。
+- **列出環境變數**：bash 工具只拿得到清單裡的環境變數（見〈agent 執行的指令只拿得到清單裡的環境變數〉），所以單獨的 `env`、`env | …`、直接執行的 `printenv [名稱…]` 不問，ledger 記 `auto-allowed`、`by: "context"`、原因 `secrets:env-listing`。條件是這個 session 的 bash 工具確實是 `extensions/shell-env.ts` 註冊的那個（確認閘每次都查；所有角色、引擎模式和非引擎模式都是）；不是的話（只載入確認閘、別的 extension 換掉了 bash）照舊問。旁邊有機密檔（`env | grep X; cat .env`）、印的是別的程式的環境（`docker … printenv`、`ssh host printenv`、`echo printenv | sh`）、有導向、`$(…)` 或 here-document，都照舊問。
+
+確認閘問或擋 bash 指令時，ledger 除了 `detail`（指令前 300 字）還會記 `match`：規則實際比對到的那一段（最多 120 字；`git push`、引擎寫入指令這類不是 regex 的規則沒有），誤判時可以直接看出是哪幾個字命中。
 
 **直接擋下、不跳確認的**（不管有沒有引擎模式，你核准也不行；ledger 記 `decision: "blocked"`）：
 
@@ -514,14 +521,15 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 
 #### worktree 裡的日常動作
 
-上面的規則只看指令字串，所以 Rails + Docker 專案的日常動作也會一直問。指令在**需求的 worktree**（linked worktree，不是主 checkout）裡執行時，下面四種命中會再讀一次，確定是日常動作就不問，ledger 記 `decision: "auto-allowed"`、`by: "context"` 和原因（`extensions/lib/routine.ts`）：
+上面的規則只看指令字串，所以 Rails + Docker 專案的日常動作也會一直問。指令在**需求的 worktree**（linked worktree，不是主 checkout）裡執行時，下面四條規則的命中會再讀一次，確定是日常動作就不問，ledger 記 `decision: "auto-allowed"`、`by: "context"` 和原因（`extensions/lib/routine.ts`）：
 
 | 規則 | 不問的情況（原因） | 照樣會問的例子 |
 | --- | --- | --- |
-| `rm-recursive` | 每個 `rm -r`（或 `git rm -r`）都是直接執行，目標都是相對路徑，跟著 symlink 走之後還在 worktree 裡，而且不是 worktree 本身、`.git`、`.pi-task`（`rm-in-worktree`） | `rm -rf .`、`rm -rf *`、`rm -rf ../shop`、`rm -rf ~/x`、指向外面的連結、`xargs rm -rf`、`bash -c "rm -rf …"` |
+| `rm-recursive` | 每個 `rm -r`（或 `git rm -r`）都是直接執行，目標跟著 symlink 走之後還在 worktree 裡，而且不是 worktree 本身、`.git` 或 `.pi-task` 本身（`.pi-task/` 裡面的資料夾是暫存，可以刪，例如 `rm -rf .pi-task/tmp/x`）（`rm-in-worktree`）；或目標是絕對路徑，跟著 symlink 走之後在 `/tmp` 或 `$TMPDIR` 底下至少一層（`rm -rf /tmp/rv-home`；`$TMPDIR` 包住家目錄或 worktree 時不算）（`rm-in-tmp`） | `rm -rf .`、`rm -rf *`、`rm -rf ../shop`、`rm -rf ~/x`、`rm -rf .pi-task`、`rm -rf /tmp`、`rm -rf /tmp/*`、`rm -rf /tmp/..`、`rm -rf $TMPDIR/x`（變數）、指向外面的連結、`xargs rm -rf`、`bash -c "rm -rf …"` |
+| `rm-recursive` | `rm -rf` 只是搜尋程式（`grep`、`egrep`、`fgrep`、`rg`、`ag`、`ack`）要找的字，例如 `grep -n 'ATRIUM_HOME\|rm -rf' uninstall.sh`，而且整行沒有會把文字當指令執行的東西（shell、`eval`、`xargs`、`source`、`find`、`$(…)`、反引號…），搜尋結果也沒有導向檔案（`rm-in-worktree`） | `echo "rm -rf x" \| sh`、`grep -l foo \| xargs rm -rf`、`grep 'rm -rf' a \| sh`、`bash -c "rm -rf x"`、`rg --pre 'rm -rf x' foo`、同一行另外有真的 `rm -rf ../x` |
 | `db-destructive` | 每個 `db:` 任務都帶 `RAILS_ENV=test`（或 `RACK_ENV=test`，也可以是 `docker compose run -e RAILS_ENV=test …`、`bash -c "RAILS_ENV=test …"`），旁邊沒有別的 `RAILS_ENV`、`RACK_ENV`、`DATABASE_URL`（`test-db`） | 沒寫環境的 `bin/rails db:reset`、`DROP TABLE`、`TRUNCATE TABLE` |
 | `exfiltration` | 只有 `curl`，而且每個網址都在本機：`localhost`、`127.x`、`::1`、`0.0.0.0`、`*.localhost`、`host.docker.internal`，或 worktree 裡 compose 檔的服務名稱（`local-post`） | 任何外部網址、`--resolve`、`--connect-to`、`-x`（proxy）、`-K`、`-L`、網址帶帳密、前面設 `https_proxy=`、`scp`、`wget` |
-| `secrets` | 唯一提到的機密是 docker（compose）`--env-file` 的值，而且是 `.env` 檔（compose 本來就會自己讀 `.env`）（`compose-env-file`） | `cat .env`、`cp ../shop/.env .`、`source .env`、`--env-file .env run web cat .env`、`printenv` |
+| `secrets` | 唯一提到的機密是 docker（compose）`--env-file` 的值，而且是 `.env` 檔（compose 本來就會自己讀 `.env`）（`compose-env-file`） | `cat .env`、`cp ../shop/.env .`、`source .env`、`--env-file .env run web cat .env`、`--env-file .env run web printenv` |
 
 指令裡有 `cd`、`pushd`，或命中的地方拆不到單一個指令上，都照舊問。其他規則（`git push`、production、`sudo`、引擎、改安全機制…）不會因為在 worktree 裡就不問。
 
@@ -722,7 +730,7 @@ npm run lint:sh    # 需要 shellcheck
 | `worktree-only` | 開發一定在需求的 worktree：負責人沒有 bash，`worker_start`、`reviewer_start` 的 cwd 取自看板；worker、reviewer 在主 checkout 或不對的分支上拒絕啟動；write、edit、bash 寫主 checkout 被擋（大小寫、symlink、`git -C`、`cd`），繞過 hook 的寫法被擋，舊規則照樣命中；pre-commit hook 擋 main 上的 commit、`PI_ATRIUM_ALLOW_MAIN_COMMIT=1` 可以過、既有的 hook 保留並照樣執行、`core.hooksPath` 不裝；端到端：變更只在 `req/<id>`，main 的 HEAD 和工作目錄不變；引擎模式記下沙箱外建好的 worktree |
 | `routine` | worktree 裡的日常動作不問：`rm -r` 在 worktree 裡、`RAILS_ENV=test` 的 `db:` 任務、`curl` 打本機或 compose 服務、docker 的 `--env-file .env` 直接放行（ledger 記 `auto-allowed`、`by: "context"`）；超出的寫法（`rm -rf .`、`..`、指向外面的連結、`cd`、沒寫環境、`DATABASE_URL`、SQL、外部網址、`--resolve`、proxy、`cat .env`…）照舊問；主 checkout 沒有這個放行；`allowCommands` 的比對（`*` 蓋不到接在後面的指令）、要先核准整份清單、改了再問、蓋不掉 `git push`；全域的 `allowCommands`（`atrium.json`）：蓋不掉機密檔和專案清單蓋不掉的、預設清單每條都有理由、都會被問、沒有 `*`，沒核准時照舊擋、核准後放行並記 `by: "global-allow"`、清單改了再問；`req_worktree` 依 `worktreeFiles` 複製 `.env`、連結 `node_modules`，不放追蹤中的檔案、連到主 checkout 外的檔案、已經有的檔案 |
 | `orphans` | 測試不留下孤兒程序：跑一個只有假 lane 的縮小版 `test/run.sh`（`PIKIT_RUN_LANES`，不安裝；兩條 lane 各留下子程序、不理 TERM 的 shell 和 sleep），送 TERM 後 3 秒內 lane 的程序都不在，接著它自己的 process group 也全部結束（每 100 ms 看一次，等事件、不等固定秒數）、exit 143、暫存資料夾刪掉；啟動它的程序被殺掉時（像 alarm 殺掉 npm）也一樣。只看、只送訊號給測試自己開的 group |
-| `shell-env` | 子程序的環境變數白名單：環境裡有假的 `AWS_SECRET_ACCESS_KEY`、`AWS_PROFILE`、`ANTHROPIC_API_KEY`、`GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`、`PI_ATRIUM_ENGINE_TOKEN` 等，真實 session 的 bash 工具和 `!` 指令執行 `env`、`printenv`、`node -e process.env`、`sh -c env`，兩種模式的輸出都沒有這些值；清單裡的（`LANG`、`HOME`、`PI_ATRIUM_*`、`PI_SESSION_ID`）和 `atrium.json` 加的（名稱、`前綴*`）照常傳入，沒列的拿掉；你自己的 git 設定照常、含憑證的那筆拿掉；確認閘照舊問；引擎模式的第二層（`GIT_CONFIG_*`）仍在，bash 工具和 `!` 推到 bare repo 都失敗、ref 不變；非引擎模式 `git push` 照舊問，同意才推；`shellEnv.allow` 和 `PI_ATRIUM_SHELL_ENV_ALLOW` 生效，含 KEY、TOKEN、SECRET、PASSWORD、CREDENTIAL、AUTH 或 `AWS_*`、`A*` 的名稱被拒絕並指出名稱 |
+| `shell-env` | 子程序的環境變數白名單：環境裡有假的 `AWS_SECRET_ACCESS_KEY`、`AWS_PROFILE`、`ANTHROPIC_API_KEY`、`GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`、`PI_ATRIUM_ENGINE_TOKEN` 等，真實 session 的 bash 工具和 `!` 指令執行 `env`、`printenv`、`node -e process.env`、`sh -c env`，兩種模式的輸出都沒有這些值；清單裡的（`LANG`、`HOME`、`PI_ATRIUM_*`、`PI_SESSION_ID`）和 `atrium.json` 加的（名稱、`前綴*`）照常傳入，沒列的拿掉；你自己的 git 設定照常、含憑證的那筆拿掉；`env`、`printenv` 不問（bash 工具不是 shell-env 的就照問）；引擎模式的第二層（`GIT_CONFIG_*`）仍在，bash 工具和 `!` 推到 bare repo 都失敗、ref 不變；非引擎模式 `git push` 照舊問，同意才推；`shellEnv.allow` 和 `PI_ATRIUM_SHELL_ENV_ALLOW` 生效，含 KEY、TOKEN、SECRET、PASSWORD、CREDENTIAL、AUTH 或 `AWS_*`、`A*` 的名稱被拒絕並指出名稱 |
 | `engine-guard` | 直接擋下、不跳確認的規則（S4b）：引擎介面的寫入指令（`decide`、`answer`、`dispatch`、`report`、`engine pair`）直接執行、各種路徑、`node engine-cli.ts`、`bash -c`、`xargs`、`env` 等包裝共 27 種，在引擎模式和非引擎模式都擋下、ledger 記 blocked，唯讀指令照常；字面寫出 `engine-auth` 的 shell 讀寫刪，和 read、grep、find、ls、write、edit 碰 `engine-auth/` 都擋下；非引擎模式 `git push` 照舊問，引擎模式直接擋，字面上有 `pushurl`、`pushInsteadOf`、`GIT_CONFIG` 的指令也擋；`PI_ATRIUM_ENGINE=1` 時管理員和總管關閉；引擎模式的真實 session 裡，規則擋不到的 `g=git; $g push` 推到 bare remote（遠端名稱、路徑、`file://`）都失敗而且 ref 不變，fetch 照常，`open_pr` 照樣推得出去、PR 開得成；工具碰 token 雜湊檔換個名字也擋（S4b f1）：真的 `dd → DATA` symlink 之後、`ENGINE-AUTH` 等大小寫變體、從專案寫的 `../../data/engine-auth` 的 read、write、edit、grep、find、ls 共 19 種，兩種模式都直接擋、不跳確認（asked=[]）、雜湊檔不變；`ln -s ../shared x`、`git config user.email x`、`git remote set-url origin y` 兩種模式都不擋也不問 |
 | `sandbox` | 引擎模式的沙箱（macOS，真的 `sandbox-exec`；不是 macOS 時 SKIP）：用暫存的 HOME、假的 token、假的憑證、本機 bare repo 和假的 hub、herdr、ssh-agent，在沙箱裡用 bash 試 31 種換掉或讀取 token 雜湊檔、偽造回答來源（`engine-decisions/`）的寫法（直接寫、附加、`cp`、`mv`、symlink、hardlink、萬用字元、大小寫變體、搬出去改完搬回、用 pi-atrium 自己的程式寫…）、14 種推送（`GIT_SSH`、`core.sshCommand`、`send-pack`、改 `.git/config`、寫 `.git/hooks`、改 worktree 指標…）、6 種讀其他程序和系統服務（`ps -E`、`launchctl getenv`、`launchctl submit`、鑰匙圈、LaunchServices、`proc_pidpath`）、4 種連線（herdr 類 socket、ssh-agent、hub 的埠），全部失敗而且檔案和 ref 不變；其中 23 種代表性的寫法不在沙箱時會成功（證明測試真的試得出來）；沙箱裡等著回答的 pi 工具，不接受沙箱裡寫進 `flow/` 的偽造回答（連同 ledger 的 `engine-decision`、`ask-dialog`），接受 atrium 在沙箱外用正確 token 的 `answer`（錯的 token 回 7、不留來源）；`KERN_PROCARGS2` 這個已知缺口仍讀得到；日常工作（`npm ci`、provenflow 測試、`git status`、`commit`、改檔案）照常；profile 的每一條規則拿掉一次，每次都有攻擊成功；啟動腳本：引擎模式在沙箱裡、非引擎模式參數不變、atrium.env 裡的 `PI_ATRIUM_ENGINE` 不算、沒有或套不上沙箱時 exit 10 和符合 schema 的 `sandbox_unavailable`、pi 在沙箱裡離線啟動；只放行 localhost 的網路寫法下，擋 hub 埠少了 `(with no-report)` 就連得上 |
 | `install-elsewhere`（`npm run test:slow`，不在閘門裡） | `scripts/verify-fresh-install.sh`：在暫存的 HOME 裡從 git clone 照 [docs/install-elsewhere.md](docs/install-elsewhere.md) 安裝，`engine info` 有沒有 pi 都是 exit 0、protocol 1，缺 atrium.env 時 exit 6，uninstall，沒有寫到暫存資料夾以外，你的 `~/.pi` 前後相同；混用 provider（`mixed`）：atrium.env 的 provider 是空的、模型字串照原樣，缺 `provider/` 前綴時 `--yes` 非 0 並指出變數、互動模式重問，只有 `amazon-bedrock/` 模型才寫 AWS 設定和做身分檢查，驗證對每個模型跑 `pi auth check`，每次都帶 `--no-refresh`，回 `invalid` 時警告認不出 provider，啟動腳本只帶 `--model`；單一 provider 和 skip 的 atrium.env 跟以前逐字相同；值有單引號（`anthropic/x'; touch …; echo '`、`anthropic/a'b`）、換行或 tab 時，mixed、單一 provider、provider 本身、`AWS_PROFILE`、`PI_ATRIUM_ADMIN_ZONES`，以及沿用既有 atrium.env 時補寫的專案根目錄都拒絕：非 0、指出變數、不寫壞 atrium.env、夾帶的 `touch` 沒有執行，互動模式重問；`$( )`、反引號原樣保存，source 後值相同 |

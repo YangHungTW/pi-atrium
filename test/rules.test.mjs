@@ -20,6 +20,15 @@ let bad = 0;
 for (const c of block) if (!hit(c).length) { bad++; console.log("FAIL  should ask:", c); } else console.log("PASS  asks:", c);
 for (const c of allow) { const h = hit(c); if (h.length) { bad++; console.log("FAIL  false positive:", c, "->", h.join(",")); } else console.log("PASS  allows:", c); }
 
+// a redirect to /dev/null or to a file descriptor writes no file: reading the protected folders with one is not asked
+for (const c of ["ls ~/.pi/atrium 2>/dev/null", "cat ~/.config/herdr-app/layouts/main.json 2>&1 | head", "ls ~/.pi/atrium-state/dispatch-keys 2>/dev/null | wc -l", "find ~/.pi/atrium ~/.pi/atrium.json -newer marker 2>/dev/null",
+ "x=$(ls ~/.pi/atrium 2>/dev/null)", "ls ~/.pi/atrium >>/dev/null 2>&1", "ls ~/.pi/board >&2; echo done"])
+	if (hit(c).length) { bad++; console.log("FAIL  a redirect that writes no file is not a write:", c, "->", hit(c).join(",")); } else console.log("PASS  not a write:", c);
+for (const c of ["echo x > ~/.pi/atrium.json", "cmd 2> ~/.pi/atrium.json", "cmd &> ~/.pi/board/x", "cmd >> ~/.pi/atrium.env", "echo x | tee ~/.pi/atrium.json", "cp a ~/.pi/atrium/x 2>/dev/null", "mv ~/.pi/board/a b 2>&1",
+ "rm ~/.pi/atrium/x >/dev/null", "sed -i s/a/b/ ~/.pi/atrium.json 2>/dev/null", "ln -s x ~/.pi/agent/y 2>&1", "chmod 644 ~/.pi/atrium.env 2>/dev/null", "ls ~/.pi/atrium 2>/dev/null > ~/.pi/atrium.json",
+ "ls ~/.pi/atrium >/dev/nullx", "ls ~/.pi/atrium >/dev/null/../x", "ls ~/.pi/atrium >&1x", "ls ~/.pi/atrium >&$f", "ls ~/.pi/atrium >$f", "ls ~/.config/herdr-core/ 2>err.log"])
+	if (!hit(c).includes("protected-config")) { bad++; console.log("FAIL  should ask as protected-config:", c, "->", hit(c).join(",")); } else console.log("PASS  asks as protected-config:", c);
+
 // git push however git's options are written: the command is split and each git call read (lib/rules.ts isGitPush)
 const pushes = ["git -C /x push origin main","git -c core.hooksPath=/dev/null push","git --no-pager push","git --git-dir=.git push","git --work-tree=. push","git send-pack origin main",
  "command git push","/usr/bin/git push","git subtree push --prefix=lib origin main","cd x && git push","FOO=1 git push",
@@ -150,9 +159,14 @@ for (const [env, dir, what] of [[{ PI_ATRIUM_DATA: DATA }, `${DATA}/flow`, "<DAT
 		if (ids.split(",").includes("protected-data")) console.log(`PASS  flow store (${what}) written by shell asks: ${c}`);
 		else { bad++; console.log(`FAIL  flow store (${what}) written by shell should ask: ${c} -> ${ids}`); }
 	}
-	const read = rulesWith(env, `cat ${dir}/events.jsonl`);
-	if (read === "") console.log(`PASS  flow store (${what}) read by shell is not asked`);
+	const read = rulesWith(env, `cat ${dir}/events.jsonl`) + rulesWith(env, `ls ${dir} 2>/dev/null | wc -l`) + rulesWith(env, `cat ${dir}/events.jsonl 2>&1 | head`);
+	if (read === "") console.log(`PASS  flow store (${what}) read by shell is not asked, with 2>/dev/null or 2>&1 either`);
 	else { bad++; console.log(`FAIL  flow store (${what}) read should not ask -> ${read}`); }
+	for (const c of [`cmd 2> ${dir}/state.json`, `cmd &> ${dir}/x`, `cp a ${dir}/x 2>/dev/null`, `cat ${dir}/a >/dev/null >> ${dir}/b`]) {
+		const ids = rulesWith(env, c);
+		if (ids.split(",").includes("protected-data")) console.log(`PASS  flow store (${what}) written beside a harmless redirect asks: ${c}`);
+		else { bad++; console.log(`FAIL  flow store (${what}) written should ask: ${c} -> ${ids}`); }
+	}
 }
 
 console.log(`rules=${BASH_RULES.length} block=${block.length} allow=${allow.length} problems=${bad}`);

@@ -66,6 +66,14 @@ sh(`git worktree add -q -b plain ${WT}`, SHOP);
 mkdirSync(`${WT}/tmp/cache`, { recursive: true });
 mkdirSync(`${WT}/log`, { recursive: true });
 symlinkSync(T, `${WT}/out`); // a link that leads outside the worktree
+mkdirSync(`${WT}/.pi-task/mut`, { recursive: true });
+// a scratch root of the test's own (TMPDIR for the readings; put back before the sessions), with links that lead out of it
+const SCRATCH = `${T}/scratch`;
+mkdirSync(SCRATCH, { recursive: true });
+symlinkSync(T, `${SCRATCH}/out`);
+symlinkSync(WT, `${SCRATCH}/wt`);
+const TMPDIR_BEFORE = process.env.TMPDIR;
+process.env.TMPDIR = SCRATCH;
 
 let failures = 0;
 const check = (name, cond, extra = "") => {
@@ -91,6 +99,12 @@ const verdict = (c) => {
 const routine = [
 	"rm -rf tmp/cache", "rm -rf tmp/cache log", "rm -r ./tmp", "rm -rf tmp/cache/*", "rm -rf -- tmp/cache", "rm -fr node_modules", "/bin/rm -rf tmp",
 	"git rm -r --cached log", "bundle exec rspec && rm -rf tmp/cache",
+	// scratch folders: inside .pi-task, under /tmp or $TMPDIR (at least one level down), the worktree by its full path
+	"rm -rf .pi-task/mut", "rm -rf .pi-task/verify/tmp", "rm -rf .pi-task/tmp/*", "rm -rf /tmp/x", "rm -rf /tmp/rv-home", "rm -rf /private/tmp/rv-home/a tmp/cache", `rm -rf ${SCRATCH}/x`, `rm -rf ${SCRATCH}/x/*`,
+	`rm -rf ${WT}/tmp/cache`, `rm -rf ${WT}/.pi-task/mut`, `rm -rf ${SCRATCH}/wt/tmp`,
+	// rm -rf as the text a search program looks for
+	"grep -n 'ATRIUM_HOME\\|rm -rf' uninstall.sh", "egrep 'rm -rf|rmdir' install.sh", "fgrep 'rm -rf' a b", "rg -n 'rm -rf' .", "ag 'rm -rf' bin", "ack 'rm -rf' bin", "grep -rn 'rm -rf' . 2>/dev/null | head -20",
+	"grep -n 'rm -rf' uninstall.sh; rm -rf tmp/cache",
 	"RAILS_ENV=test bin/rails db:reset", "bin/rails db:schema:load RAILS_ENV=test", "RAILS_ENV=test bundle exec rails db:drop db:create db:schema:load",
 	"docker compose run --rm -e RAILS_ENV=test web bin/rails db:reset", "docker compose exec -e RAILS_ENV=test web bin/rails db:schema:load",
 	'docker compose run --rm web bash -c "RAILS_ENV=test bin/rails db:reset"', "docker compose run --rm -e RAILS_ENV=test web sh -c 'bin/rails db:reset && bin/rails test'",
@@ -102,10 +116,23 @@ const routine = [
 ];
 const asks = [
 	["rm -rf .", "rm-recursive"], ["rm -rf ./", "rm-recursive"], ["rm -rf *", "rm-recursive"], ["rm -rf ../shop", "rm-recursive"], ["rm -rf tmp/../..", "rm-recursive"],
-	["rm -rf /tmp/x", "rm-recursive"], ["rm -rf ~/projects", "rm-recursive"], ["rm -rf $HOME", "rm-recursive"], ["rm -rf .git", "rm-recursive"], ["rm -rf .git/hooks", "rm-recursive"],
+	["rm -rf ~/projects", "rm-recursive"], ["rm -rf $HOME", "rm-recursive"], ["rm -rf .git", "rm-recursive"], ["rm -rf .git/hooks", "rm-recursive"],
 	["rm -rf .pi-task", "rm-recursive"], ["rm -rf out/", "rm-recursive"], ["rm -rf out/projects", "rm-recursive"], ["rm -rf {tmp,..}", "rm-recursive"],
 	["cd .. && rm -rf shop", "rm-recursive"], ["cd /; rm -rf tmp", "rm-recursive"], ["env -C / rm -rf tmp", "rm-recursive"], ["xargs rm -rf < list", "rm-recursive"],
 	['bash -c "rm -rf tmp"', "rm-recursive"], ["sudo rm -rf tmp", "rm-recursive,sudo"], ["find . -name x | xargs rm -rf", "rm-recursive"],
+	// scratch: the folder itself, what leads out of it, what the text does not pin down
+	["rm -rf .pi-task/", "rm-recursive"], ["rm -rf .pi-task/*", "rm-recursive"], ["rm -rf .PI-TASK", "rm-recursive"], ["rm -rf .GIT", "rm-recursive"], ["rm -rf .pi-task/../.git", "rm-recursive"],
+	[`rm -rf ${WT}`, "rm-recursive"], [`rm -rf ${WT}/.git`, "rm-recursive"], [`rm -rf ${WT}/.pi-task`, "rm-recursive"], [`rm -rf ${SCRATCH}/wt`, "rm-recursive"], [`rm -rf ${SCRATCH}/wt/.git/hooks`, "rm-recursive"],
+	["rm -rf /tmp", "rm-recursive"], ["rm -rf /tmp/", "rm-recursive"], ["rm -rf /private/tmp", "rm-recursive"], ["rm -rf /tmp/..", "rm-recursive"], ["rm -rf /tmp/x/../..", "rm-recursive"], ["rm -rf /tmp/*", "rm-recursive"],
+	["rm -rf /tmp/rv-*", "rm-recursive"], ["rm -rf /*", "rm-recursive"], [`rm -rf ${SCRATCH}`, "rm-recursive"], [`rm -rf ${SCRATCH}/`, "rm-recursive"], [`rm -rf ${SCRATCH}/..`, "rm-recursive"], [`rm -rf ${SCRATCH}/*`, "rm-recursive"],
+	[`rm -rf ${SCRATCH}/out`, "rm-recursive"], [`rm -rf ${SCRATCH}/out/`, "rm-recursive"], [`rm -rf ${SCRATCH}/out/projects`, "rm-recursive"], ["rm -rf $TMPDIR/x", "rm-recursive"], ["rm -rf /tmp/$x", "rm-recursive"],
+	["rm -rf `echo /tmp/x`", "rm-recursive"], ["rm -rf /etc/x", "rm-recursive"], [`rm -rf ${SHOP}/tmp`, "rm-recursive"], [`rm -rf ${T}`, "rm-recursive"], ["rm -rf /tmp/x ~/y", "rm-recursive"],
+	["cd /tmp && rm -rf /tmp/x", "rm-recursive"], ["pushd /; rm -rf /tmp/x", "rm-recursive"], ["xargs rm -rf /tmp/x", "rm-recursive"], ["env -C / rm -rf /tmp/x", "rm-recursive"], ["cd x; rm -rf .pi-task/mut", "rm-recursive"],
+	// rm -rf as text, where something may run it
+	['echo "rm -rf x" | sh', "rm-recursive"], ["grep -l foo | xargs rm -rf", "rm-recursive"], ["grep -n 'rm -rf' uninstall.sh; rm -rf ../x", "rm-recursive"], ["grep 'rm -rf' a | sh", "rm-recursive"],
+	["cat a | grep 'rm -rf' | bash", "rm-recursive"], ["grep 'rm -rf x' a > run.sh", "rm-recursive"], [`sh -c "$(grep 'rm -rf' a)"`, "rm-recursive"], [`eval "$(grep 'rm -rf' a)"`, "rm-recursive"],
+	["grep 'rm -rf' f | while read l; do $l; done", "rm-recursive"], ["rg --pre 'rm -rf x' foo", "rm-recursive"], ["ack --pager='rm -rf x' foo", "rm-recursive"], ["env grep 'rm -rf' a", "rm-recursive"],
+	["source lib.sh; grep 'rm -rf' a", "rm-recursive"], ["grep 'rm -rf' a | xargs -I{} echo {}", "rm-recursive"], ["echo 'rm -rf x'", "rm-recursive"], ["cd x && grep 'rm -rf' a", "rm-recursive"],
 	["bin/rails db:reset", "db-destructive"], ["RAILS_ENV=development bin/rails db:reset", "db-destructive"], ["RAILS_ENV=test DATABASE_URL=postgres://prod/x bin/rails db:reset", "db-destructive"],
 	["RAILS_ENV=test bin/rails db:reset RAILS_ENV=development", "db-destructive"], ["RAILS_ENV=production bin/rails db:reset", "production,db-destructive"],
 	['RAILS_ENV=test bin/rails runner "ActiveRecord::Base.connection.execute(%q(DROP TABLE users))"', "db-destructive"],
@@ -133,6 +160,26 @@ for (const [c, rules] of asks) {
 // outside a linked worktree nothing is routine: the gate reads these only with a worktree context
 check("no worktree context in the main checkout or a subfolder of it, so nothing is routine there", worktreeContext(SHOP) === undefined && worktreeContext(`${SHOP}/node_modules`) === undefined, "");
 check("a subfolder of the worktree has its context, with the worktree's top", worktreeContext(`${WT}/tmp`)?.top === ctx.top, show(worktreeContext(`${WT}/tmp`)));
+check(
+	"rm -r: the reason says where (rm-in-worktree, rm-in-tmp when a target is under /tmp or $TMPDIR)",
+	routineReason("rm-recursive", "rm -rf .pi-task/mut", ctx) === "rm-in-worktree" && routineReason("rm-recursive", "rm -rf /tmp/rv-home", ctx) === "rm-in-tmp" && routineReason("rm-recursive", `rm -rf tmp ${SCRATCH}/x`, ctx) === "rm-in-tmp",
+	"",
+);
+// $TMPDIR is a scratch root only when it holds neither the home folder nor the worktree
+process.env.TMPDIR = T;
+check("a $TMPDIR that holds the worktree is no scratch root", verdict(`rm -rf ${T}/remotes`) === "asks:rm-recursive" && verdict(`rm -rf ${SCRATCH}/x`) === "asks:rm-recursive", verdict(`rm -rf ${T}/remotes`));
+process.env.TMPDIR = HOME.replace(/\/[^/]+$/, "");
+check("a $TMPDIR that holds the home folder is no scratch root", verdict(`rm -rf ${process.env.TMPDIR}/x`) === "asks:rm-recursive", "");
+if (TMPDIR_BEFORE === undefined) delete process.env.TMPDIR;
+else process.env.TMPDIR = TMPDIR_BEFORE;
+// env, printenv: the reading alone (the gate uses it only where the bash tool's environment is the listed one)
+const { envListing } = await import("../extensions/lib/routine.ts");
+const listing = ["env", "env | grep PI_ATRIUM", " env|sort", "printenv", "printenv HOME", "printenv A B; echo $?", "printenv A; echo printenv=$?", "printenv | grep X", "git status && printenv PI_ATRIUM_ROLE"];
+const notListing = ["env | grep X; cat .env", "printenv; cat ~/.aws/credentials", "printenv > ~/.pi/atrium.env", "docker compose run web printenv", "ssh host printenv", "echo printenv | sh", "echo printenv=1 printenv | sh", "echo 'printenv=$?;printenv' | sh", "x=printenv; docker exec c $x",
+	"printenv > f", "printenv>f", "printenv $(cat x)", "printenv `cat x`", "printenv $X", "docker exec -i c sh <<EOF\nprintenv\nEOF", "bash -c printenv", "/usr/bin/printenv", "printenv -0", "env -i printenv", "sudo printenv",
+	"cat .env", "cat ~/.ssh/id_ed25519", "cat ~/.pi/agent/auth.json", "git status"];
+check("envListing: bare env, env | …, printenv [NAME…] (the secrets rule alone, which the worktree does not excuse)", listing.every((c) => envListing(c) && verdict(c) === "asks:secrets"), show(listing.filter((c) => !envListing(c))));
+check("envListing: not with a secret file beside it, another program's environment, a redirect, $( ), a here-document", notListing.every((c) => !envListing(c)), show(notListing.filter((c) => envListing(c))));
 check("only the four rules can be routine (git-push, production…)", ["git-push", "production", "sudo", "github-write", "cloud-cli"].every((id) => routineReason(id, "rm -rf tmp", ctx) === undefined), "");
 
 // 2. allowCommands: the pattern, the setting ----------------------------------------------------------
@@ -237,19 +284,35 @@ check(
 
 // the worker in that worktree, with no UI: routine passes, the rest is asked (and so blocked with no UI)
 mkdirSync(`${RW}/tmp/cache/a`, { recursive: true });
-const PASS_CMDS = ["rm -rf tmp/cache", "RAILS_ENV=test true db:reset", "docker --env-file .env --version || true"];
-const ASK_CMDS = ["rm -rf ../x", "true db:reset", "cat .env"];
-const w = await run("worker", RW, [...PASS_CMDS, ...ASK_CMDS].map((command) => call("bash", { command })));
+mkdirSync(`${RW}/.pi-task/mut/a`, { recursive: true });
+const PASS_CMDS = ["rm -rf tmp/cache", "RAILS_ENV=test true db:reset", "docker --env-file .env --version || true", "rm -rf .pi-task/mut", "grep -n 'ATRIUM_HOME\\|rm -rf' app.rb || true", "env | grep PI_ATRIUM_ROLE", "printenv HOME"];
+const ASK_CMDS = ["rm -rf ../x", "true db:reset", "cat .env", "rm -rf .pi-task", "echo 'rm -rf x' | sh", "env | grep X; cat .env", "ls ~/.pi/atrium 2>/dev/null > ~/.pi/atrium.json"];
+const NO_RULE_CMDS = ["ls ~/.pi/atrium 2>/dev/null | wc -l"];
+const w = await run("worker", RW, [...PASS_CMDS, ...ASK_CMDS, ...NO_RULE_CMDS].map((command) => call("bash", { command })));
 check(
 	"worker: routine commands run without asking, recorded as auto-allowed by context with their reason",
 	PASS_CMDS.every((c, i) => !w[i]?.isError && gateOf(c).length === 1 && gateOf(c)[0].decision === "auto-allowed" && gateOf(c)[0].by === "context" && !!gateOf(c)[0].reason) &&
-		!existsSync(`${RW}/tmp/cache`),
-	show([w.slice(0, 3), PASS_CMDS.map(gateOf)]),
+		!existsSync(`${RW}/tmp/cache`) &&
+		!existsSync(`${RW}/.pi-task/mut`) &&
+		gateOf("env | grep PI_ATRIUM_ROLE")[0]?.reason === "secrets:env-listing" &&
+		w[5]?.text.includes("PI_ATRIUM_ROLE=worker"),
+	show([w.slice(0, PASS_CMDS.length), PASS_CMDS.map(gateOf)]),
 );
 check(
 	"worker: the same rules outside what is routine still ask (no UI: blocked-no-ui)",
-	ASK_CMDS.every((c, i) => w[3 + i]?.isError && gateOf(c).at(-1)?.decision === "blocked-no-ui"),
-	show([w.slice(3), ASK_CMDS.map(gateOf)]),
+	ASK_CMDS.every((c, i) => w[PASS_CMDS.length + i]?.isError && gateOf(c).at(-1)?.decision === "blocked-no-ui") && existsSync(`${RW}/.pi-task`),
+	show([w.slice(PASS_CMDS.length), ASK_CMDS.map(gateOf)]),
+);
+check(
+	"worker: reading a protected folder with 2>/dev/null hits no rule (runs, nothing in the ledger)",
+	NO_RULE_CMDS.every((c, i) => !w[PASS_CMDS.length + ASK_CMDS.length + i]?.isError && gateOf(c).length === 0),
+	show([w.slice(PASS_CMDS.length + ASK_CMDS.length), NO_RULE_CMDS.map(gateOf)]),
+);
+check(
+	"ledger: an ask records what the rule's pattern hit (match), short, beside the detail",
+	gateOf("cat .env").at(-1)?.match === ".env" && gateOf("rm -rf .pi-task").at(-1)?.match === "rm -rf" && gateOf("ls ~/.pi/atrium 2>/dev/null > ~/.pi/atrium.json").at(-1)?.match === ".pi/atrium 2>/dev/null >" &&
+		ASK_CMDS.every((c) => gateOf(c).at(-1)?.match?.length <= 120),
+	show(ASK_CMDS.map((c) => gateOf(c).at(-1))),
 );
 
 // allowCommands: not approved yet (no UI to ask): asked as before; approved: passes; a change asks again

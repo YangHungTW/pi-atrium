@@ -12,26 +12,33 @@
  * - Dispatcher, owner, worker and reviewer never write a project's main checkout (lib/main-checkout.ts):
  *   write / edit there are refused (the owner's own .pi-task/ excepted), and so is a bash command whose text
  *   names a path there (realpath, any letter case) and writes, or tries a way past the pre-commit hook.
+ *   A path that a command only reads (cat <main checkout>/.pi-task/req/x/REQ.md; git status) does not count.
  *   A command can build a path the text does not show: the hook is the second line.
- * - Routine work in a requirement's worktree is not asked (lib/routine.ts): rm -r inside the worktree, db: tasks
- *   with RAILS_ENV=test, curl to the app on localhost or a compose service, docker's --env-file .env. Nothing
- *   else: every other rule, and anything those readings do not recognise, asks as before.
+ * - Routine work in a requirement's worktree is not asked (lib/routine.ts): rm -r inside the worktree or of a
+ *   scratch folder under /tmp, `rm -rf` as the text grep looks for, db: tasks with RAILS_ENV=test, curl to the
+ *   app on localhost or a compose service, docker's --env-file .env. Nothing else: every other rule, and
+ *   anything those readings do not recognise, asks as before.
+ * - `env` and `printenv` list the bash tool's own environment, which holds only the listed variables
+ *   (shell-env.ts): not asked, in any role, as long as the bash tool of this session is shell-env's
+ *   (envWhitelisted). With any other bash tool they ask as the rest of the secrets rule does.
  * - The global allowCommands in atrium.json, then a project's allowCommands (lib/allowlist.ts), skip the ask once
  *   the person approved that exact list (the list install.sh put there counts as approved); never for
  *   NEVER_ALLOWED (git push, production, sudo, protected config…), and the global list never for secrets.
  *
  * Every decision is written to the ledger (a pass without asking: decision "auto-allowed", by "context",
- * "global-allow" or "project-allow").
+ * "global-allow" or "project-allow"). An ask or a block of a bash command also has `match`: the part of the
+ * command the rule's pattern hit (the detail is cut at 300 characters).
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
-import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, getRole, IMPOSSIBLE_FILE, isReallyWithin, isWithin, MEMORY_ROOT, PLUGINS_DIR, STATE_DIR, TASK_DIR } from "./lib/common.ts";
+import { fileURLToPath } from "node:url";
+import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, getRole, IMPOSSIBLE_FILE, isReallyWithin, isWithin, MEMORY_ROOT, PLUGINS_DIR, realPath, STATE_DIR, TASK_DIR } from "./lib/common.ts";
 import { engineAuthDir, loadConfig, managerEnabled } from "./lib/config.ts";
 import { blockAgentPush } from "./lib/engine-git.ts";
 import { allowApproved, allowMatches, GLOBAL_NEVER_ALLOWED, globalAllowKey, NEVER_ALLOWED, recordAllowApproval } from "./lib/allowlist.ts";
 import { bashWritesMain, HOOK_BYPASS, inMainCheckout } from "./lib/main-checkout.ts";
 import { loadProject } from "./lib/project.ts";
-import { routineReason, worktreeContext } from "./lib/routine.ts";
+import { ENV_LISTING_REASON, envListing, routineReason, worktreeContext } from "./lib/routine.ts";
 import { BASH_RULES, type BashRule, flowStoreDir, isSecretPath } from "./lib/rules.ts";
 
 export { BASH_RULES, isSecretPath } from "./lib/rules.ts";
@@ -41,14 +48,35 @@ const WORKTREE_ROLES = new Set(["dispatcher", "owner", "worker", "reviewer", "ve
 const MAIN_REASON = (main: string) =>
 	`不能改專案的主 checkout（${main}）。開發一律在需求的 worktree：負責人用 req_worktree 建好，再用 worker_start 派 worker（負責人只能寫自己的 .pi-task/）。`;
 
-async function ask(ctx: ExtensionContext, label: string, detail: string, rule: string): Promise<boolean> {
+/** The part of a command a rule's pattern hit, for the ledger (RegExp rules only), cut at 120 characters. */
+function matched(pattern: { test(command: string): boolean }, command: string): { match?: string } {
+	const m = pattern instanceof RegExp ? pattern.exec(command)?.[0].trim().slice(0, 120) : undefined;
+	return m ? { match: m } : {};
+}
+
+async function ask(ctx: ExtensionContext, label: string, detail: string, rule: string, match: { match?: string } = {}): Promise<boolean> {
 	if (!ctx.hasUI) {
-		appendLedger({ type: "gate", rule, decision: "blocked-no-ui", detail: detail.slice(0, 300) });
+		appendLedger({ type: "gate", rule, decision: "blocked-no-ui", ...match, detail: detail.slice(0, 300) });
 		return false;
 	}
 	const ok = await ctx.ui.confirm(`需要確認：${label}`, detail, { blockedKind: "permission" });
-	appendLedger({ type: "gate", rule, decision: ok ? "allowed" : "denied", detail: detail.slice(0, 300) });
+	appendLedger({ type: "gate", rule, decision: ok ? "allowed" : "denied", ...match, detail: detail.slice(0, 300) });
 	return ok;
+}
+
+const SHELL_ENV_FILE = realPath(fileURLToPath(new URL("./shell-env.ts", import.meta.url)));
+
+/**
+ * Whether this session's bash tool is the one shell-env.ts registered, next to this file: then a command
+ * gets only the listed environment variables. Any doubt (another extension's bash, pi's own, no answer): false.
+ */
+function envWhitelisted(pi: ExtensionAPI): boolean {
+	try {
+		const bash = pi.getAllTools().filter((t) => t.name === "bash");
+		return bash.length === 1 && realPath(bash[0]!.sourceInfo.path) === SHELL_ENV_FILE;
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -61,7 +89,7 @@ async function passesWithoutAsking(pi: ExtensionAPI, ctx: ExtensionContext, hits
 	const reasons: string[] = [];
 	const rest: BashRule[] = [];
 	for (const h of hits) {
-		const why = wt && routineReason(h.id, command, wt);
+		const why = (wt && routineReason(h.id, command, wt)) || (h.id === "secrets" && envListing(command) && envWhitelisted(pi) ? ENV_LISTING_REASON : undefined);
 		if (why) reasons.push(`${h.id}:${why}`);
 		else rest.push(h);
 	}
@@ -156,12 +184,12 @@ export default function permissionGate(pi: ExtensionAPI) {
 			const command = String((event.input as { command?: unknown }).command ?? "");
 			const denied = BASH_RULES.find((r) => r.severity === "deny" && r.pattern.test(command));
 			if (denied) {
-				appendLedger({ type: "gate", rule: denied.id, decision: "blocked", detail: command.slice(0, 300) });
+				appendLedger({ type: "gate", rule: denied.id, decision: "blocked", ...matched(denied.pattern, command), detail: command.slice(0, 300) });
 				return { block: true, reason: `不允許：${denied.label}。這類動作只能由使用者或引擎執行，不能由 agent 執行，也不能核准。` };
 			}
 			if (WORKTREE_ROLES.has(getRole())) {
 				if (HOOK_BYPASS.test(command)) {
-					appendLedger({ type: "gate", rule: "hook-bypass", decision: "blocked", detail: command.slice(0, 300) });
+					appendLedger({ type: "gate", rule: "hook-bypass", decision: "blocked", ...matched(HOOK_BYPASS, command), detail: command.slice(0, 300) });
 					return { block: true, reason: "不能繞過 pre-commit hook（--no-verify、-n、core.hooksPath、PI_ATRIUM_ALLOW_MAIN_COMMIT）。" };
 				}
 				const main = bashWritesMain(command, ctx.cwd);
@@ -174,7 +202,7 @@ export default function permissionGate(pi: ExtensionAPI) {
 			if (!hits.length) return undefined;
 			if (await passesWithoutAsking(pi, ctx, hits, command)) return undefined;
 			const hit = hits[0]!;
-			const ok = await ask(ctx, hit.label, command, hit.id);
+			const ok = await ask(ctx, hit.label, command, hit.id, matched(hit.pattern, command));
 			return ok ? undefined : { block: true, reason: `使用者未核准：${hit.label}。請換個做法，或請使用者自己執行。` };
 		}
 

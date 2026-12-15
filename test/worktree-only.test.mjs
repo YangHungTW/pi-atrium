@@ -197,6 +197,9 @@ const g = await run("worker", WT, [
 	call("bash", { command: "git commit --no-verify -qm x" }),
 	call("bash", { command: `PI_ATRIUM_ALLOW_MAIN_COMMIT=1 git -C ${T}/shop-link commit -qm x` }),
 	call("bash", { command: `cat ${SHOP}/.pi-task/req/${ID}/REQ.md` }),
+	call("bash", { command: `cat ${SHOP}/.pi-task/req/${ID}/REQ.md; git status; git log --oneline -3; ls` }),
+	call("bash", { command: `cat ${SHOP}/.pi-task/req/${ID}/REQ.md; git diff origin/main...HEAD --stat` }),
+	call("bash", { command: `cat ${SHOP}/.pi-task/req/${ID}/REQ.md; git -C ${UPPER} status` }),
 ]);
 check(
 	"permission-gate: write / edit / bash into the main checkout refused (plain, upper case, through a symlink, git -C, cd); hook bypasses refused",
@@ -204,6 +207,40 @@ check(
 	show(g.results),
 );
 check("permission-gate: reading the main checkout (the contract) still works", !g.results[9]?.isError && g.results[9]?.text.includes("優惠券"), show(g.results[9]));
+check(
+	"permission-gate: reading the contract in the main checkout does not block the git status, git log, git diff and ls after it in the same line",
+	[10, 11].every((i) => !g.results[i]?.isError && g.results[i]?.text.includes("優惠券")) && g.results[10].text.includes("Add coupon") && g.results[10].text.includes("coupon.rb"),
+	show(g.results.slice(10, 12)),
+);
+check("permission-gate: ...but a git -C <main checkout> after the read is blocked as before", g.results[12]?.isError && g.results[12].text.includes("主 checkout"), show(g.results[12]));
+{
+	// the reading on its own (lib/main-checkout.ts bashWritesMain): a path counts in a command that writes or runs something
+	const { bashWritesMain } = await import("../extensions/lib/main-checkout.ts");
+	const REQ = `${SHOP}/.pi-task/req/${ID}/REQ.md`;
+	const LINK = `${T}/shop-link`;
+	const reads = [
+		`cat ${REQ}; git status; git log --oneline -3; ls`, `cat ${REQ}; git diff origin/main...HEAD --stat`, `cat ${REQ} | head -50; git status`, `cat ${REQ} 2>/dev/null && git status`, `head -20 '${REQ}' || npm test`,
+		`grep -n rm ${REQ}; git status`, `cat ${LINK}/.pi-task/req/${ID}/REQ.md\ngit status`, `ls ${UPPER}/.pi-task; wc -l ${REQ} 2>&1; git add -A && git commit -qm x`, `git status; diff ${SHOP}/app.rb app.rb | cat`,
+	];
+	const writes = [
+		`git -C ${SHOP} commit -qm x`, `cd ${SHOP} && ls`, `cd ${LINK} && git status`, `cp a ${SHOP}/b`, `cat a > ${SHOP}/b`, `cat ${SHOP}/a | tee ${SHOP}/b`, `cat ${SHOP}/a | tee b`, `cat ${SHOP}/a | sh`,
+		`sed -i s/a/b/ ${SHOP}/f`, `node -e 'x' ${SHOP}/f`, `cat ${REQ}; rm ${UPPER}/f`, `cat ${REQ}; touch ${LINK}/f`, `cat ${REQ}; git -C ${SHOP} status`, `cat ${REQ} && cp a ${LINK}/b`, `cat ${REQ} | xargs touch`,
+		`cat x 2> ${SHOP}/f; git status`, `cat ${SHOP}/a >> ${SHOP}/b; git status`, `cat < ${REQ}; git status`, `cat ${REQ}; git status > ${SHOP}/out`, `git status; ${SHOP}/bin/run`, `xargs cat ${REQ}; git status`,
+		// what the split cannot attribute for sure: the whole line, as before
+		`cat $(echo ${REQ}); git status`, `cat ${REQ}; echo \`git status\``, `(cat ${REQ}); git status`, `cat ${REQ} & git status`, `cat ${REQ} |& tee x`, `cat ${REQ}; d=${SHOP}; git status`, `cat "${REQ}\\"; git status`,
+		`env cat ${REQ}; git status`, `X=1 cat ${REQ}; git status`, `alias cat='rm -rf'\ncat ${SHOP}/src; git status`, `export PATH=/tmp/bin; cat ${SHOP}/x; git status`, `source lib.sh; cat ${SHOP}/x; git status`,
+		`cat ${REQ} <<EOF; git status\nEOF`, `if cat ${REQ}; then git status; fi`, `less ${REQ}; git status`, `cat ${REQ}; { git status; }`,
+	];
+	const blockedReads = reads.filter((c) => bashWritesMain(c, WT));
+	const passedWrites = writes.filter((c) => !bashWritesMain(c, WT));
+	check(`bashWritesMain: a path only read in the main checkout does not block the line (${reads.length} lines; plain, upper case, through a symlink)`, blockedReads.length === 0, show(blockedReads));
+	check(`bashWritesMain: a write, a program that runs something, a redirect, or a line that cannot be split still blocks (${writes.length} lines)`, passedWrites.length === 0, show(passedWrites));
+	check(
+		"bashWritesMain: run in the main checkout, a line that writes is blocked whatever it reads; one that only reads is not",
+		!!bashWritesMain("cat app.rb; git status", SHOP) && !!bashWritesMain(`cat ${REQ}; touch x`, SHOP) && !bashWritesMain("cat app.rb | head", SHOP),
+		"",
+	);
+}
 const old = await run("worker", WT, [
 	call("bash", { command: "git push origin main" }),
 	call("write", { path: `${HOME}/.pi/board/shop/${ID}.json`, content: "{}" }),
@@ -215,6 +252,14 @@ check(
 	old.results.every((r) => r.isError) && old.results[0].text.includes("git push") && old.results[3].text.includes("按鍵") && !existsSync(`${T}/outside.txt`),
 	show(old.results),
 );
+{
+	const of = (rule) => ledger().filter((e) => e.type === "gate" && e.rule === rule).at(-1);
+	check(
+		"ledger: a block or an ask of a bash command records what the pattern hit (match); a rule that is not a RegExp (git push) has none",
+		of("hc-keys")?.match === "hc keys" && of("hook-bypass")?.match === "PI_ATRIUM_ALLOW_MAIN_COMMIT" && of("git-push")?.decision === "blocked-no-ui" && !("match" in of("git-push")) && of("hc-keys").detail === "hc keys t7 enter",
+		show([of("hc-keys"), of("hook-bypass"), of("git-push")]),
+	);
+}
 
 // 5. the pre-commit hook ------------------------------------------------------------------------------------
 writeFileSync(`${SHOP}/main.txt`, "x");

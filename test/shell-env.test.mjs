@@ -6,7 +6,7 @@
 // repo is stopped. Outside engine mode git push still asks the person.
 // Real pi sessions with a scripted model, in this process (as engine-guard.test.mjs).
 import { execSync } from "node:child_process";
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 import { execReady } from "./exec-ready.mjs";
@@ -205,6 +205,33 @@ async function run(commands, bangs = [], answers = []) {
 	return { tools, user, asked };
 }
 
+const gateLedger = () =>
+	readdirSync(`${DATA}/ledger`).flatMap((f) => readFileSync(`${DATA}/ledger/${f}`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))).filter((e) => e.type === "gate");
+// where the bash tool is not shell-env's, env and printenv ask as before: the gate on its own, with a pi that
+// has no tool list, pi's own bash, another extension's bash, and shell-env's
+{
+	const GATE = `${REPO}/extensions/permission-gate.ts`;
+	const tools = { none: null, builtin: [{ name: "bash", sourceInfo: { path: "builtin:bash" } }], other: [{ name: "bash", sourceInfo: { path: `${T}/other/shell-env.ts` } }], ours: [{ name: "bash", sourceInfo: { path: `${REPO}/extensions/shell-env.ts` } }] };
+	const script = `const gate = (await import(${show(GATE)})).default;
+const out = {};
+for (const [name, tools] of Object.entries(${show(tools)})) {
+	let onCall;
+	gate({ on: (event, fn) => { if (event === "tool_call") onCall = fn; }, exec: async () => { throw new Error("no exec"); }, ...(tools ? { getAllTools: () => tools } : {}) });
+	const asked = [];
+	const ctx = { cwd: ${show(T)}, hasUI: true, ui: { confirm: async (title) => (asked.push(title), false) } };
+	for (const command of ["env", "env | grep PI_ATRIUM", "printenv HOME", "env | grep X; cat .env"]) await onCall({ toolName: "bash", input: { command } }, ctx);
+	out[name] = asked.length;
+}
+console.log(JSON.stringify(out));`;
+	const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PI_ATRIUM_")));
+	const out = execSync(`${show(process.execPath)} --experimental-strip-types --no-warnings --input-type=module`, { input: script, env: { ...clean, PI_ATRIUM_ROLE: "worker", PI_ATRIUM_DATA: `${T}/gate-data`, PI_ATRIUM_CONFIG: `${T}/atrium.json` }, encoding: "utf8" });
+	check(
+		"env, printenv: asked wherever the session's bash tool is not shell-env's (no tool list, pi's own, another extension's); not asked with shell-env's; a secret file beside them always asks",
+		out.trim() === show({ none: 4, builtin: 4, other: 4, ours: 1 }),
+		out,
+	);
+}
+
 const NODE = process.execPath;
 const PROBES = ["env", "printenv AWS_SECRET_ACCESS_KEY ANTHROPIC_API_KEY GH_TOKEN SSH_AUTH_SOCK; echo printenv=$?", `${show(NODE)} -e 'console.log(JSON.stringify(process.env))'`, "sh -c env"];
 const leaked = (outs) => outs.flatMap((o, i) => LEAKS.filter((v) => o.includes(v)).map((v) => [i, v]));
@@ -229,8 +256,16 @@ for (const engine of [false, true]) {
 	check(`${mode}: a variable neither listed nor added is left out (NOT_LISTED)`, ![...t, ...u].some((o) => o.includes("not-listed-value-3")), show(t[0]));
 	check(`${mode}: pi's own PI_SESSION_ID still reaches the bash tool`, /PI_SESSION_ID=/.test(t[0] ?? ""), show(t[0]));
 	check(`${mode}: the person's own git setting without a credential still goes through (core.abbrev)`, /GIT_CONFIG_KEY_0=core\.abbrev/.test(t[0] ?? "") && /GIT_CONFIG_KEY_0=core\.abbrev/.test(u[0] ?? ""), show(t[0]));
-	const expected = PROBES.flatMap((c) => BASH_RULES.filter((x) => x.pattern.test(c)).slice(0, 1).map((x) => `需要確認：${x.label}`));
-	check(`${mode}: the permission rules ask as before (env and printenv: the secrets rule), nothing more`, expected.length > 0 && show(r.asked) === show(expected), show({ asked: r.asked, expected }));
+	// env and printenv hit the secrets rule, and are not asked: the bash tool here is shell-env's, so they list only the allowed part
+	const hitting = PROBES.filter((c) => BASH_RULES.some((x) => x.pattern.test(c)));
+	const passes = gateLedger().filter((e) => hitting.includes(e.detail)).slice(-hitting.length);
+	check(
+		`${mode}: env and printenv hit the secrets rule and pass without asking (auto-allowed by context, secrets:env-listing), nothing else asked`,
+		hitting.length === 2 && show(r.asked) === "[]" && passes.length === 2 && passes.every((e) => e.rule === "secrets" && e.decision === "auto-allowed" && e.by === "context" && e.reason === "secrets:env-listing"),
+		show({ asked: r.asked, passes }),
+	);
+	const beside = await run(["env | grep MY_VAR; cat .env", "docker compose run web printenv"], [], [false, false]);
+	check(`${mode}: a secret file beside env, or another program's printenv, asks as before`, show(beside.asked) === show(["需要確認：讀寫機密檔（.env、金鑰、雲端憑證）", "需要確認：讀寫機密檔（.env、金鑰、雲端憑證）"]), show(beside));
 }
 
 // 4. git push: engine mode stops it in the bash tool and in `!` (the second layer); outside engine mode it asks -----
