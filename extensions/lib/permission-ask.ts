@@ -13,6 +13,8 @@
  *   the ask withdrawn by someone else, decides nothing: this pane's dialog asks, as before.
  * - The store cannot be written: the dialog is shown and decides all the same.
  * The ask is this process's while it waits (ask-owners): when the process dies, withdrawOrphanAsks withdraws it.
+ * The person can also answer from the dispatcher's pane (/asks, lib/ask-relay.ts): that presses the keys in this
+ * pane's dialog, which still decides alone; parsePermissionAsk reads back what askPermission stored.
  */
 import { basename } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -56,4 +58,28 @@ export async function askPermission(ctx: ExtensionContext, title: string, detail
 	});
 	if (res.ended === "unverified" || res.ended === "withdrawn") return ctx.ui.confirm(title, detail, dialog);
 	return res.ok;
+}
+
+/** What askPermission stored, read back: the dialog as the asking pane shows it (title, detail) and who asks. */
+export interface PermissionAsk {
+	who: string;
+	role: string;
+	/** undefined: the asker is not in herdr. */
+	terminal?: string;
+	rule: string;
+	cwd: string;
+	title: string;
+	detail: string;
+}
+
+/** undefined when the ask's title and detail are not as askPermission writes them. */
+export function parsePermissionAsk(a: { title: string; detail?: string }): PermissionAsk | undefined {
+	const d = a.detail ?? "";
+	const nl = d.indexOf("\n");
+	const m = nl < 0 ? null : /^(.+?)（([a-z]+)，終端 (.+?)）　規則 (\S+)　位置 (.*)$/.exec(d.slice(0, nl));
+	if (!m) return undefined;
+	const terminal = m[3] === "不在 herdr 裡" ? undefined : m[3]!;
+	const tail = `（${m[1]}${terminal ? ` ${terminal}` : ""}）`;
+	if (!a.title.endsWith(tail)) return undefined;
+	return { who: m[1]!, role: m[2]!, ...(terminal ? { terminal } : {}), rule: m[4]!, cwd: m[5]!, title: a.title.slice(0, -tail.length), detail: d.slice(nl + 1) };
 }

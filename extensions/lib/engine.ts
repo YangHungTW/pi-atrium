@@ -23,7 +23,7 @@ import {
 import { openAsks, PERMISSION, permissionText, placeOf, type QuestionItem, questionItem, unsourcedAnswers } from "./ask-view.ts";
 import { awaitingPrs, type AwaitingPr, daysUntil, isOpen, type Requirement, readReq } from "./board-store.ts";
 import { clock, QUICK_CMD_MS } from "./common.ts";
-import { config } from "./config.ts";
+import { config, managerEnabled } from "./config.ts";
 import { lastSeq, type StoredEvent } from "./events.ts";
 import { paired, storedFingerprint } from "./engine-auth.ts";
 import { STAGE_TYPES, stageName } from "./flow.ts";
@@ -186,7 +186,8 @@ export function renderAttention(s: Pick<EngineStatus, "awaiting" | "attention" |
 	});
 	if (perms.length) {
 		const each = perms.map((p) => `  • ${permissionText({ ...p, ...(p.question.detail !== undefined ? { detail: p.question.detail } : {}) })}`);
-		lines.unshift(`■ 等你核准的權限，請到該終端按同意或拒絕（${perms.length}）\n${each.join("\n")}`);
+		// /asks is the dispatcher's, with the manager on (extensions/asks.ts): named only where it can be typed
+		lines.unshift(`■ 等你核准的權限，請${managerEnabled() ? "在總管輸入 /asks 回答，或" : ""}到該終端按同意或拒絕（${perms.length}）\n${each.join("\n")}`);
 	}
 	const held = s.onHold?.length
 		? `\n■ ${ON_HOLD_LABEL}（${s.onHold.length}）\n${s.onHold.map((i) => `  • [${i.project}] ${i.id}　${i.title}：${i.detail}`).join("\n")}`
