@@ -712,7 +712,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 閘門，1697 項：provenflow 102 項，加上 test/run.sh 的 1595 項（權限規則 459 項：rules 258、routine 121、engine-guard 36、shell-env 44；設定檔 85 項；引擎介面 214 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 707 項）
+npm test           # 閘門，1942 項：provenflow 104 項，加上 test/run.sh 的 1838 項（權限規則 577 項：rules 295、routine 199、engine-guard 36、shell-env 47；設定檔 85 項；引擎介面 216 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 830 項）
 npm run test:slow  # 慢的測試，62 項：install-elsewhere 62 項（從 git clone 重新安裝一次）；不在閘門裡，每份計畫的檢查者都必須跑
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
