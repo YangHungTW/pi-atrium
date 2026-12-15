@@ -2,11 +2,11 @@
 // where the dispatcher is and how the layout's pin line is rewritten. The view itself (main.js) needs the Herdr App:
 // `herdr-app check ~/.config/herdr-app/mods/atrium` loads and renders it.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-	activeByProject, agentTree, askText, groupAgents, reqSpaceAction, within, worktreeSpace, dispatcherSpaceRename, dispatcherSpaceStep, DISPATCHER_SPACE_NAME, isAgentName, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
+	activeByProject, agentTree, askText, groupAgents, reqSpaceAction, within, worktreeSpace, dispatcherSpaceRename, dispatcherSpaceStep, DISPATCHER_SPACE_NAME, isAgentName, kindLabel, statusWord, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
 } from "../herdr-mods/atrium/lib.js";
 
 const LAYOUT = readFileSync(fileURLToPath(new URL("../herdr-layouts/pi-atrium.json", import.meta.url)), "utf8");
@@ -50,9 +50,9 @@ test("needsYou: a waiting dialog first, then questions, PRs, the rest; each kind
 	assert.equal(perm.command, "rm -rf build\n&& ls");
 	assert.equal(q.toDispatcher, true);
 	assert.equal(verify.url, "https://github.com/acme/shop/pull/12");
-	assert.equal(verify.where, "shop / add-cart　staging");
+	assert.equal(verify.where, "shop / add-cart · staging");
 	assert.equal(blocked.detail, "〔要你決定〕拆成兩個？");
-	assert.equal(overdue.where, "任務 t-1");
+	assert.equal(overdue.where, "Task t-1");
 	assert.equal(badgeText(status), "5");
 	assert.equal(badgeText({ awaiting: { items: [] }, attention: [] }), null);
 	assert.deepEqual(needsYou(null), []);
@@ -71,11 +71,63 @@ test("activeByProject: open ones only, projects by name with tasks last, progres
 	assert.deepEqual(g.map((x) => [x.project, x.label, x.reqs.map((r) => r.id)]), [
 		["blog", "blog", ["rss"]],
 		["shop", "shop", ["add-cart"]],
-		["_tasks", "無專案任務", ["t-1"]],
+		["_tasks", "Tasks", ["t-1"]],
 	]);
 	assert.equal(g[0].reqs[0].progress, "2/3");
 	assert.equal(g[1].reqs[0].progress, "1/2");
 	assert.equal(g[2].reqs[0].progress, "");
+	// the status shown is the mod's English word for the code, not the board's Chinese statusLabel
+	assert.deepEqual(g.flatMap((x) => x.reqs.map((r) => [r.id, r.statusWord])), [["rss", "Blocked"], ["add-cart", "In PR"], ["t-1", "Implementing"]]);
+});
+
+test("statusWord: English by status code; waiting on another one names it; an unknown code falls back to the board's label", () => {
+	const words = ["queued", "planning", "plan_review", "implementing", "verifying", "in_pr", "delivered", "blocked", "done", "killed", "cancelled"].map((status) => statusWord({ status, statusLabel: "中文" }));
+	assert.deepEqual(words, ["Queued", "Planning", "Plan review", "Implementing", "Verifying", "In PR", "Delivered", "Blocked", "Done", "Killed", "Cancelled"]);
+	assert.equal(statusWord({ status: "blocked", statusLabel: "等 a", blocked: { reason: "dependency", needsPerson: false, waitsOn: "part-1" } }), "Waiting on part-1");
+	assert.equal(statusWord({ status: "blocked", statusLabel: "卡住", blocked: { reason: "permission", needsPerson: true } }), "Blocked");
+	assert.equal(statusWord({ status: "blocked" }), "Blocked"); // no label, no blocked record
+	assert.equal(statusWord({ status: "landing", statusLabel: "降落中" }), "降落中");
+	assert.equal(statusWord({ status: "landing" }), "landing");
+	assert.equal(statusWord(undefined), "");
+});
+
+test("kindLabel: English for each kind, an unknown kind by its own name", () => {
+	assert.deepEqual(
+		["permission", "question", "verify", "plan_review", "approve", "accept", "blocked", "overdue_experiment", "land"].map(kindLabel),
+		["Permission", "Question", "Verify", "Plan review", "Approve gate", "Accept delivery", "Blocked", "Experiment overdue", "land"],
+	);
+});
+
+// Source lines of the mod that may still hold Chinese (or full-width punctuation): parsing `pi-atrium status`'s Chinese
+// fields, and askText, which is a message to an agent. Comment lines are skipped. Anything else is drawn on screen.
+const CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
+const CJK_ALLOWED = {
+	"lib.js": [
+		'const m = /終端\\s+([A-Za-z0-9/_.-]+)/.exec(String(detail ?? "").split("\\n")[0]);',
+		'title: String(it.title ?? "").replace(/^需要確認：/, ""),',
+		'const cut = rows.length > ASK_MAX_LINES ? `\\n（只附前 ${ASK_MAX_LINES} 行，共 ${rows.length} 行）` : "";',
+		'const span = lineSpan(rows, ["舊", "新"]); // sent to the agent: askText stays Chinese',
+		'return `關於 ${root}/${path}${span ? `（${span} 行）` : ""}這段還沒 commit 的變更：\\n\\`\\`\\`diff\\n${lines.join("\\n")}\\n\\`\\`\\`${cut}\\n${question.trim()}`;',
+	],
+};
+
+test("the mod draws English: no Chinese in its JS outside comments and the allowed lines", () => {
+	const dir = fileURLToPath(new URL("../herdr-mods/atrium/", import.meta.url));
+	const files = readdirSync(dir).filter((f) => f.endsWith(".js") && !f.endsWith(".d.ts"));
+	assert.ok(files.includes("main.js") && files.includes("lib.js"));
+	const found = [];
+	for (const f of files) {
+		const allowed = CJK_ALLOWED[f] ?? [];
+		const lines = readFileSync(`${dir}${f}`, "utf8").split("\n").map((l) => l.trim());
+		for (const a of allowed) assert.ok(lines.includes(a), `${f}: allowed line no longer there, drop it from the list: ${a}`);
+		for (const line of lines) {
+			if (/^(\/\/|\/\*|\*)/.test(line) || !CJK.test(line) || allowed.includes(line)) continue;
+			found.push(`${f}: ${line}`);
+		}
+	}
+	assert.deepEqual(found, []);
+	// the scan does catch a drawn Chinese string
+	assert.ok(CJK.test('.child("重新整理")') && CJK.test("`${count}\u3000x`"));
 });
 
 test("findTerminal and dispatcherAddress: by address or name, live ones only", () => {
@@ -156,9 +208,9 @@ test("asking about lines: the selection, its line numbers, the text sent", () =>
 	// either click order; hunk headers are not part of what is asked
 	assert.deepEqual(selectedRows(rows, { a: 3, b: 0 }).map((r) => r.kind), [" ", "-", "+"]);
 	assert.deepEqual(selectedRows(rows, null), []);
-	assert.equal(lineSpan(selectedRows(rows, { a: 2, b: 3 })), "舊 2 / 新 2");
-	assert.equal(lineSpan(selectedRows(rows, { a: 3, b: 3 })), "新 2");
-	assert.equal(lineSpan(selectedRows(rows, { a: 1, b: 4 })), "舊 1–3 / 新 1–3");
+	assert.equal(lineSpan(selectedRows(rows, { a: 2, b: 3 })), "old 2 / new 2");
+	assert.equal(lineSpan(selectedRows(rows, { a: 3, b: 3 })), "new 2");
+	assert.equal(lineSpan(selectedRows(rows, { a: 1, b: 4 })), "old 1–3 / new 1–3");
 	const text = askText({ root: "/r", path: "src/x.js" }, selectedRows(rows, { a: 2, b: 3 }), "  為什麼改？ ");
 	assert.equal(text, "關於 /r/src/x.js（舊 2 / 新 2 行）這段還沒 commit 的變更：\n```diff\n-b\n+c\n```\n為什麼改？");
 	const many = Array.from({ length: 250 }, (_, i) => ({ kind: "+", old: null, new: i + 1, text: `l${i}` }));
@@ -201,8 +253,8 @@ test("groupAgents: the dispatcher, each project's owner and requirements with th
 	const shop = g.projects[1];
 	// open ones first; a finished one keeps its running agents; one with nobody on it is left out
 	assert.deepEqual(shop.reqs.map((r) => [r.id, r.open, r.members.map((m) => [m.label, m.agent.address])]), [
-		["r1", true, [["實作", "t3"], ["驗收", "t4"]]],
-		["r2", false, [["審查", "t5"]]],
+		["r1", true, [["Worker", "t3"], ["Verifier", "t4"]]],
+		["r2", false, [["Reviewer", "t5"]]],
 	]);
 	assert.deepEqual(g.others.map((a) => a.address), ["t7", "t8"]);
 	assert.equal(topStatus(shop.reqs[0].members.map((m) => m.agent)), "blocked");
@@ -216,21 +268,21 @@ test("agentTree: NERDTree-style rows, guides, folding", () => {
 	const g = groupAgents({ agents, names, reqs, dispatcher: "t1" });
 	const lines = (folded) => agentTree(g, new Set(folded)).map((r) => `${r.guide}${r.label ?? r.agent.address}${r.key ? (r.open ? " ▼" : " ▶") : ""}`);
 	assert.deepEqual(lines([]), [
-		"總管",
+		"Dispatcher",
 		"shop ▼",
-		"├─ 負責人",
+		"├─ Owner",
 		"├─ First ▼",
-		"│  ├─ 實作",
-		"│  └─ 驗收",
+		"│  ├─ Worker",
+		"│  └─ Verifier",
 		"└─ Second ▼",
-		"   └─ 審查",
-		"其他 ▼",
+		"   └─ Reviewer",
+		"Others ▼",
 		"└─ t7",
 	]);
 	// a folded requirement keeps its row; a folded project hides everything under it
-	assert.deepEqual(lines(["r:shop/r1", "others"]), ["總管", "shop ▼", "├─ 負責人", "├─ First ▶", "└─ Second ▼", "   └─ 審查", "其他 ▶"]);
+	assert.deepEqual(lines(["r:shop/r1", "others"]), ["Dispatcher", "shop ▼", "├─ Owner", "├─ First ▶", "└─ Second ▼", "   └─ Reviewer", "Others ▶"]);
 	const folded = agentTree(g, new Set(["p:shop"]));
-	assert.deepEqual(folded.map((r) => r.label ?? r.agent.address), ["總管", "shop", "其他", null].filter((x) => x !== null).concat(["t7"]));
+	assert.deepEqual(folded.map((r) => r.label ?? r.agent.address), ["Dispatcher", "shop", "Others", null].filter((x) => x !== null).concat(["t7"]));
 	assert.deepEqual(folded[1].members.map((a) => a.address), ["t2", "t3", "t4", "t5"]);
 });
 
@@ -255,12 +307,12 @@ test("groupAgents: an open requirement with a worktree is listed with nobody on 
 		"blog",
 		"└─ Blog, no owner running [/wt/blog/req-b1]",
 		"shop",
-		"├─ 負責人",
+		"├─ Owner",
 		"├─ First [/wt/shop/req-r1]",
-		"│  └─ 實作",
+		"│  └─ Worker",
 		"├─ Idle with worktree [/wt/shop/req-r2]",
 		"└─ Done, reviewer still on it [null]",
-		"   └─ 審查",
+		"   └─ Reviewer",
 	]);
 	// once it is done and nobody is on it, it leaves the tree
 	const done = groupAgents({ agents: [], names: new Map(), reqs: [{ ...reqs[1], open: false }] });

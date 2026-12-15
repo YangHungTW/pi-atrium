@@ -77,6 +77,10 @@ test("repo layout: Herdr App's structure, the Atrium panel first, the dispatcher
 	// how a diff opens is a Settings > Look choice, covering the terminal by default
 	assert.equal(l.options.diff_open.default, "cover");
 	assert.deepEqual(l.options.diff_open.choices.map((c) => c.value), ["cover", "split", "fullscreen"]);
+	assert.deepEqual([l.options.diff_open.label, ...l.options.diff_open.choices.map((c) => c.label)], ["Diff opens", "Over the terminal", "Beside the terminal", "Full screen"]);
+	// every option's words are English (Settings > Look); only label and description, the values stay
+	const words = Object.values(l.options).flatMap((o) => [o.label, o.description, ...(o.choices ?? []).map((c) => c.label)]);
+	assert.ok(words.length > 4 && words.every((w) => typeof w === "string" && w && !/[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/.test(w)), words.join(" | "));
 	// Changes is atrium's list: a file's diff opens in the main area, not under the list
 	assert.deepEqual(byId.changes.content, { mod: "atrium", props: { part: "changes" } });
 	assert.deepEqual(byId["panel-body"].header.content, { mod: "atrium", props: { part: "panel-tabs" } });

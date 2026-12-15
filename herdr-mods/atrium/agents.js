@@ -1,5 +1,5 @@
 // Agents in the left sidebar (part "agents"), grouped the way pi-atrium works: the dispatcher, then each project with
-// its owner and, under each requirement, the agents working on it (實作, 審查, 驗收); everything else under 「其他」.
+// its owner and, under each requirement, the agents working on it (Worker, Reviewer, Verifier); everything else under Others.
 // pi-atrium names its terminals by role (owner-<project>, w-/r-/v-<requirement>), and `pi-atrium status` gives the
 // requirements' titles and worktrees. A click goes to the agent's terminal; on a requirement, to its worktree's space
 // (opened then, not when the worktree is made; its chevron folds). The accent marks only what needs you.
@@ -11,7 +11,7 @@ import { agents, checking, exec, home, panes, props, readTextFile, run, settings
 import { agentTree, dispatcherAddress, dispatcherSpaceStep, groupAgents, reqSpaceAction } from "./lib.js";
 import { groupRule } from "./ui.js";
 
-const WORD = { blocked: "需要你", working: "工作中", done: "完成", idle: "" };
+const WORD = { blocked: "Needs you", working: "Working", done: "Done", idle: "" };
 
 export function initAgents(v, cx) {
 	v.reqs = [];
@@ -133,7 +133,7 @@ function treeRow(t, v, r, mono, others) {
 					? t.dim
 					: t.muted
 				: agentColor(t);
-	// on the right: an agent's status; a folded branch says what is inside (需要你, else how many)
+	// on the right: an agent's status; a folded branch says what is inside (Needs you, else how many)
 	const right = branch
 		? top === "blocked"
 			? statusWord(t, "blocked")
@@ -178,7 +178,7 @@ function treeRow(t, v, r, mono, others) {
 				.text_size(r.kind === "project" || r.kind === "others" ? 12.5 : 12)
 				.text_color(color)
 				.when(r.kind === "project" || r.kind === "others", (el) => el.font_semibold())
-				.child(r.done ? `${label}（已結束）` : label),
+				.child(r.done ? `${label} (finished)` : label),
 		)
 		.when(Boolean(right), (el) => el.child(right));
 }
@@ -193,7 +193,7 @@ export function renderAgents(v, t, cx) {
 	const word = (s) => (s === "error" ? "blocked" : s === "done" ? "idle" : s);
 	const live = [...shown, ...core.filter((x) => !inPanes.has(x.address)).map((x) => ({ address: x.address, status: word(x.status), title: x.name, background: true }))];
 	const g = groupAgents({ agents: live, names, reqs: v.reqs, dispatcher: v.dispatcher, office: props()?.office ?? "" });
-	// 「其他」: agents only, not every shell that happens to be open
+	// Others: agents only, not every shell that happens to be open
 	g.others = g.others.filter((a) => !a.background);
 	const count = live.length - core.filter((x) => !inPanes.has(x.address)).length + g.projects.reduce((n, p) => n + (p.owner?.background ? 1 : 0) + p.reqs.reduce((m, r) => m + r.members.filter((x) => x.agent.background).length, 0), 0);
 	const needs = live.filter((a) => a.status === "blocked").length;
@@ -217,8 +217,8 @@ export function renderAgents(v, t, cx) {
 					.when(Boolean(d.focused), (el) => el.bg(t.selected))
 					.hover((s) => s.bg(t.hover))
 					.on_click(() => goTo(d.address))
-					.child(div().text_size(13.5).font_semibold().text_color(agentColor(t)).child("總管"))
-					.child(div().text_size(11).text_color(t.dim).child("派工、回報都經過這裡"))
+					.child(div().text_size(13.5).font_semibold().text_color(agentColor(t)).child("Dispatcher"))
+					.child(div().text_size(11).text_color(t.dim).child("All work and reports go through here"))
 					.child(div().flex_1())
 					.when(Boolean(statusWord(t, d.status)), (el) => el.child(statusWord(t, d.status))),
 			);
@@ -230,7 +230,7 @@ export function renderAgents(v, t, cx) {
 	}
 	if (!g.dispatcher) {
 		body.unshift(div().px(12).pb(6).flex_none().child(groupRule(t)));
-		body.unshift(h_flex().h(38).pl(12).items_center().flex_none().text_size(12).text_color(t.dim).child("總管沒在跑"));
+		body.unshift(h_flex().h(38).pl(12).items_center().flex_none().text_size(12).text_color(t.dim).child("Dispatcher not running"));
 	}
 	return v_flex()
 		.id("atrium-agents")
@@ -247,7 +247,7 @@ export function renderAgents(v, t, cx) {
 				.text_color(t.dim)
 				.child(div().child("Agents"))
 				.child(div().opacity(0.8).child(String(count)))
-				.when(needs > 0, (el) => el.child(div().text_color(t.accent).child(`${needs} 個需要你`))),
+				.when(needs > 0, (el) => el.child(div().text_color(t.accent).child(needs === 1 ? "1 needs you" : `${needs} need you`))),
 		)
 		.child(
 			div()
@@ -256,6 +256,6 @@ export function renderAgents(v, t, cx) {
 				.min_h(0)
 				.overflow_y_scrollbar()
 				.pb(10)
-				.child(v_flex().children(body.length ? body : [div().px(12).text_size(12).text_color(t.dim).child("沒有在跑的 agent")])),
+				.child(v_flex().children(body.length ? body : [div().px(12).text_size(12).text_color(t.dim).child("No agents running")])),
 		);
 }

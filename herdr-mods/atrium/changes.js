@@ -48,7 +48,7 @@ function loadList(v, cx) {
 			const git = (args) => exec("git", [...READ, ...args], { cwd: loc.cwd, on: loc.on, timeout: 20_000 });
 			const top = await git(["rev-parse", "--show-toplevel"]);
 			if (top.code !== 0) {
-				Object.assign(v, { root: null, files: [], listError: "這裡不是 git repo", where: loc });
+				Object.assign(v, { root: null, files: [], listError: "Not a git repo", where: loc });
 				return;
 			}
 			const root = top.stdout.trim();
@@ -96,7 +96,7 @@ function openDiff(v, file, cx) {
 	if (mode === "cover") cx.timer.after(60, () => zoom()); // the new pane is in panes() once the split applied
 }
 
-const STATUS_WORD = { M: "改", A: "新", D: "刪", U: "衝突" };
+const STATUS_WORD = { M: "Mod", A: "New", D: "Del", U: "Conflict" };
 
 export function renderList(v, t, pad, cx) {
 	// another terminal focused: its repo (Herdr re-renders on focus changes)
@@ -113,7 +113,7 @@ export function renderList(v, t, pad, cx) {
 				.items_baseline()
 				.gap(10)
 				.child(div().text_size(40).line_height(1).text_color(v.files.length ? t.foreground : t.dim).child(String(v.files.length)))
-				.child(div().text_size(12).text_color(t.muted).child(v.files.length ? "個檔案有變更" : "沒有變更")),
+				.child(div().text_size(12).text_color(t.muted).child(v.files.length ? (v.files.length === 1 ? "file changed" : "files changed") : "No changes")),
 		)
 		.child(
 			h_flex()
@@ -122,7 +122,7 @@ export function renderList(v, t, pad, cx) {
 				.text_size(11)
 				.text_color(t.dim)
 				.child(div().child(repo))
-				.when(v.files.length > 0, (el) => el.child(div().child(`+${add}　−${del}`)))
+				.when(v.files.length > 0, (el) => el.child(div().child(`+${add}  −${del}`)))
 				.child(div().flex_1())
 				.child(
 					div()
@@ -132,7 +132,7 @@ export function renderList(v, t, pad, cx) {
 						.cursor_pointer()
 						.hover((s) => s.text_color(t.foreground))
 						.on_click((_e, cx) => v.refreshList(cx))
-						.child("重新整理"),
+						.child("Refresh"),
 				),
 		);
 	const rows = v.files.map((f) => {
@@ -143,14 +143,14 @@ export function renderList(v, t, pad, cx) {
 		const dir = slash >= 0 ? path.slice(0, slash + 1) : "";
 		const name = path.slice(slash + 1) + (folder ? "/" : "");
 		const shown = open?.root === v.root && open?.path === f.path;
-		const counts = folder ? "資料夾" : f.binary ? "二進位" : f.fresh ? "新檔案" : `+${f.add} −${f.del}`;
+		const counts = folder ? "folder" : f.binary ? "binary" : f.fresh ? "new file" : `+${f.add} −${f.del}`;
 		return h_flex()
 			.id(`chg-${f.path}`)
 			.gap(10)
 			.py(9)
 			.items_baseline()
 			.when(!folder, (el) => el.cursor_pointer().hover((s) => s.opacity(0.75)).on_click((_e, cx) => openDiff(v, f, cx)))
-			.child(div().w(28).flex_none().text_size(11).text_color(f.status === "U" ? t.accent : t.dim).child(STATUS_WORD[f.status] ?? f.status))
+			.child(div().w(50).flex_none().text_size(11).text_color(f.status === "U" ? t.accent : t.dim).child(STATUS_WORD[f.status] ?? f.status))
 			.child(
 				v_flex()
 					.flex_1()
@@ -177,10 +177,10 @@ export function renderList(v, t, pad, cx) {
 				.child(
 					v.listError
 						? div().text_size(12).text_color(t.dim).child(v.listError)
-						: v_flex().children(rows.length ? rows.flatMap((r, i) => (i ? [itemRule(t), r] : [r])) : [div().text_size(12).text_color(t.dim).child(v.root ? "工作目錄是乾淨的。" : "讀取中…")]),
+						: v_flex().children(rows.length ? rows.flatMap((r, i) => (i ? [itemRule(t), r] : [r])) : [div().text_size(12).text_color(t.dim).child(v.root ? "Working tree clean." : "Loading…")]),
 				),
 		)
-		.child(div().px(pad).py(8).text_size(10).text_color(t.dim).child("點檔案，差異會開在左邊的主畫面"));
+		.child(div().px(pad).py(8).text_size(10).text_color(t.dim).child("Click a file to open its diff in the main area"));
 }
 
 // --- the diff pane ---------------------------------------------------------------------------------------------
@@ -243,16 +243,16 @@ function loadDiff(v, cx, again = false) {
 				? await git(["diff", "--no-index", "--no-color", "--no-ext-diff", "--", "/dev/null", want.path])
 				: await git(["diff", ...(want.hasHead === false ? ["--cached"] : ["HEAD"]), "--no-color", "--no-ext-diff", "--no-textconv", "--", want.path]);
 			text = r.stdout;
-			if (/^Binary files /m.test(text)) note = "二進位檔，沒有文字差異";
-			else if (!text.trim()) note = r.code > 1 ? (r.stderr.trim() || "讀不到差異") : "沒有差異（可能已經 commit 了）";
+			if (/^Binary files /m.test(text)) note = "Binary file: no text diff";
+			else if (!text.trim()) note = r.code > 1 ? (r.stderr.trim() || "Cannot read the diff") : "No diff (maybe already committed)";
 		} catch (e) {
-			note = `讀不到差異：${String(e?.message ?? e)}`;
+			note = `Cannot read the diff: ${String(e?.message ?? e)}`;
 		}
 		if (v.diffKey !== key) return;
 		const rows = note ? [] : diffRows(text);
 		v.diff = want;
 		v.rows = rows.length > MAX_ROWS ? rows.slice(0, MAX_ROWS) : rows;
-		v.diffNote = note ?? (rows.length > MAX_ROWS ? `只顯示前 ${MAX_ROWS} 行` : null);
+		v.diffNote = note ?? (rows.length > MAX_ROWS ? `Showing the first ${MAX_ROWS} lines` : null);
 		cx.notify();
 	});
 }
@@ -276,12 +276,12 @@ function sendAsk(v, cx) {
 	cx.spawn(async (cx) => {
 		const r = await exec("hc", ["send", to.address, text], { timeout: 30_000 }).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
 		if (r.code === 0) {
-			notify({ title: `已問 ${to.label}`, body: `${lineSpan(rows)}：${question.slice(0, 80)}`, level: "info" });
+			notify({ title: `Asked ${to.label}`, body: `${lineSpan(rows)}: ${question.slice(0, 80)}`, level: "info" });
 			v.sel = null;
 			v.question = "";
 			v.ask.set_value?.("");
 		} else {
-			notify({ title: "沒送出", body: (r.stderr || "").trim().slice(-200) || `${to.label} 沒有回應`, level: "warning" });
+			notify({ title: "Not sent", body: (r.stderr || "").trim().slice(-200) || `${to.label} did not respond`, level: "warning" });
 		}
 		cx.notify();
 	});
@@ -320,7 +320,7 @@ export function renderDiff(v, t, pad, cx) {
 	};
 	const row = (r, i) => {
 		const on = i >= lo && i <= hi;
-		if (r.kind === "@") return div().w_full().h(rowH).px(pad).flex_none().pt(4).text_size(11).text_color(t.dim).truncate().child(r.text ? `⋯　${r.text}` : "⋯");
+		if (r.kind === "@") return div().w_full().h(rowH).px(pad).flex_none().pt(4).text_size(11).text_color(t.dim).truncate().child(r.text ? `⋯  ${r.text}` : "⋯");
 		if (r.kind === "\\") return div().w_full().h(rowH).px(pad).flex_none().text_size(11).text_color(t.dim).italic().child(r.text);
 		const tint = on ? t.selection : r.kind === "+" ? `${t.ansi2}14` : r.kind === "-" ? `${t.ansi1}14` : null;
 		return h_flex()
@@ -347,19 +347,19 @@ export function renderDiff(v, t, pad, cx) {
 			h_flex()
 				.items_baseline()
 				.gap(14)
-				.child(div().flex_1().min_w(0).text_size(15).text_color(t.foreground).truncate().child(d ? d.path.slice(slash + 1) : "還沒選檔案"))
-				.child(link(t, "diff-close", props()?.overlay ? "關閉（Esc）" : "關閉", () => closeDiff(v))),
+				.child(div().flex_1().min_w(0).text_size(15).text_color(t.foreground).truncate().child(d ? d.path.slice(slash + 1) : "No file selected"))
+				.child(link(t, "diff-close", props()?.overlay ? "Close (Esc)" : "Close", () => closeDiff(v))),
 		)
 		.child(
 			h_flex()
 				.gap(14)
 				.text_size(11)
 				.text_color(t.dim)
-				.child(div().truncate().child(d ? `${d.root.split("/").pop()}/${slash >= 0 ? d.path.slice(0, slash + 1) : ""}` : "在右邊的 Changes 點一個檔案"))
-				.when(Boolean(d) && !v.diffNote, (el) => el.child(div().flex_none().child(`+${add}　−${del}`)))
+				.child(div().truncate().child(d ? `${d.root.split("/").pop()}/${slash >= 0 ? d.path.slice(0, slash + 1) : ""}` : "Click a file in Changes on the right"))
+				.when(Boolean(d) && !v.diffNote, (el) => el.child(div().flex_none().child(`+${add}  −${del}`)))
 				.child(div().flex_1())
-				.when(Boolean(d) && !v.sel, (el) => el.child(div().flex_none().child("點一行，再點另一行選一段，就能拿去問 agent")))
-				.when(Boolean(d), (el) => el.child(link(t, "diff-reload", "重新整理", (_e, cx) => v.reloadDiff(cx)))),
+				.when(Boolean(d) && !v.sel, (el) => el.child(div().flex_none().child("Click a line, then another, to ask an agent about them")))
+				.when(Boolean(d), (el) => el.child(link(t, "diff-reload", "Refresh", (_e, cx) => v.reloadDiff(cx)))),
 		);
 	const body =
 		v.diffNote && !v.rows.length
@@ -412,9 +412,9 @@ function askBar(v, t, pad) {
 				.items_baseline()
 				.text_size(11)
 				.text_color(t.dim)
-				.child(div().flex_none().text_color(t.accent).child(`已選 ${lineSpan(rows) || "0"} 行`))
-				.when(rows.length > ASK_MAX_LINES, (el) => el.child(div().child(`只會附前 ${ASK_MAX_LINES} 行`)))
-				.child(div().flex_none().child("問"))
+				.child(div().flex_none().text_color(t.accent).child(`Lines ${lineSpan(rows) || "0"}`))
+				.when(rows.length > ASK_MAX_LINES, (el) => el.child(div().child(`Only the first ${ASK_MAX_LINES} lines are sent`)))
+				.child(div().flex_none().child("Ask"))
 				.children(
 					targets.slice(0, 6).map((x) =>
 						div()
@@ -432,9 +432,9 @@ function askBar(v, t, pad) {
 							.child(x.label),
 					),
 				)
-				.when(!targets.length, (el) => el.child(div().child("沒有在跑的 agent")))
+				.when(!targets.length, (el) => el.child(div().child("No agents running")))
 				.child(div().flex_1())
-				.child(link(t, "ask-cancel", "取消", (_e, cx) => {
+				.child(link(t, "ask-cancel", "Cancel", (_e, cx) => {
 					v.sel = null;
 					cx.notify();
 				})),
@@ -455,6 +455,6 @@ function askBar(v, t, pad) {
 						.text_size(13)
 						.text_color(t.foreground),
 				)
-				.child(link(t, "ask-send", "送出", (_e, cx) => sendAsk(v, cx), Boolean(ready))),
+				.child(link(t, "ask-send", "Send", (_e, cx) => sendAsk(v, cx), Boolean(ready))),
 		);
 }

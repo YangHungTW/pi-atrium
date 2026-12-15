@@ -4,13 +4,13 @@
   "options": {
     "diff_open": {
       "kind": "choice",
-      "label": "Diff 開在哪",
-      "description": "在 Changes 點檔案時，差異開在哪裡。",
+      "label": "Diff opens",
+      "description": "Where a file's diff opens when you click it in Changes.",
       "default": "cover",
       "choices": [
-        { "value": "cover", "label": "蓋在終端上" },
-        { "value": "split", "label": "終端旁邊" },
-        { "value": "fullscreen", "label": "全螢幕" }
+        { "value": "cover", "label": "Over the terminal" },
+        { "value": "split", "label": "Beside the terminal" },
+        { "value": "fullscreen", "label": "Full screen" }
       ]
     },
     "sidebar_button": {

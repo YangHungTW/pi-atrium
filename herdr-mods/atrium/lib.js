@@ -3,19 +3,40 @@
 
 
 const KIND_LABEL = {
-	permission: "權限確認",
-	question: "等你回答",
-	verify: "等你驗證",
-	overdue_experiment: "實驗過期",
-	accept: "等你收下",
-	approve: "關卡待核准",
-	plan_review: "計畫待確認",
-	blocked: "卡住",
+	permission: "Permission",
+	question: "Question",
+	verify: "Verify",
+	overdue_experiment: "Experiment overdue",
+	accept: "Accept delivery",
+	approve: "Approve gate",
+	plan_review: "Plan review",
+	blocked: "Blocked",
 };
 /** Most urgent first: an agent stopped at a dialog waits on you right now. */
 const KIND_ORDER = ["permission", "question", "verify", "plan_review", "approve", "accept", "blocked", "overdue_experiment"];
 
 export const kindLabel = (kind) => KIND_LABEL[kind] ?? kind;
+
+/** A requirement's status by its code (the board's statusLabel is in the engine's language). */
+const STATUS_WORD = {
+	queued: "Queued",
+	planning: "Planning",
+	plan_review: "Plan review",
+	implementing: "Implementing",
+	verifying: "Verifying",
+	in_pr: "In PR",
+	delivered: "Delivered",
+	blocked: "Blocked",
+	done: "Done",
+	killed: "Killed",
+	cancelled: "Cancelled",
+};
+
+/** A requirement's status as the panel shows it: the word for its code (waiting on another one says which); an unknown code, the board's own label. */
+export function statusWord(r) {
+	if (r?.status === "blocked" && r.blocked?.needsPerson === false && r.blocked.waitsOn) return `Waiting on ${r.blocked.waitsOn}`;
+	return STATUS_WORD[r?.status] ?? r?.statusLabel ?? r?.status ?? "";
+}
 
 /** "(…，終端 t1k)" in a permission ask's first detail line: the terminal that waits. */
 export function askTerminal(detail) {
@@ -24,7 +45,7 @@ export function askTerminal(detail) {
 }
 
 const where = (project, id) =>
-	project === "_tasks" ? `任務 ${id}` : project === "_engine" ? "" : id === "_project" ? project : `${project} / ${id}`;
+	project === "_tasks" ? `Task ${id}` : project === "_engine" ? "" : id === "_project" ? project : `${project} / ${id}`;
 
 /** Everything waiting on the person, most urgent first. Each: { key, kind, title, where, detail, command?, url?, terminal?, toDispatcher? } */
 export function needsYou(status) {
@@ -32,7 +53,7 @@ export function needsYou(status) {
 	const out = [];
 	for (const it of status.awaiting?.items ?? []) {
 		if (it.kind === "verify") {
-			out.push({ key: `verify:${it.project}/${it.id}/${it.env}`, kind: "verify", title: it.title, where: `${where(it.project, it.id)}　${it.env ?? ""}`.trim(), detail: "", url: it.url ?? null });
+			out.push({ key: `verify:${it.project}/${it.id}/${it.env}`, kind: "verify", title: it.title, where: [where(it.project, it.id), it.env].filter(Boolean).join(" · "), detail: "", url: it.url ?? null });
 		} else if (it.kind === "question") {
 			const detail = it.question?.detail ?? "";
 			const lines = detail.split("\n");
@@ -82,6 +103,7 @@ export function activeByProject(status) {
 			title: r.title,
 			status: r.status,
 			statusLabel: r.statusLabel,
+			statusWord: statusWord(r),
 			stage: r.stage?.name ?? null,
 			progress,
 			owner: r.owner ?? null,
@@ -89,7 +111,7 @@ export function activeByProject(status) {
 		});
 	}
 	const names = [...groups.keys()].sort((a, b) => (a === "_tasks") - (b === "_tasks") || a.localeCompare(b));
-	return names.map((name) => ({ project: name, label: name === "_tasks" ? "無專案任務" : name, reqs: groups.get(name) }));
+	return names.map((name) => ({ project: name, label: name === "_tasks" ? "Tasks" : name, reqs: groups.get(name) }));
 }
 
 /** Requirements only waiting on another one: nothing for the person to do. */
@@ -155,7 +177,7 @@ export function ago(iso, now = Date.now()) {
 	const t = Date.parse(iso ?? "");
 	if (!Number.isFinite(t)) return "";
 	const m = Math.max(0, Math.floor((now - t) / 60000));
-	if (m < 1) return "剛剛";
+	if (m < 1) return "now";
 	if (m < 60) return `${m}m`;
 	const h = Math.floor(m / 60);
 	return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
@@ -228,8 +250,8 @@ export function selectedRows(rows, sel) {
 	return rows.slice(a, b + 1).filter((r) => r.kind !== "@");
 }
 
-/** "舊 12–14 / 新 12–15": the lines a selection covers on each side ("" for a side it has none of). */
-export function lineSpan(rows) {
+/** "old 12–14 / new 12–15": the lines a selection covers on each side ("" for a side it has none of), in `words`. */
+export function lineSpan(rows, words = ["old", "new"]) {
 	const side = (key, word) => {
 		const ns = rows.map((r) => r[key]).filter((n) => typeof n === "number");
 		if (!ns.length) return "";
@@ -237,7 +259,7 @@ export function lineSpan(rows) {
 		const hi = Math.max(...ns);
 		return `${word} ${lo === hi ? lo : `${lo}–${hi}`}`;
 	};
-	return [side("old", "舊"), side("new", "新")].filter(Boolean).join(" / ");
+	return [side("old", words[0]), side("new", words[1])].filter(Boolean).join(" / ");
 }
 
 export const ASK_MAX_LINES = 200;
@@ -249,14 +271,14 @@ export const ASK_MAX_LINES = 200;
 export function askText({ root, path }, rows, question) {
 	const lines = rows.slice(0, ASK_MAX_LINES).map((r) => (r.kind === "\\" ? `\\ ${r.text}` : `${r.kind}${r.text}`));
 	const cut = rows.length > ASK_MAX_LINES ? `\n（只附前 ${ASK_MAX_LINES} 行，共 ${rows.length} 行）` : "";
-	const span = lineSpan(rows);
+	const span = lineSpan(rows, ["舊", "新"]); // sent to the agent: askText stays Chinese
 	return `關於 ${root}/${path}${span ? `（${span} 行）` : ""}這段還沒 commit 的變更：\n\`\`\`diff\n${lines.join("\n")}\n\`\`\`${cut}\n${question.trim()}`;
 }
 
 // --- Agents: grouped by project and role ------------------------------------------------------------------
 
 const NAME_MAX = 32; // HERDR_NAME_MAX in extensions/lib/common.ts
-export const ROLE_LABEL = { w: "實作", r: "審查", v: "驗收" };
+export const ROLE_LABEL = { w: "Worker", r: "Reviewer", v: "Verifier" };
 const ROLE_ORDER = ["w", "r", "v"];
 
 /**
@@ -327,7 +349,7 @@ export function topStatus(list) {
  */
 export function agentTree(g, folded = new Set()) {
 	const rows = [];
-	if (g.dispatcher) rows.push({ kind: "dispatcher", guide: "", label: "總管", agent: g.dispatcher });
+	if (g.dispatcher) rows.push({ kind: "dispatcher", guide: "", label: "Dispatcher", agent: g.dispatcher });
 	const branch = (kind, key, label, members, children, extra = {}) => {
 		const open = !folded.has(key);
 		rows.push({ kind, guide: "", label, key, open, members, ...extra });
@@ -345,7 +367,7 @@ export function agentTree(g, folded = new Set()) {
 	};
 	for (const p of g.projects) {
 		const kids = [];
-		if (p.owner) kids.push({ row: { kind: "agent", label: "負責人", agent: p.owner } });
+		if (p.owner) kids.push({ row: { kind: "agent", label: "Owner", agent: p.owner } });
 		for (const r of p.reqs) {
 			kids.push({
 				key: `r:${p.project}/${r.id}`,
@@ -357,7 +379,7 @@ export function agentTree(g, folded = new Set()) {
 		branch("project", `p:${p.project}`, p.project, members, kids);
 	}
 	if (g.others.length) {
-		branch("others", "others", "其他", g.others, g.others.map((a) => ({ row: { kind: "agent", label: null, agent: a } })));
+		branch("others", "others", "Others", g.others, g.others.map((a) => ({ row: { kind: "agent", label: null, agent: a } })));
 	}
 	return rows;
 }
