@@ -394,3 +394,37 @@ export function reqSpaceAction(spaces, panes, worktree) {
 	const s = worktreeSpace(spaces, panes, worktree);
 	return s ? { command: "space.select", args: { id: s.id } } : { command: "space.new", args: { folder: worktree } };
 }
+
+// --- The dispatcher's space: named PI-Atrium instead of the folder it started in ("Projects") ------------------
+
+export const DISPATCHER_SPACE_NAME = "PI-Atrium";
+
+/** The space the dispatcher's terminal is in (a pane of one of its tabs), or null: no dispatcher, or in no space's pane. */
+export function dispatcherSpace(spaces, panes, dispatcher) {
+	if (!dispatcher) return null;
+	const pane = (panes ?? []).find((p) => p.terminal && p.terminal === dispatcher);
+	if (!pane) return null;
+	return (spaces ?? []).find((s) => (s.tabs ?? []).some((t) => t.id === pane.tab)) ?? null;
+}
+
+/**
+ * The rename for the space the dispatcher's terminal is in, among Herdr's spaces() and panes(): { id, name } when that
+ * space has Herdr's automatic name, null when there is no dispatcher, it is in no space's pane (only pinned), or the
+ * space is already called PI-Atrium or someone named it. Other spaces are never touched.
+ */
+export function dispatcherSpaceRename(spaces, panes, dispatcher) {
+	const space = dispatcherSpace(spaces, panes, dispatcher);
+	if (!space || space.named || space.name === DISPATCHER_SPACE_NAME) return null;
+	return { id: space.id, name: DISPATCHER_SPACE_NAME };
+}
+
+/**
+ * One read's step: `handled` is the dispatcher whose space was already dealt with (renamed, or found not to need it).
+ * A new dispatcher is handled only once its space is found; until then (Herdr's layout still loading, or only pinned)
+ * it stays unhandled and the next read tries again. A handled one never renames again (a person's later "" stays).
+ */
+export function dispatcherSpaceStep(spaces, panes, dispatcher, handled) {
+	if (!dispatcher || dispatcher === handled) return { rename: null, handled };
+	if (!dispatcherSpace(spaces, panes, dispatcher)) return { rename: null, handled };
+	return { rename: dispatcherSpaceRename(spaces, panes, dispatcher), handled: dispatcher };
+}
