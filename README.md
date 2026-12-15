@@ -225,15 +225,17 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 **附帶的 `pi-atrium` layout**（`herdr-layouts/pi-atrium.json`）加上 `atrium` mod（`herdr-mods/atrium/`）：
 
+- **畫面文字是英文**：layout 的設定選項和 mod 自己畫的字（標題、按鈕、空狀態、角色和狀態字、樹的標籤）都是英文，下面用括號標出畫面上的字。從看板或 agent 來的內容照原文顯示，所以需求標題、卡住原因、權限確認細節、關卡名仍是中文，畫面會中英混雜；需求的狀態字由 mod 依狀態代碼（`implementing`、`blocked`…）自己產生，不用看板的中文 `statusLabel`（不認得的代碼才顯示看板的原字）。Changes 的「問 agent」送給 agent 的文字照舊是中文。
+
 - 左側：spaces 和 agents 列表，跟 Herdr 內建的一樣。需求的 worktree 在你點它之後才有 space（見〈需求的 space〉）。
-- 左側欄的 **Agents** 是一棵樹（像 NERDTree）：最上面是總管，自己一列、下面一條線；接著每個專案是一個分支，底下是負責人和每個需求（用看板上的標題，字比專案淡），需求底下是在做它的 agent（實作、審查、驗收）；不是 pi-atrium 的 agent 在「其他」。還沒完成、已經建了 worktree 的需求，底下沒有 agent 也會列出；需求完成、底下也沒有 agent 了就從樹上消失。樹的線連到每一列，專案和需求都可以收起來（收起時右邊寫裡面有幾個 agent，有需要你的就寫「需要你」）。所有 agent（包括總管）的名字都是同一個顏色，專案和需求是一般文字，一眼就分得出哪些是 agent；狀態用字寫在右邊，需要你的用強調色；點 agent 就到那個終端；點需求的標題就到它 worktree 的 space（還沒有就開一個），點標題前的箭頭是收合。
-- 右側面板預設是 **Atrium**，另外兩個分頁是 Changes 和 Files。**Changes** 列出目前終端所在 repo 變更的檔案；點檔案，差異會開在主畫面，兩邊都標行號，再點別的檔案就換成那個檔案的差異。開在哪裡可以在 Settings > Look 的「Diff 開在哪」選：蓋在終端上（預設：開在終端旁邊再放大成整個分頁，按「關閉」回到終端）、終端旁邊，或全螢幕（蓋住整個視窗，Esc 關掉）。在差異裡點一行，再點另一行選一段，下面會出現問 agent 的欄位：選要問哪個 agent（預設是你點 Changes 前所在的終端），打問題按 Enter，選的那幾行（最多 200 行）和檔案位置會跟著問題用 `hc send` 送過去。原本 Herdr 的 Changes 面板有 commit 欄位，這裡沒有：commit 照舊在終端裡做。Atrium 讀 `pi-atrium status`，列出：
+- 左側欄的 **Agents** 是一棵樹（像 NERDTree）：最上面是總管（Dispatcher），自己一列、下面一條線；接著每個專案是一個分支，底下是負責人（Owner）和每個需求（用看板上的標題，字比專案淡），需求底下是在做它的 agent（Worker、Reviewer、Verifier）；不是 pi-atrium 的 agent 在 Others。還沒完成、已經建了 worktree 的需求，底下沒有 agent 也會列出；需求完成、底下也沒有 agent 了就從樹上消失。樹的線連到每一列，專案和需求都可以收起來（收起時右邊寫裡面有幾個 agent，有需要你的就寫 Needs you）。所有 agent（包括總管）的名字都是同一個顏色，專案和需求是一般文字，一眼就分得出哪些是 agent；狀態用字寫在右邊，需要你的用強調色；點 agent 就到那個終端；點需求的標題就到它 worktree 的 space（還沒有就開一個），點標題前的箭頭是收合。
+- 右側面板預設是 **Atrium**，另外兩個分頁是 Changes 和 Files。**Changes** 列出目前終端所在 repo 變更的檔案；點檔案，差異會開在主畫面，兩邊都標行號，再點別的檔案就換成那個檔案的差異。開在哪裡可以在 Settings > Look 的 Diff opens 選：Over the terminal（預設：開在終端旁邊再放大成整個分頁，按 Close 回到終端）、Beside the terminal，或 Full screen（蓋住整個視窗，Esc 關掉）。在差異裡點一行，再點另一行選一段，下面會出現問 agent 的欄位：選要問哪個 agent（預設是你點 Changes 前所在的終端），打問題按 Enter，選的那幾行（最多 200 行）和檔案位置會跟著問題用 `hc send` 送過去。原本 Herdr 的 Changes 面板有 commit 欄位，這裡沒有：commit 照舊在終端裡做。Atrium 讀 `pi-atrium status`，列出：
   - 等你處理的事，最急的在最上面：卡在權限確認的 agent（含完整指令）、等你回答的確認、等你驗證的 PR、卡住、過期的實驗。
   - 進行中的需求，依專案分組，寫出階段和第幾關。
   - 在等其他需求的需求。
-  - 它只負責指給你看，不會替你按：點「到那個終端」跳到等你的 agent，點「開 PR」用瀏覽器開，點需求跳到負責人的終端。核准照舊在原本的確認視窗、總管或 GitHub。
+  - 它只負責指給你看，不會替你按：點 Go to terminal 跳到等你的 agent，點 Open PR 用瀏覽器開，點需求跳到負責人的終端。核准照舊在原本的確認視窗、總管或 GitHub。
 - Dock 圖示上的數字是等你處理的件數。
-- **總管固定在畫面下方**：切到 worktree 的 space 或別的分頁時，總管的終端還在下面，可以直接打字。你看的分頁本來就有總管時會自動收起，免得同一個終端出現兩次。Atrium 上方的「收起總管／釘選總管」可以關掉這個功能。
+- **總管固定在畫面下方**：切到 worktree 的 space 或別的分頁時，總管的終端還在下面，可以直接打字。你看的分頁本來就有總管時會自動收起，免得同一個終端出現兩次。Atrium 上方的 Hide Dispatcher／Pin Dispatcher 可以關掉這個功能。
 - 狀態資料夾一有變化（看板、確認、總管重開）就重新讀一次，另外每 30 秒讀一次（視窗看不到時不讀）。Atrium 只在 `~/.local/bin/pi-atrium`、`~/.pi/atrium-state` 找資料。每個 office 各有一份資料（`PI_ATRIUM_DATA`）時，要在 layout 的 `atrium` 區塊加 `props` 的 `command`、`state`，指到那個 office。
 - **總管的 space 叫 PI-Atrium**：Herdr 替沒人命名的 space 用第一個終端所在的資料夾當名稱，總管在 `~/Projects` 啟動就會顯示「Projects」。mod 在總管出現或換了終端時，找出總管終端所在的那個 space，用 `space.rename` 改名為「PI-Atrium」，只呼叫一次，不是每次重繪；當下還找不到（App 剛開、layout 還在載入，或總管只在釘選區塊）就等下次讀取再試，找到並處理過後就不再呼叫（邏輯在 `herdr-mods/atrium/lib.js` 的 `dispatcherSpaceStep`）。這件事由左側欄的 Agents 區塊做，沒用 pi-atrium layout 就不會改名。你自己命名過的 space 不會被改，其他 space 也一律不動；總管不在任何 space 的 pane 裡（例如只在下方釘選區塊）時什麼都不做。改名後 Herdr 把它當成有人命名的 space，總管之後換到別的 space，舊的那個仍叫 PI-Atrium。想改回自動名稱：在 App 裡對那個 space 改名，或 `herdr-app do space.rename --id <space id> --name ""`（給空字串就恢復 Herdr 自動取的名稱）。
 - 總管換了終端時，mod 會改寫 layout 檔裡 `dispatcher-pin` 那一行，只改那一行，其他不動。安裝和移除比對 layout 時會跳過這一行，所以這份 layout 仍然算是 pi-atrium 裝的。

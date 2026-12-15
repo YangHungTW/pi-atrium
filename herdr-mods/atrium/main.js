@@ -49,7 +49,7 @@ function findNode(node, id) {
 function goTo(ref) {
 	const t = findTerminal(terminals(), ref);
 	if (!t) {
-		notify({ title: "找不到這個終端", body: `${ref} 已經結束了。`, level: "warning" });
+		notify({ title: "Terminal not found", body: `${ref} has exited.`, level: "warning" });
 		return;
 	}
 	const pane = panes().find((p) => p.terminal === t.address);
@@ -154,7 +154,7 @@ export default class Atrium extends View {
 				this.error = (r.stderr || r.stdout || `exit ${r.code}`).trim().split("\n").slice(-2).join(" ");
 			}
 		} catch (e) {
-			this.error = `讀不到 pi-atrium status（${String(e?.message ?? e)}）`;
+			this.error = `Cannot read pi-atrium status (${String(e?.message ?? e)})`;
 		}
 		this.loadedAt = new Date().toISOString();
 		const b = this.status ? badgeText(this.status) : null;
@@ -210,9 +210,9 @@ export default class Atrium extends View {
 			.bg(t.background)
 			.border_t(1)
 			.border_color(t.border)
-			.child(label(t, "總管"))
+			.child(label(t, "Dispatcher"))
 			.child(div().flex_1())
-			.when(want, (el) => el.child(link(t, "pin-hide", "收起", () => setShared(WANT_KEY, false))));
+			.when(want, (el) => el.child(link(t, "pin-hide", "Hide", () => setShared(WANT_KEY, false))));
 	}
 
 	renderPanelTabs(t) {
@@ -247,8 +247,8 @@ export default class Atrium extends View {
 			.px(PAD)
 			.gap(4)
 			.bg(t.background)
-			.child(div().text_size(13).text_color(t.muted).child("總管還沒啟動。"))
-			.child(div().text_size(12).text_color(t.dim).child("在任何終端輸入 pi-dispatcher，它就會出現在這裡。"));
+			.child(div().text_size(13).text_color(t.muted).child("The dispatcher is not running."))
+			.child(div().text_size(12).text_color(t.dim).child("Run pi-dispatcher in any terminal and it shows up here."));
 	}
 
 	section(t, id, title, count, body) {
@@ -270,7 +270,7 @@ export default class Atrium extends View {
 						cx.notify();
 					})
 					.child(label(t, title))
-					.child(div().text_size(11).text_color(t.dim).child(folded ? `${count}　展開` : String(count))),
+					.child(div().text_size(11).text_color(t.dim).child(folded ? `${count}  Show` : String(count))),
 			)
 			.when(!folded, (el) => el.child(body));
 	}
@@ -278,10 +278,10 @@ export default class Atrium extends View {
 	needItem(t, it) {
 		const mono = settings()?.font_family ?? "JetBrains Mono";
 		const actions = [];
-		if (it.kind === "permission" && it.terminal) actions.push(link(t, `go-${it.key}`, "到那個終端", () => goTo(it.terminal), true));
-		if (it.kind === "permission" && this.dispatcher) actions.push(link(t, `asks-${it.key}`, "在總管用 /asks", () => goTo(this.dispatcher)));
-		if (it.url) actions.push(link(t, `pr-${it.key}`, "開 PR", () => exec("open", [it.url]).catch(() => undefined), true));
-		if (it.toDispatcher && this.dispatcher) actions.push(link(t, `disp-${it.key}`, "到總管", () => goTo(this.dispatcher)));
+		if (it.kind === "permission" && it.terminal) actions.push(link(t, `go-${it.key}`, "Go to terminal", () => goTo(it.terminal), true));
+		if (it.kind === "permission" && this.dispatcher) actions.push(link(t, `asks-${it.key}`, "/asks in Dispatcher", () => goTo(this.dispatcher)));
+		if (it.url) actions.push(link(t, `pr-${it.key}`, "Open PR", () => exec("open", [it.url]).catch(() => undefined), true));
+		if (it.toDispatcher && this.dispatcher) actions.push(link(t, `disp-${it.key}`, "Go to Dispatcher", () => goTo(this.dispatcher)));
 		return v_flex()
 			.id(`need-${it.key}`)
 			.gap(3)
@@ -298,13 +298,13 @@ export default class Atrium extends View {
 	reqRow(t, r) {
 		const owner = findTerminal(terminals(), r.owner);
 		const stuck = r.status === "blocked";
-		const meta = [r.stage && r.progress ? `${r.progress}　${r.stage}` : r.stage, ago(r.updated)].filter(Boolean).join("　·　");
+		const meta = [r.stage && r.progress ? `${r.progress}  ${r.stage}` : r.stage, ago(r.updated)].filter(Boolean).join("  ·  ");
 		return v_flex()
 			.id(`req-${r.key}`)
 			.gap(2)
 			.when(Boolean(owner), (el) => el.cursor_pointer().hover((s) => s.opacity(0.75)).on_click(() => goTo(owner.address)))
 			.child(div().text_size(13).line_height(1.35).text_color(t.foreground).child(r.title ?? r.id))
-			.child(div().truncate().text_size(11).text_color(stuck ? t.accent : t.dim).child(r.statusLabel ?? ""))
+			.child(div().truncate().text_size(11).text_color(stuck ? t.accent : t.dim).child(r.statusWord ?? ""))
 			.when(Boolean(meta), (el) => el.child(div().truncate().text_size(11).text_color(t.dim).child(meta)));
 	}
 
@@ -323,7 +323,7 @@ export default class Atrium extends View {
 					.items_baseline()
 					.gap(10)
 					.child(div().text_size(40).line_height(1).text_color(needs.length ? t.accent : t.dim).child(s ? String(needs.length) : "–"))
-					.child(div().text_size(12).text_color(t.muted).child(needs.length ? "件事等你處理" : "沒有等你的事")),
+					.child(div().text_size(12).text_color(t.muted).child(needs.length ? (needs.length === 1 ? "thing needs you" : "things need you") : "Nothing needs you")),
 			)
 			.child(
 				h_flex()
@@ -331,24 +331,24 @@ export default class Atrium extends View {
 					.pt(6)
 					.text_size(11)
 					.text_color(t.dim)
-					.child(div().child(`${active} 個進行中`))
-					.when(held.length > 0, (el) => el.child(div().child(`${held.length} 個在等其他需求`)))
+					.child(div().child(`${active} in progress`))
+					.when(held.length > 0, (el) => el.child(div().child(`${held.length} waiting on others`)))
 					.child(div().flex_1())
-					.when(Boolean(this.dispatcher), (el) => el.child(link(t, "pin-toggle", want ? "收起總管" : "釘選總管", () => setShared(WANT_KEY, !want))))
-					.child(link(t, "reload", "重新整理", (_e, cx) => this.refresh(cx))),
+					.when(Boolean(this.dispatcher), (el) => el.child(link(t, "pin-toggle", want ? "Hide Dispatcher" : "Pin Dispatcher", () => setShared(WANT_KEY, !want))))
+					.child(link(t, "reload", "Refresh", (_e, cx) => this.refresh(cx))),
 			);
 
 		const parts = [];
-		if (!s && !this.error) parts.push(div().text_size(12).text_color(t.dim).child("讀取中…"));
+		if (!s && !this.error) parts.push(div().text_size(12).text_color(t.dim).child("Loading…"));
 		if (this.error) parts.push(div().text_size(12).line_height(1.45).text_color(t.accent).child(this.error));
 		if (s) {
 			if (needs.length)
-				parts.push(this.section(t, "needs", "等你處理", needs.length, separated(t, needs.map((it) => this.needItem(t, it)), 14)));
+				parts.push(this.section(t, "needs", "Needs you", needs.length, separated(t, needs.map((it) => this.needItem(t, it)), 14)));
 			parts.push(
 				this.section(
 					t,
 					"active",
-					"進行中",
+					"In progress",
 					active,
 					active
 						? v_flex().gap(22).children(
@@ -359,7 +359,7 @@ export default class Atrium extends View {
 										.child(separated(t, g.reqs.map((r) => this.reqRow(t, r)), 10)),
 								),
 							)
-						: div().text_size(12).text_color(t.dim).child("沒有進行中的需求。"),
+						: div().text_size(12).text_color(t.dim).child("No requirements in progress."),
 				),
 			);
 			if (held.length)
@@ -367,7 +367,7 @@ export default class Atrium extends View {
 					this.section(
 						t,
 						"held",
-						"等其他需求",
+						"Waiting on others",
 						held.length,
 						separated(
 							t,
@@ -388,6 +388,6 @@ export default class Atrium extends View {
 			.bg(t.background)
 			.child(div().px(PAD).pt(18).pb(22).child(head))
 			.child(div().id("atrium-scroll").flex_1().min_h(0).overflow_y_scrollbar().px(PAD).pb(PAD).child(v_flex().gap(28).children(parts)))
-			.child(div().px(PAD).py(8).text_size(10).text_color(t.dim).child(this.loadedAt ? `更新於 ${ago(this.loadedAt)}　·　點需求到負責人的終端` : ""));
+			.child(div().px(PAD).py(8).text_size(10).text_color(t.dim).child(this.loadedAt ? `Updated ${ago(this.loadedAt)}  ·  click a requirement to go to its Owner` : ""));
 	}
 }
