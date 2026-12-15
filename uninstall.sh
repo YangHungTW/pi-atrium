@@ -8,6 +8,7 @@ set -euo pipefail
 ATRIUM_HOME="${PI_ATRIUM_HOME:-$HOME/.pi/atrium}"
 BIN_DIR="${PI_ATRIUM_BIN:-$HOME/.local/bin}"
 HC_TEMPLATES="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates"
+HERDR_APP_DIR="${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}"
 PURGE=0
 [ "${1:-}" = "--purge" ] && PURGE=1
 
@@ -58,6 +59,24 @@ for t in pi-owner pi-worker pi-worker-fast pi-reviewer pi-verifier pi-assistant 
     [ -f "$f.bak" ] && mv "$f.bak" "$f"
   fi
 done
+# the Herdr App layout: only the copy install.sh put there (same as the state folder's or this checkout's); a .bak of yours
+# comes back. atrium.json's herdr.layout goes back to null only when it is "pi-atrium".
+layout_dest="$HERDR_APP_DIR/layouts/pi-atrium.json"
+if [ -f "$layout_dest" ] && { cmp -s "$layout_dest" "$STATE_DIR/herdr-layout-installed.json" || cmp -s "$layout_dest" "$SRC/herdr-layouts/pi-atrium.json"; }; then
+  rm -f "$layout_dest" "$STATE_DIR/herdr-layout-installed.json"
+  [ -f "$layout_dest.bak" ] && mv "$layout_dest.bak" "$layout_dest"
+  echo "已移除 Herdr App layout：${layout_dest}"
+fi
+if [ -f "$ATRIUM_CONFIG" ] && command -v node >/dev/null; then
+  CONFIG="$ATRIUM_CONFIG" node -e '
+    const fs = require("fs"); const file = process.env.CONFIG;
+    let cfg; try { cfg = JSON.parse(fs.readFileSync(file, "utf8")); } catch { process.exit(0); }
+    if (cfg?.herdr?.layout !== "pi-atrium") process.exit(0);
+    cfg.herdr.layout = null;
+    fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n");
+    console.log("已把 " + file + " 的 herdr.layout 改回 null。");
+  ' || true
+fi
 # the skills install.sh added: its list is in the state folder; the script is the installed one, else this checkout's
 skills_manifest="$STATE_DIR/skills-installed.json"
 if [ -f "$skills_manifest" ]; then

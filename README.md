@@ -145,7 +145,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | `worktrees` | `null`（herdr 的 worktree 資料夾） | 需求 worktree 放哪裡 | `PI_ATRIUM_WORKTREES` |
 | `tasksRoot` | `~/pi-tasks` | 無專案任務的資料夾 | `PI_ATRIUM_TASKS_ROOT` |
 | `adminZones` | `[]` | 管理員另外可以改的資料夾（每次仍要你核准） | `PI_ATRIUM_ADMIN_ZONES`（`:` 分隔） |
-| `herdr.layout` | `null`（不切換） | 總管啟動時把 Herdr App 切到這個 layout，見〈Herdr App 的 layout〉 | `PI_ATRIUM_HERDR_LAYOUT` |
+| `herdr.layout` | `null`（不切換）；有 Herdr App 時 `install.sh` 設成 `"pi-atrium"` | 總管啟動時把 Herdr App 切到這個 layout，見〈Herdr App 的 layout〉 | `PI_ATRIUM_HERDR_LAYOUT` |
 | `watchdog.stallMinutes` | `120` | 進行中（規劃、實作、驗證）的需求，看板這麼多分鐘沒變化，總管就跟你說可能卡住了。`null`：不檢查 | `PI_ATRIUM_STALL_MINUTES`（`none` 是不檢查） |
 | `watchdog.goneMinutes` | `10` | 進行中的需求，負責人或 worker 的終端不見了，而且看板這麼多分鐘沒變化，總管就跟你說（剛開的 worker 不會被誤報） | `PI_ATRIUM_GONE_MINUTES` |
 | `gate.reuseMinutes` | `60` | 需求的閘門和檢查在同一個 commit、同樣的指令、乾淨的工作目錄已經全過時，這麼多分鐘內再跑就沿用那次結果，不重跑（見〈閘門結果的沿用〉）。`null`：每次都重跑 | `PI_ATRIUM_GATE_REUSE_MINUTES`（`none` 是每次都重跑） |
@@ -162,7 +162,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - 寫錯或不認得的欄位不會被默默忽略：整份設定檔先不採用（環境變數寫錯則只有那一項不採用），每個 agent 啟動時都會顯示錯誤。
 - 改了設定檔，下一次讀到時就生效；資料夾類的設定（`tasksRoot`）要重開 agent。
 - 模型與 AWS 設定仍然在 `atrium.env`。`atrium.env` 裡 export 的值會優先於設定檔，安裝時寫入的 `PI_ATRIUM_PROJECTS_ROOT` 也一樣：要改用設定檔就把那一行刪掉。
-- `install.sh` 只在檔案不存在時建立 `atrium.json`（內容是上面的預設），已經有的不會覆蓋。
+- `install.sh` 只在檔案不存在時建立 `atrium.json`（內容是上面的預設），已經有的不會覆蓋。例外有兩個：沒有 `allowCommands` 時加入預設清單；有 Herdr App 時把 `herdr.layout` 設成 `"pi-atrium"`（每次都設，並印出原本的值）。其他欄位不動，讀不懂的檔案只警告不改。不想切換就改回 `null`，或用 `PI_ATRIUM_HERDR_LAYOUT` 蓋過。
 - 確認次數的三個設定見下一節〈確認次數〉。
 - 背壓上限：新安裝在 `atrium.env` 寫入空的 `PI_ATRIUM_MAX_AWAITING`（無上限）。舊版安裝會自動寫入 `PI_ATRIUM_MAX_AWAITING='3'`，重跑 `install.sh` 時這一行會被改成註解並顯示提示；如果 3 是你自己要的，把 `#` 拿掉，或在 `atrium.json` 設 `backpressure.maxAwaiting`。其他值是你自己設的，會保留。
 
@@ -218,7 +218,22 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - layout 還在載入時，`space.new` 這類調整視窗結構的指令會失敗：worktree 照樣建好，只是沒有自動開 space，自己在 App 裡開就好。
 - 新的 layout 如果沒有顯示 space 的區塊，新開的 worktree space 會看不到，但看板和流程都不受影響。
 
-選配：在 `atrium.json` 設 `"herdr": { "layout": "<名稱>" }`（或 `PI_ATRIUM_HERDR_LAYOUT`），總管每次啟動時就會把 Herdr App 切到那個 layout。切換失敗（App 沒開、沒有這個 layout）只會顯示提醒，不影響工作；之後你在 App 裡怎麼換都可以。
+在 `atrium.json` 設 `"herdr": { "layout": "<名稱>" }`（或 `PI_ATRIUM_HERDR_LAYOUT`，優先於設定檔），總管每次啟動時就會把 Herdr App 切到那個 layout。切換失敗（App 沒開、沒有這個 layout）只會顯示提醒，不影響工作；之後你在 App 裡怎麼換都可以。
+
+**附帶的 `pi-atrium` layout**（`herdr-layouts/pi-atrium.json`）：以 Herdr App 內建的 main 為底，
+
+- 左側：spaces 區塊（每個需求的 worktree 一個 space）和 agents 列表（看得出哪個 agent 在等權限確認）
+- 上方：分頁列；中間：主 pane 顯示目前的分頁，總管的分頁開著就一直看得到
+- 右側：files／changes 面板，預設展開
+- 跟 main 的差別：右側面板預設展開，沒有「Pane gaps」選項（間距固定不留）
+
+`install.sh` 看到 Herdr App（有 `~/.config/herdr-app`，或有 `herdr-app` 指令；`HERDR_APP_HOME`、`XDG_CONFIG_HOME` 照 Herdr App 的規則）時：
+
+- 把它裝到 `~/.config/herdr-app/layouts/pi-atrium.json`，你其他的 layout 不動。同名檔是你自己的（不是 pi-atrium 裝的那份）時，先備份成 `pi-atrium.json.bak` 並警告（已經有不同的 `.bak` 時改存 `.bak.<時間>`，不覆蓋）；重跑時直接更新自己裝的那份。
+- 把 `atrium.json` 的 `herdr.layout` 設成 `"pi-atrium"`，已經有的設定檔也一樣（印出原本的值，方便改回去）。
+- 沒有 Herdr App，或加了 `--skip-herdr`，就不裝也不設定。
+
+不想每次啟動都切換：把 `herdr.layout` 改回 `null`（重跑 `install.sh` 會再設回 `"pi-atrium"`），或在 `atrium.env` 設 `PI_ATRIUM_HERDR_LAYOUT=<其他 layout>`。`uninstall.sh` 會移除它裝的 `pi-atrium.json`（你改過的或你自己的不刪，`.bak` 會放回去），`herdr.layout` 是 `"pi-atrium"` 時改回 `null`。這個 layout 畫面對不對只能親眼確認：`herdr-app do layout.switch --name pi-atrium`。
 
 **開發一定在需求的 worktree**：負責人用 `req_worktree` 建 `req/<id>` 的 worktree，`worker_start` 讓 worker 在那裡改、commit，`reviewer_start` 讓 reviewer 檢查。總管和負責人都沒有 bash；任何角色寫主 checkout 都會被 permission-gate 擋下（負責人自己的 `.pi-task/` 除外；bash 指令裡只是讀主 checkout 的檔案不算，例如 `cat <主 checkout>/.pi-task/req/<id>/REQ.md; git status; ls`，同一行有 `git -C <主 checkout> …`、`cd <主 checkout>`、`cp`、導向進去的照擋）；worker 和 reviewer 不在需求的 worktree 就不啟動。`req_worktree` 會在專案的 repo 裝 pre-commit hook（`.git/hooks/pre-commit`），在主 checkout 的 main、master 或預設分支上 commit 會被拒絕：
 
