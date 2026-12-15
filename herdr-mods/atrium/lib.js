@@ -394,3 +394,21 @@ export function reqSpaceAction(spaces, panes, worktree) {
 	const s = worktreeSpace(spaces, panes, worktree);
 	return s ? { command: "space.select", args: { id: s.id } } : { command: "space.new", args: { folder: worktree } };
 }
+
+// --- The dispatcher's space: named PI-Atrium instead of the folder it started in ("Projects") ------------------
+
+export const DISPATCHER_SPACE_NAME = "PI-Atrium";
+
+/**
+ * The rename for the space the dispatcher's terminal is in, among Herdr's spaces() and panes(): { id, name } when that
+ * space has Herdr's automatic name, null when there is no dispatcher, it is in no space's pane (only pinned), or the
+ * space is already called PI-Atrium or someone named it. Other spaces are never touched.
+ */
+export function dispatcherSpaceRename(spaces, panes, dispatcher) {
+	if (!dispatcher) return null;
+	const pane = (panes ?? []).find((p) => p.terminal && p.terminal === dispatcher);
+	if (!pane) return null;
+	const space = (spaces ?? []).find((s) => (s.tabs ?? []).some((t) => t.id === pane.tab));
+	if (!space || space.named || space.name === DISPATCHER_SPACE_NAME) return null;
+	return { id: space.id, name: DISPATCHER_SPACE_NAME };
+}

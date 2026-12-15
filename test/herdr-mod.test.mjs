@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-	activeByProject, agentTree, askText, groupAgents, reqSpaceAction, within, worktreeSpace, isAgentName, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
+	activeByProject, agentTree, askText, groupAgents, reqSpaceAction, within, worktreeSpace, dispatcherSpaceRename, DISPATCHER_SPACE_NAME, isAgentName, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
 } from "../herdr-mods/atrium/lib.js";
 
 const LAYOUT = readFileSync(fileURLToPath(new URL("../herdr-layouts/pi-atrium.json", import.meta.url)), "utf8");
@@ -303,4 +303,26 @@ test("worktreeSpace / reqSpaceAction: select the space open on the worktree, els
 	assert.deepEqual(reqSpaceAction([space("s9", "/x", ["tab9"]), space("s10", WT)], [pane("tab9", WT)], WT), { command: "space.select", args: { id: "s10" } });
 	// no worktree: nothing to open (the click folds)
 	assert.equal(reqSpaceAction([space("s2", WT)], [], null), null);
+});
+
+test("dispatcherSpaceRename: the dispatcher's space only, and only while Herdr names it", () => {
+	const space = (id, tabs, name = "Projects", named = false) => ({ id, name, named, folder: "", machine: null, active: false, tabs: tabs.map((t) => ({ id: t })) });
+	const pane = (tab, terminal) => ({ pane: `p-${terminal}`, terminal, tab, cwd: "/Users/me/Projects" });
+	const P = [pane("tab1", "t-other"), pane("tab2", "t-disp"), pane("tab3", "t-third")];
+	assert.equal(DISPATCHER_SPACE_NAME, "PI-Atrium");
+	// unnamed: renamed, and only the space holding the dispatcher (not the first or any other)
+	const S = [space("s1", ["tab1"], "shop"), space("s2", ["tab0", "tab2"]), space("s3", ["tab3"], "web")];
+	assert.deepEqual(dispatcherSpaceRename(S, P, "t-disp"), { id: "s2", name: "PI-Atrium" });
+	// named by the person: left alone
+	assert.equal(dispatcherSpaceRename([space("s2", ["tab2"], "my desk", true)], P, "t-disp"), null);
+	// already PI-Atrium (named or not): no second call
+	assert.equal(dispatcherSpaceRename([space("s2", ["tab2"], "PI-Atrium", true)], P, "t-disp"), null);
+	assert.equal(dispatcherSpaceRename([space("s2", ["tab2"], "PI-Atrium", false)], P, "t-disp"), null);
+	// no dispatcher, or one in no space's pane (only pinned / hc run --name dispatcher): nothing
+	assert.equal(dispatcherSpaceRename(S, P, null), null);
+	assert.equal(dispatcherSpaceRename(S, P, "t-gone"), null);
+	assert.equal(dispatcherSpaceRename([space("s1", ["tab1"])], P, "t-disp"), null);
+	// a mod pane (no terminal) never matches; nothing at all is fine
+	assert.equal(dispatcherSpaceRename(S, [{ pane: "pm", terminal: null, mod: "atrium", tab: "tab2" }], "t-disp"), null);
+	assert.equal(dispatcherSpaceRename(undefined, undefined, "t-disp"), null);
 });

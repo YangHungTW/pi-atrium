@@ -235,6 +235,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - Dock 圖示上的數字是等你處理的件數。
 - **總管固定在畫面下方**：切到 worktree 的 space 或別的分頁時，總管的終端還在下面，可以直接打字。你看的分頁本來就有總管時會自動收起，免得同一個終端出現兩次。Atrium 上方的「收起總管／釘選總管」可以關掉這個功能。
 - 狀態資料夾一有變化（看板、確認、總管重開）就重新讀一次，另外每 30 秒讀一次（視窗看不到時不讀）。Atrium 只在 `~/.local/bin/pi-atrium`、`~/.pi/atrium-state` 找資料。每個 office 各有一份資料（`PI_ATRIUM_DATA`）時，要在 layout 的 `atrium` 區塊加 `props` 的 `command`、`state`，指到那個 office。
+- **總管的 space 叫 PI-Atrium**：Herdr 替沒人命名的 space 用第一個終端所在的資料夾當名稱，總管在 `~/Projects` 啟動就會顯示「Projects」。mod 在總管出現或換了終端時，找出總管終端所在的那個 space，用 `space.rename` 改名為「PI-Atrium」，只呼叫一次，不是每次重繪（邏輯在 `herdr-mods/atrium/lib.js` 的 `dispatcherSpaceRename`）。你自己命名過的 space 不會被改，其他 space 也一律不動；總管不在任何 space 的 pane 裡（例如只在下方釘選區塊）時什麼都不做。改名後 Herdr 把它當成有人命名的 space，總管之後換到別的 space，舊的那個仍叫 PI-Atrium。想改回自動名稱：在 App 裡對那個 space 改名，或 `herdr-app do space.rename --id <space id> --name ""`（給空字串就恢復 Herdr 自動取的名稱）。
 - 總管換了終端時，mod 會改寫 layout 檔裡 `dispatcher-pin` 那一行，只改那一行，其他不動。安裝和移除比對 layout 時會跳過這一行，所以這份 layout 仍然算是 pi-atrium 裝的。
 
 `install.sh` 看到 Herdr App（有 `~/.config/herdr-app`，或有 `herdr-app` 指令；`HERDR_APP_HOME`、`XDG_CONFIG_HOME` 照 Herdr App 的規則）時：
