@@ -6,7 +6,7 @@
 #
 #   ./install.sh                 interactive
 #   ./install.sh --with-app      also install the Herdr App (GUI)
-#   ./install.sh --skip-herdr    do not install herdr
+#   ./install.sh --skip-herdr    do not install herdr, nor the Herdr App layout (herdr.layout stays as it is)
 #   ./install.sh --reconfigure   ask for the provider / models / projects folder again
 #   ./install.sh --yes           no questions; reads PI_ATRIUM_PROVIDER (default: skip, or mixed when
 #                                a model below is provider/model), AWS_PROFILE, AWS_REGION (Bedrock
@@ -525,7 +525,8 @@ fi
 
 # 8b. Herdr App layout -----------------------------------------------------------
 # Only with the Herdr App (its folder or its command) and without --skip-herdr. A pi-atrium.json that is not
-# the copy this installed (kept in the state folder) is the person's: backed up as .bak first. Then atrium.json's
+# the copy this installed (kept in the state folder) is the person's: backed up as .bak first, or as .bak.<time>
+# when a different .bak is already there (that one, restored by uninstall.sh, is never overwritten). Then atrium.json's
 # herdr.layout becomes "pi-atrium" (the dispatcher switches to it); nothing else in the file changes.
 if [ "$SKIP_HERDR" = 0 ] && { [ -d "$HERDR_APP_DIR" ] || command -v herdr-app >/dev/null; }; then
   say "安裝 Herdr App layout 到 $HERDR_APP_DIR/layouts"
@@ -534,8 +535,10 @@ if [ "$SKIP_HERDR" = 0 ] && { [ -d "$HERDR_APP_DIR" ] || command -v herdr-app >/
   layout_mine="$STATE_DIR/herdr-layout-installed.json"
   mkdir -p "$HERDR_APP_DIR/layouts" "$STATE_DIR"
   if [ -f "$layout_dest" ] && ! cmp -s "$layout_dest" "$layout_src" && ! cmp -s "$layout_dest" "$layout_mine"; then
-    cp "$layout_dest" "$layout_dest.bak"
-    warn "已備份你原本的 pi-atrium.json 為 pi-atrium.json.bak"
+    bak="$layout_dest.bak"
+    if [ -e "$bak" ] && ! cmp -s "$layout_dest" "$bak"; then bak="$layout_dest.bak.$(date +%Y%m%d%H%M%S).$$"; fi
+    cp "$layout_dest" "$bak"
+    warn "已備份你原本的 pi-atrium.json 為 $(basename "$bak")"
   fi
   cp "$layout_src" "$layout_dest"
   cp "$layout_src" "$layout_mine"

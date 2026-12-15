@@ -226,7 +226,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 `install.sh` 看到 Herdr App（有 `~/.config/herdr-app`，或有 `herdr-app` 指令；`HERDR_APP_HOME`、`XDG_CONFIG_HOME` 照 Herdr App 的規則）時：
 
-- 把它裝到 `~/.config/herdr-app/layouts/pi-atrium.json`，你其他的 layout 不動。同名檔是你自己的（不是 pi-atrium 裝的那份）時，先備份成 `pi-atrium.json.bak` 並警告；重跑時直接更新自己裝的那份。
+- 把它裝到 `~/.config/herdr-app/layouts/pi-atrium.json`，你其他的 layout 不動。同名檔是你自己的（不是 pi-atrium 裝的那份）時，先備份成 `pi-atrium.json.bak` 並警告（已經有不同的 `.bak` 時改存 `.bak.<時間>`，不覆蓋）；重跑時直接更新自己裝的那份。
 - 把 `atrium.json` 的 `herdr.layout` 設成 `"pi-atrium"`，已經有的設定檔也一樣（印出原本的值，方便改回去）。
 - 沒有 Herdr App，或加了 `--skip-herdr`，就不裝也不設定。
 
