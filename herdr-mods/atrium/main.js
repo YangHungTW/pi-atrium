@@ -10,6 +10,7 @@
 //   "panel-tabs" the strip over the side panel: Atrium, Changes, Files (the panel-body stack's children).
 //   "changes"    the changed files of the focused terminal's repo; a click opens the file's diff in the main area
 //   "diff"       that diff, as a pane beside the terminals (changes.js)
+//   "agents"     the left sidebar's agents, by project and role (agents.js)
 // Optional props on "panel": command (default ~/.local/bin/pi-atrium), state (default ~/.pi/atrium-state): for an office
 // with its own PI_ATRIUM_DATA, point both at it.
 //
@@ -27,6 +28,8 @@ import {
 	pinText, pinVisible, ago,
 } from "./lib.js";
 import { closeDiffCopy, initDiff, initList, renderDiff, renderList } from "./changes.js";
+import { initAgents, renderAgents } from "./agents.js";
+import { groupRule, separated } from "./ui.js";
 
 const DOCK_ID = "dispatcher-dock";
 const STACK_ID = "panel-body";
@@ -84,6 +87,7 @@ export default class Atrium extends View {
 		this.part = props()?.part ?? p?.part ?? "panel";
 		if (this.part === "changes") return initList(this, cx);
 		if (this.part === "diff") return initDiff(this, cx);
+		if (this.part === "agents") return initAgents(this, cx);
 		if (this.part !== "panel") return;
 		this.status = null;
 		this.error = null;
@@ -188,6 +192,7 @@ export default class Atrium extends View {
 		const t = theme();
 		if (this.part === "changes") return renderList(this, t, PAD, checking() ? undefined : cx);
 		if (this.part === "diff") return renderDiff(this, t, PAD, cx);
+		if (this.part === "agents") return renderAgents(this, t, cx);
 		if (this.part === "pin-head") return this.renderPinHead(t);
 		if (this.part === "pin-empty") return this.renderPinEmpty(t);
 		if (this.part === "panel-tabs") return this.renderPanelTabs(t);
@@ -250,9 +255,11 @@ export default class Atrium extends View {
 		const folded = this.folded.has(id);
 		return v_flex()
 			.gap(12)
+			.child(groupRule(t))
 			.child(
 				h_flex()
 					.id(`sec-${id}`)
+					.pt(2)
 					.gap(8)
 					.items_baseline()
 					.cursor_pointer()
@@ -336,7 +343,7 @@ export default class Atrium extends View {
 		if (this.error) parts.push(div().text_size(12).line_height(1.45).text_color(t.accent).child(this.error));
 		if (s) {
 			if (needs.length)
-				parts.push(this.section(t, "needs", "等你處理", needs.length, v_flex().gap(22).children(needs.map((it) => this.needItem(t, it)))));
+				parts.push(this.section(t, "needs", "等你處理", needs.length, separated(t, needs.map((it) => this.needItem(t, it)), 14)));
 			parts.push(
 				this.section(
 					t,
@@ -347,9 +354,9 @@ export default class Atrium extends View {
 						? v_flex().gap(22).children(
 								groups.map((g) =>
 									v_flex()
-										.gap(14)
+										.gap(10)
 										.child(div().text_size(11).text_color(t.muted).child(g.label))
-										.children(g.reqs.map((r) => this.reqRow(t, r))),
+										.child(separated(t, g.reqs.map((r) => this.reqRow(t, r)), 10)),
 								),
 							)
 						: div().text_size(12).text_color(t.dim).child("沒有進行中的需求。"),
@@ -362,13 +369,15 @@ export default class Atrium extends View {
 						"held",
 						"等其他需求",
 						held.length,
-						v_flex().gap(12).children(
+						separated(
+							t,
 							held.map((h) =>
 								v_flex()
 									.gap(2)
 									.child(div().text_size(13).text_color(t.muted).child(h.title))
 									.child(div().truncate().text_size(11).text_color(t.dim).child(h.detail ?? "")),
 							),
+							10,
 						),
 					),
 				);
@@ -378,7 +387,7 @@ export default class Atrium extends View {
 			.size_full()
 			.bg(t.background)
 			.child(div().px(PAD).pt(18).pb(22).child(head))
-			.child(div().id("atrium-scroll").flex_1().min_h(0).overflow_y_scrollbar().px(PAD).pb(PAD).child(v_flex().gap(34).children(parts)))
+			.child(div().id("atrium-scroll").flex_1().min_h(0).overflow_y_scrollbar().px(PAD).pb(PAD).child(v_flex().gap(28).children(parts)))
 			.child(div().px(PAD).py(8).text_size(10).text_color(t.dim).child(this.loadedAt ? `更新於 ${ago(this.loadedAt)}　·　點需求到負責人的終端` : ""));
 	}
 }

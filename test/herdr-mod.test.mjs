@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-	activeByProject, askText, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
+	activeByProject, askText, groupAgents, isAgentName, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
 } from "../herdr-mods/atrium/lib.js";
 
 const LAYOUT = readFileSync(fileURLToPath(new URL("../herdr-layouts/pi-atrium.json", import.meta.url)), "utf8");
@@ -172,4 +172,39 @@ test("diffMode: the layout option, cover when unset or unknown", () => {
 	assert.equal(diffMode("fullscreen"), "fullscreen");
 	assert.equal(diffMode(undefined), "cover");
 	assert.equal(diffMode("sideways"), "cover");
+});
+
+test("isAgentName: pi-atrium's names, with an office prefix, and cut with a hash past 32 characters", () => {
+	assert.equal(isAgentName("owner-shop", "owner-shop"), true);
+	assert.equal(isAgentName("owner-shop2", "owner-shop"), false);
+	assert.equal(isAgentName("acme-w-1", "w-1", "acme-"), true);
+	assert.equal(isAgentName("w-1", "w-1", "acme-"), false);
+	const long = "w-20261299-a-very-long-requirement-id";
+	assert.equal(isAgentName("w-20261299-a-very-long-1234abcd", long), true);
+	assert.equal(isAgentName("w-20261299-a-very-long-1234abc", long), false);
+	assert.equal(isAgentName(null, "w-1"), false);
+});
+
+test("groupAgents: the dispatcher, each project's owner and requirements with their agents, the rest", () => {
+	const names = new Map([
+		["t1", null], ["t2", "owner-shop"], ["t3", "w-r1"], ["t4", "v-r1"], ["t5", "r-r2"], ["t6", "owner-blog"], ["t7", null], ["t8", "w-gone"],
+	]);
+	const agents = [...names.keys()].map((address) => ({ address, status: address === "t4" ? "blocked" : "idle" }));
+	const reqs = [
+		{ project: "shop", id: "r2", title: "Second", open: false },
+		{ project: "shop", id: "r1", title: "First", open: true },
+		{ project: "shop", id: "r3", title: "Nobody on it", open: true },
+	];
+	const g = groupAgents({ agents, names, reqs, dispatcher: "t1" });
+	assert.equal(g.dispatcher.address, "t1");
+	assert.deepEqual(g.projects.map((p) => [p.project, p.owner?.address]), [["blog", "t6"], ["shop", "t2"]]);
+	const shop = g.projects[1];
+	// open ones first; a finished one keeps its running agents; one with nobody on it is left out
+	assert.deepEqual(shop.reqs.map((r) => [r.id, r.open, r.members.map((m) => [m.label, m.agent.address])]), [
+		["r1", true, [["實作", "t3"], ["驗收", "t4"]]],
+		["r2", false, [["審查", "t5"]]],
+	]);
+	assert.deepEqual(g.others.map((a) => a.address), ["t7", "t8"]);
+	assert.equal(topStatus(shop.reqs[0].members.map((m) => m.agent)), "blocked");
+	assert.equal(groupAgents({ agents: [], names: new Map(), reqs: [] }).projects.length, 0);
 });

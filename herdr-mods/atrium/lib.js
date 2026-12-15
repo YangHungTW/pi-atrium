@@ -252,3 +252,66 @@ export function askText({ root, path }, rows, question) {
 	const span = lineSpan(rows);
 	return `關於 ${root}/${path}${span ? `（${span} 行）` : ""}這段還沒 commit 的變更：\n\`\`\`diff\n${lines.join("\n")}\n\`\`\`${cut}\n${question.trim()}`;
 }
+
+// --- Agents: grouped by project and role ------------------------------------------------------------------
+
+const NAME_MAX = 32; // HERDR_NAME_MAX in extensions/lib/common.ts
+export const ROLE_LABEL = { w: "實作", r: "審查", v: "驗收" };
+const ROLE_ORDER = ["w", "r", "v"];
+
+/**
+ * Whether a terminal name is pi-atrium's agentName(`${base}`) (office prefix included): the name itself, or, past
+ * 32 characters, its first part and a hash (which a mod cannot recompute, so the first part has to do).
+ */
+export function isAgentName(name, base, office = "") {
+	if (typeof name !== "string") return false;
+	const full = `${office}${base}`;
+	if (full.length <= NAME_MAX) return name === full;
+	const head = full.slice(0, NAME_MAX - 9).replace(/-+$/, "");
+	return name.startsWith(`${head}-`) && name.length === head.length + 9;
+}
+
+/**
+ * The agents as the sidebar shows them:
+ *   { dispatcher, projects: [{ project, owner, reqs: [{ id, title, open, members: [{ role, label, agent }] }] }], others }
+ * `agents`: Herdr's agents() (address, status, …); `names`: address → terminal name; `reqs`: pi-atrium status's
+ * requirements, open or not (a finished one's agents may still run: they stay under it, `open: false`); `dispatcher`:
+ * its address. A project shows when it has an owner or a member; requirements without a running member are left out,
+ * open ones first. Everything not pi-atrium's goes to `others`.
+ */
+export function groupAgents({ agents, names, reqs, dispatcher, office = "" }) {
+	const left = new Map(agents.map((a) => [a.address, a]));
+	const take = (pred) => {
+		for (const [addr, a] of left) {
+			if (pred(names.get(addr), a)) {
+				left.delete(addr);
+				return a;
+			}
+		}
+		return undefined;
+	};
+	const out = { dispatcher: dispatcher ? take((_n, a) => a.address === dispatcher) : undefined, projects: [], others: [] };
+	const all = [...(reqs ?? [])].sort((a, b) => (a.open === false) - (b.open === false));
+	const projects = [...new Set([...all.map((r) => r.project), ...[...names.values()].filter((n) => n?.startsWith(`${office}owner-`)).map((n) => n.slice(`${office}owner-`.length))])];
+	for (const project of projects.sort()) {
+		const owner = take((n) => isAgentName(n, `owner-${project}`, office));
+		const rows = [];
+		for (const r of all.filter((x) => x.project === project)) {
+			const members = [];
+			for (const role of ROLE_ORDER) {
+				const agent = take((n) => isAgentName(n, `${role}-${r.id}`, office));
+				if (agent) members.push({ role, label: ROLE_LABEL[role], agent });
+			}
+			if (members.length) rows.push({ id: r.id, title: r.title || r.id, open: r.open !== false, members });
+		}
+		if (owner || rows.length) out.projects.push({ project, owner, reqs: rows });
+	}
+	out.others = [...left.values()];
+	return out;
+}
+
+/** The most urgent status of a group, for a folded header. */
+export function topStatus(list) {
+	const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
+	return list.reduce((top, a) => ((rank[a?.status] ?? 0) > (rank[top] ?? 0) ? a.status : top), undefined);
+}

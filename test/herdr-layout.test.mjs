@@ -68,7 +68,8 @@ test("repo layout: Herdr App's structure, the Atrium panel first, the dispatcher
 	assert.equal(all.length, Object.keys(byId).length, "ids are unique");
 	assert.equal(byId.main.content.tab, "active");
 	assert.deepEqual(byId.spaces.content, { mod: "sheet-side", props: { part: "spaces" } });
-	assert.deepEqual(byId.agents.content, { mod: "sheet-side", props: { part: "agents" } });
+	// agents by project and role: atrium's list in the sidebar
+	assert.deepEqual(byId.agents.content, { mod: "atrium", props: { part: "agents" } });
 	assert.equal(byId.tabs.content.mod, "sheet-tabs");
 	assert.equal(byId.panel.hidden, undefined);
 	assert.equal(byId["panel-body"].type, "stack");

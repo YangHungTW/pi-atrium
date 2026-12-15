@@ -7,6 +7,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, Scrollbar, InputState, Input } from "gpui-base";
 import { agents, checking, closeOverlay, exec, focused, layoutOptions, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, window } from "herdr";
+import { groupRule, itemRule } from "./ui.js";
 import { ASK_MAX_LINES, askText, DIFF_KEY, diffMode, diffRows, lineSpan, parseChanges, selectedRows } from "./lib.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
@@ -146,7 +147,7 @@ export function renderList(v, t, pad, cx) {
 		return h_flex()
 			.id(`chg-${f.path}`)
 			.gap(10)
-			.py(5)
+			.py(9)
 			.items_baseline()
 			.when(!folder, (el) => el.cursor_pointer().hover((s) => s.opacity(0.75)).on_click((_e, cx) => openDiff(v, f, cx)))
 			.child(div().w(28).flex_none().text_size(11).text_color(f.status === "U" ? t.accent : t.dim).child(STATUS_WORD[f.status] ?? f.status))
@@ -163,7 +164,8 @@ export function renderList(v, t, pad, cx) {
 		.id("atrium-changes")
 		.size_full()
 		.bg(t.background)
-		.child(div().px(pad).pt(18).pb(22).child(head))
+		.child(div().px(pad).pt(18).pb(18).child(head))
+		.child(div().px(pad).pb(4).child(groupRule(t)))
 		.child(
 			div()
 				.id("changes-scroll")
@@ -175,7 +177,7 @@ export function renderList(v, t, pad, cx) {
 				.child(
 					v.listError
 						? div().text_size(12).text_color(t.dim).child(v.listError)
-						: v_flex().children(rows.length ? rows : [div().text_size(12).text_color(t.dim).child(v.root ? "工作目錄是乾淨的。" : "讀取中…")]),
+						: v_flex().children(rows.length ? rows.flatMap((r, i) => (i ? [itemRule(t), r] : [r])) : [div().text_size(12).text_color(t.dim).child(v.root ? "工作目錄是乾淨的。" : "讀取中…")]),
 				),
 		)
 		.child(div().px(pad).py(8).text_size(10).text_color(t.dim).child("點檔案，差異會開在左邊的主畫面"));

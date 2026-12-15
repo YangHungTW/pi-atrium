@@ -226,6 +226,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 **附帶的 `pi-atrium` layout**（`herdr-layouts/pi-atrium.json`）加上 `atrium` mod（`herdr-mods/atrium/`）：
 
 - 左側：spaces（每個需求的 worktree 一個 space）和 agents 列表，跟 Herdr 內建的一樣。
+- 左側欄的 **Agents** 照專案和角色分組：最上面是總管，接著每個專案的負責人，再來是每個需求（用看板上的標題）和在做它的 agent（實作、審查、驗收）；其他不是 pi-atrium 的 agent 列在「其他」。狀態用字寫在右邊，需要你的用強調色；點一列就到那個終端，點專案名稱可以收起來（收起時還是會說有沒有需要你的）。
 - 右側面板預設是 **Atrium**，另外兩個分頁是 Changes 和 Files。**Changes** 列出目前終端所在 repo 變更的檔案；點檔案，差異會開在主畫面，兩邊都標行號，再點別的檔案就換成那個檔案的差異。開在哪裡可以在 Settings > Look 的「Diff 開在哪」選：蓋在終端上（預設：開在終端旁邊再放大成整個分頁，按「關閉」回到終端）、終端旁邊，或全螢幕（蓋住整個視窗，Esc 關掉）。在差異裡點一行，再點另一行選一段，下面會出現問 agent 的欄位：選要問哪個 agent（預設是你點 Changes 前所在的終端），打問題按 Enter，選的那幾行（最多 200 行）和檔案位置會跟著問題用 `hc send` 送過去。原本 Herdr 的 Changes 面板有 commit 欄位，這裡沒有：commit 照舊在終端裡做。Atrium 讀 `pi-atrium status`，列出：
   - 等你處理的事，最急的在最上面：卡在權限確認的 agent（含完整指令）、等你回答的確認、等你驗證的 PR、卡住、過期的實驗。
   - 進行中的需求，依專案分組，寫出階段和第幾關。
@@ -753,7 +754,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 閘門，2091 項：provenflow 104 項，加上 test/run.sh 的 1987 項（權限規則 577 項：rules 295、routine 199、engine-guard 36、shell-env 47；設定檔 97 項；引擎介面 216 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 967 項，其中 Herdr App 的 layout 和 mod 29 項、免確認寫入的資料夾 12 項、自動偵測 merge 24 項）
+npm test           # 閘門，2093 項：provenflow 104 項，加上 test/run.sh 的 1989 項（權限規則 577 項：rules 295、routine 199、engine-guard 36、shell-env 47；設定檔 97 項；引擎介面 216 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 969 項，其中 Herdr App 的 layout 和 mod 31 項、免確認寫入的資料夾 12 項、自動偵測 merge 24 項）
 npm run test:slow  # 慢的測試，62 項：install-elsewhere 62 項（從 git clone 重新安裝一次）；不在閘門裡，每份計畫的檢查者都必須跑
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
