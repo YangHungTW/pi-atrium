@@ -1,0 +1,254 @@
+// The atrium panel's logic, with no Herdr or GPUI import, so node tests can load it (test/herdr-mod.test.mjs).
+// Input is `pi-atrium status` (docs/engine-protocol.md 〈status〉); unknown kinds and fields are shown by their text.
+
+
+const KIND_LABEL = {
+	permission: "權限確認",
+	question: "等你回答",
+	verify: "等你驗證",
+	overdue_experiment: "實驗過期",
+	accept: "等你收下",
+	approve: "關卡待核准",
+	plan_review: "計畫待確認",
+	blocked: "卡住",
+};
+/** Most urgent first: an agent stopped at a dialog waits on you right now. */
+const KIND_ORDER = ["permission", "question", "verify", "plan_review", "approve", "accept", "blocked", "overdue_experiment"];
+
+export const kindLabel = (kind) => KIND_LABEL[kind] ?? kind;
+
+/** "(…，終端 t1k)" in a permission ask's first detail line: the terminal that waits. */
+export function askTerminal(detail) {
+	const m = /終端\s+([A-Za-z0-9/_.-]+)/.exec(String(detail ?? "").split("\n")[0]);
+	return m ? m[1] : null;
+}
+
+const where = (project, id) =>
+	project === "_tasks" ? `任務 ${id}` : project === "_engine" ? "" : id === "_project" ? project : `${project} / ${id}`;
+
+/** Everything waiting on the person, most urgent first. Each: { key, kind, title, where, detail, command?, url?, terminal?, toDispatcher? } */
+export function needsYou(status) {
+	if (!status || typeof status !== "object") return [];
+	const out = [];
+	for (const it of status.awaiting?.items ?? []) {
+		if (it.kind === "verify") {
+			out.push({ key: `verify:${it.project}/${it.id}/${it.env}`, kind: "verify", title: it.title, where: `${where(it.project, it.id)}　${it.env ?? ""}`.trim(), detail: "", url: it.url ?? null });
+		} else if (it.kind === "question") {
+			const detail = it.question?.detail ?? "";
+			const lines = detail.split("\n");
+			if (it.confirmKind === "permission") {
+				out.push({
+					key: `ask:${it.askId}`,
+					kind: "permission",
+					title: String(it.title ?? "").replace(/^需要確認：/, ""),
+					where: lines[0] ?? "",
+					detail: "",
+					command: lines.slice(1).join("\n").trim(),
+					terminal: askTerminal(detail),
+				});
+			} else {
+				out.push({ key: `ask:${it.askId}`, kind: "question", title: it.title, where: where(it.project, it.id), detail, toDispatcher: true });
+			}
+		}
+	}
+	// the other kinds only come in attention; verify and question are already listed from awaiting, with more fields
+	for (const group of status.attention ?? []) {
+		if (group.kind === "verify" || group.kind === "question") continue;
+		for (const it of group.items ?? []) {
+			out.push({ key: `${group.kind}:${it.project}/${it.id}`, kind: group.kind, title: it.title, where: where(it.project, it.id), detail: it.detail ?? "", toDispatcher: true });
+		}
+	}
+	const rank = (k) => (KIND_ORDER.indexOf(k) + 1 || KIND_ORDER.length + 1);
+	return out.map((x, i) => [x, i]).sort((a, b) => rank(a[0].kind) - rank(b[0].kind) || a[1] - b[1]).map(([x]) => x);
+}
+
+/** The Dock badge: how many things wait on the person, or null for none. */
+export function badgeText(status) {
+	const n = needsYou(status).length;
+	return n ? String(n) : null;
+}
+
+/** Open requirements and tasks by project, the projects in name order (tasks last). */
+export function activeByProject(status) {
+	const groups = new Map();
+	for (const r of status?.requirements ?? []) {
+		if (!r.open) continue;
+		const key = r.project;
+		if (!groups.has(key)) groups.set(key, []);
+		const progress = r.total ? `${Math.min((r.index ?? r.total) + 1, r.total)}/${r.total}` : "";
+		groups.get(key).push({
+			key: `${r.project}/${r.id}`,
+			id: r.id,
+			title: r.title,
+			status: r.status,
+			statusLabel: r.statusLabel,
+			stage: r.stage?.name ?? null,
+			progress,
+			owner: r.owner ?? null,
+			updated: r.updated ?? null,
+		});
+	}
+	const names = [...groups.keys()].sort((a, b) => (a === "_tasks") - (b === "_tasks") || a.localeCompare(b));
+	return names.map((name) => ({ project: name, label: name === "_tasks" ? "無專案任務" : name, reqs: groups.get(name) }));
+}
+
+/** Requirements only waiting on another one: nothing for the person to do. */
+export const onHold = (status) => status?.onHold ?? [];
+
+/** A terminal by address or by name ("owner-shop", "w-<id>"), among `terminals()`; null when it is gone. */
+export function findTerminal(terminals, ref) {
+	if (!ref) return null;
+	const live = (terminals ?? []).filter((t) => t.state === undefined || t.state === "live");
+	return live.find((t) => t.address === ref) ?? live.find((t) => t.name === ref) ?? null;
+}
+
+/** The dispatcher's address from atrium-state/dispatcher.json, when it is a live terminal now. */
+export function dispatcherAddress(fileText, terminals) {
+	let rec;
+	try {
+		rec = JSON.parse(fileText ?? "");
+	} catch {
+		return null;
+	}
+	return findTerminal(terminals, rec?.address)?.address ?? null;
+}
+
+// The pin is one line of the layout file, written by hand so the panel can change it without touching anything else
+// (`layout.set` would also write the window's saved clicks into the file):
+//   { "id": "dispatcher-pin", "type": "block", "content": { "mod": "atrium", "props": { "part": "pin-empty" } } }
+//   { "id": "dispatcher-pin", "type": "block", "content": { "terminal": "t1j" } }
+// install.sh and uninstall.sh compare layouts with unpinText, so a pinned copy is still the one pi-atrium installed.
+const EMPTY_TEXT = '{ "mod": "atrium", "props": { "part": "pin-empty" } }';
+const PIN_RE = /("id": "dispatcher-pin", "type": "block", "content": )(\{ "mod": "atrium", "props": \{ "part": "pin-empty" \} \}|\{ "terminal": "([A-Za-z0-9/_.-]+)" \})/;
+const ADDRESS_RE = /^[A-Za-z0-9/_.-]+$/;
+
+/** What the pin shows: an address, null for the placeholder, undefined when the text has no pin line (or two). */
+export function pinnedAddress(text) {
+	const s = String(text ?? "");
+	const m = PIN_RE.exec(s);
+	if (!m || PIN_RE.test(s.slice(m.index + m[0].length))) return undefined;
+	return m[3] ?? null;
+}
+
+/** The layout text with the pin showing `address` (null: the placeholder); null when nothing changes or there is no pin. */
+export function pinText(text, address) {
+	const now = pinnedAddress(text);
+	const want = address && ADDRESS_RE.test(address) ? address : null;
+	if (now === undefined || now === want) return null;
+	return String(text).replace(PIN_RE, (_all, head) => head + (want ? `{ "terminal": "${want}" }` : EMPTY_TEXT));
+}
+
+/** The text with the pin back on its placeholder: what install.sh compares. */
+export const unpinText = (text) => pinText(text, null) ?? String(text ?? "");
+
+/**
+ * Should the pin be shown: the person wants it, the dispatcher runs, and the shown tab does not already have it
+ * (one terminal in two places would be drawn twice at two sizes).
+ */
+export function pinVisible({ want, address, panes, tab }) {
+	if (!want || !address) return false;
+	return !(panes ?? []).some((p) => p.terminal === address && p.tab === tab);
+}
+
+/** "3m", "2h", "5d" since an ISO time. */
+export function ago(iso, now = Date.now()) {
+	const t = Date.parse(iso ?? "");
+	if (!Number.isFinite(t)) return "";
+	const m = Math.max(0, Math.floor((now - t) / 60000));
+	if (m < 1) return "剛剛";
+	if (m < 60) return `${m}m`;
+	const h = Math.floor(m / 60);
+	return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
+}
+
+// --- Changes: the list in the side panel, the diff in the main area -----------------------------------------
+
+/** Where the side panel's list and the diff pane meet: { root, on, path } of the file to show. */
+export const DIFF_KEY = "atrium.diff";
+
+/**
+ * Files from `git status --porcelain=v1 -z --no-renames --untracked-files=all` and `git diff --numstat -z`:
+ * [{ path, status: "M" | "A" | "D" | "U", fresh, add, del, binary }], in status order.
+ */
+export function parseChanges(statusZ, numstatZ = "") {
+	const stats = {};
+	for (const entry of String(numstatZ).split("\0")) {
+		const [a, d, ...parts] = entry.split("\t");
+		if (!parts.length) continue;
+		stats[parts.join("\t")] = { add: Number(a) || 0, del: Number(d) || 0, binary: a === "-" };
+	}
+	const files = [];
+	for (const entry of String(statusZ).split("\0").filter(Boolean)) {
+		const xy = entry.slice(0, 2);
+		const path = entry.slice(3);
+		const fresh = xy === "??";
+		const conflict = xy.includes("U") || xy === "AA" || xy === "DD";
+		const status = conflict ? "U" : xy.includes("D") ? "D" : fresh || xy.includes("A") ? "A" : "M";
+		files.push({ path, status, fresh, add: 0, del: 0, binary: false, ...stats[path] });
+	}
+	return files;
+}
+
+/**
+ * A unified diff as rows to draw: { kind: "@" | "+" | "-" | " ", old, new, text }, both sides numbered, from the
+ * first hunk on (git's header lines are left out). "\ No newline at end of file" is kept as a note row ("\\").
+ */
+export function diffRows(text) {
+	const rows = [];
+	let o = 0;
+	let n = 0;
+	let inHunk = false;
+	for (const line of String(text).split("\n")) {
+		const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line);
+		if (h) {
+			o = Number(h[1]);
+			n = Number(h[2]);
+			inHunk = true;
+			rows.push({ kind: "@", text: h[3].trim() });
+			continue;
+		}
+		if (!inHunk) continue;
+		if (line.startsWith("+")) rows.push({ kind: "+", old: null, new: n++, text: line.slice(1) });
+		else if (line.startsWith("-")) rows.push({ kind: "-", old: o++, new: null, text: line.slice(1) });
+		else if (line.startsWith("\\")) rows.push({ kind: "\\", text: line.slice(2) });
+		else if (line.startsWith(" ")) rows.push({ kind: " ", old: o++, new: n++, text: line.slice(1) });
+		// git writes no bare empty line inside a hunk: the one after the last newline is split's
+	}
+	return rows;
+}
+
+/** How a diff opens: beside the terminal, over it (the pane zoomed), or over the whole window. The layout's diff_open option. */
+export const DIFF_MODES = ["cover", "split", "fullscreen"];
+export const diffMode = (v) => (DIFF_MODES.includes(v) ? v : "cover");
+
+/** Rows a..b (either order) of diffRows, hunk headers left out. */
+export function selectedRows(rows, sel) {
+	if (!sel) return [];
+	const [a, b] = sel.a <= sel.b ? [sel.a, sel.b] : [sel.b, sel.a];
+	return rows.slice(a, b + 1).filter((r) => r.kind !== "@");
+}
+
+/** "舊 12–14 / 新 12–15": the lines a selection covers on each side ("" for a side it has none of). */
+export function lineSpan(rows) {
+	const side = (key, word) => {
+		const ns = rows.map((r) => r[key]).filter((n) => typeof n === "number");
+		if (!ns.length) return "";
+		const lo = Math.min(...ns);
+		const hi = Math.max(...ns);
+		return `${word} ${lo === hi ? lo : `${lo}–${hi}`}`;
+	};
+	return [side("old", "舊"), side("new", "新")].filter(Boolean).join(" / ");
+}
+
+export const ASK_MAX_LINES = 200;
+
+/**
+ * What is sent to the agent: where the lines are, the lines as a diff block, the question. Long selections are cut at
+ * ASK_MAX_LINES (said in the text), so a paste never floods the agent's input.
+ */
+export function askText({ root, path }, rows, question) {
+	const lines = rows.slice(0, ASK_MAX_LINES).map((r) => (r.kind === "\\" ? `\\ ${r.text}` : `${r.kind}${r.text}`));
+	const cut = rows.length > ASK_MAX_LINES ? `\n（只附前 ${ASK_MAX_LINES} 行，共 ${rows.length} 行）` : "";
+	const span = lineSpan(rows);
+	return `關於 ${root}/${path}${span ? `（${span} 行）` : ""}這段還沒 commit 的變更：\n\`\`\`diff\n${lines.join("\n")}\n\`\`\`${cut}\n${question.trim()}`;
+}

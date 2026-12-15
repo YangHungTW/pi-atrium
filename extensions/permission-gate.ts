@@ -29,6 +29,10 @@
  * - The global allowCommands in atrium.json, then a project's allowCommands (lib/allowlist.ts), skip the ask once
  *   the person approved that exact list (the list install.sh put there counts as approved); never for
  *   NEVER_ALLOWED (git push, production, sudo, protected config…), and the global list never for secrets.
+ * - allowWrite in atrium.json: folders the write and edit tools change without the outside-the-project ask, once the
+ *   person approved that exact list (writeAllowed). Only that ask: everything checked before it stays (pi-atrium's own
+ *   files, the board, memory, secrets, a requirement's main checkout). The real path counts, so a link inside an
+ *   allowed folder that points elsewhere still asks. The bash tool is not about folders: its rules stay as they are.
  *
  * Every decision is written to the ledger (a pass without asking: decision "auto-allowed", by "context",
  * "global-allow" or "project-allow"). An ask or a block of a bash command also has `match`: the part of the
@@ -173,6 +177,34 @@ async function globalAllows(ctx: ExtensionContext, hits: BashRule[], rest: BashR
 	return true;
 }
 
+/**
+ * atrium.json allowWrite: the target is really inside one of the folders (links followed on both sides), and the
+ * list is the approved one (asked once, whole, for every new or changed list, like allowCommands).
+ */
+async function writeAllowed(ctx: ExtensionContext, target: string): Promise<boolean> {
+	const { config: cfg, file: configFile } = loadConfig();
+	const list = cfg.allowWrite;
+	if (!list.length) return false;
+	const real = realPath(target);
+	const folder = list.find((d) => isWithin(real, realPath(d)));
+	if (folder === undefined) return false;
+	const key = `${globalAllowKey(configFile)}#allowWrite`;
+	if (!allowApproved(key, list)) {
+		if (!ctx.hasUI) return false;
+		const ok = await askPermission(
+			ctx,
+			"免確認寫入的資料夾和上次核准的不同，要允許嗎？",
+			`${configFile}（allowWrite）\n\n這些資料夾裡的檔案，write 和 edit 之後不再問「寫到目前專案以外的位置」（pi-atrium 本身、看板、記憶、機密檔、需求的主 checkout 照舊）。清單一改就會再問。\n\n${list.join("\n")}`,
+			"allow-write",
+		);
+		appendLedger({ type: "allow-approval", file: key, scope: "allow-write", decision: ok ? "approved" : "denied", folders: list });
+		if (!ok) return false;
+		recordAllowApproval(key, list);
+	}
+	appendLedger({ type: "gate", rule: "outside-cwd", decision: "auto-allowed", by: "allow-write", folder, detail: target });
+	return true;
+}
+
 export default function permissionGate(pi: ExtensionAPI) {
 	// engine mode: every command the bash tool runs gets a git that cannot push
 	blockAgentPush();
@@ -273,6 +305,7 @@ export default function permissionGate(pi: ExtensionAPI) {
 			}
 			const tmp = process.env.TMPDIR ?? "/tmp";
 			if (!isWithin(target, ctx.cwd) && !isWithin(target, tmp) && !isWithin(target, "/tmp")) {
+				if (await writeAllowed(ctx, target)) return undefined;
 				const ok = await ask(ctx, "寫到目前專案以外的位置", target, "outside-cwd");
 				return ok ? undefined : { block: true, reason: `使用者未核准寫到專案外：${target}` };
 			}

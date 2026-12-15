@@ -107,6 +107,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | 全域規則 | `~/.pi/agent/AGENTS.md`（已存在就不覆蓋） |
 | 開發用 skill | `~/.agents/skills/<名稱>/`（已存在就不覆蓋），紀錄在 `~/.pi/atrium-state/skills-installed.json` |
 | webwright 的瀏覽器（選裝） | `~/.pi/webwright/` |
+| Herdr App 的 layout 和 atrium mod（有 Herdr App 時） | `~/.config/herdr-app/layouts/pi-atrium.json`、`~/.config/herdr-app/mods/atrium/`，紀錄在 `~/.pi/atrium-state/herdr-layout-installed.json`、`herdr-mod-installed/` |
 | 成本與操作紀錄 | `~/.pi/ledger/YYYY-MM.jsonl` |
 | 看板事件（給 `pi-atrium events`） | `~/.pi/atrium-state/events.jsonl`（每行有流水號 `seq`） |
 
@@ -133,7 +134,8 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
   "confirm": { "gateCmdsWithPlan": true, "autoStagingPr": true, "doubleConfirm": "prod" },
   "shellEnv": { "allow": [] },
   "sandbox": { "hubPorts": [], "denyRead": [] },
-  "allowCommands": ["rm -rf node_modules", "RAILS_ENV=test bin/rails db:reset"]
+  "allowCommands": ["rm -rf node_modules", "RAILS_ENV=test bin/rails db:reset"],
+  "allowWrite": ["~/notes"]
 }
 ```
 
@@ -156,6 +158,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | `sandbox.hubPorts` | `[]` | 引擎模式的沙箱另外擋的 TCP 埠（任何位址），例如 atrium 的 hub 不在 4800 時的埠。4800 一直都擋。見〈引擎模式的沙箱〉 | `PI_ATRIUM_SANDBOX_HUB_PORTS`（`:`、逗號或空白分隔） |
 | `sandbox.denyRead` | `[]` | 引擎模式的沙箱另外不給讀的資料夾，例如 atrium 的 hub 資料夾；工作資料夾在裡面時照常可用。內建的黑名單一直都在 | `PI_ATRIUM_SANDBOX_DENY_READ`（`:` 分隔） |
 | `allowCommands` | `[]`（安裝程式會在沒有這個欄位時加入預設清單） | 所有專案共用的免確認指令，見〈全域免確認清單〉 | 沒有（只能寫在設定檔） |
+| `allowWrite` | `[]` | 免確認寫入的資料夾：agent 用 write、edit 改這些資料夾裡的檔案時，不再問「寫到目前專案以外的位置」，見〈免確認寫入的資料夾〉 | 沒有（只能寫在設定檔） |
 
 - 優先順序：有設定的環境變數（包含 `atrium.env` export 的）> `atrium.json` > 預設。環境變數是空字串時當作沒設。
 - 路徑要用 `/` 或 `~/` 開頭。
@@ -220,20 +223,26 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 在 `atrium.json` 設 `"herdr": { "layout": "<名稱>" }`（或 `PI_ATRIUM_HERDR_LAYOUT`，優先於設定檔），總管每次啟動時就會把 Herdr App 切到那個 layout。切換失敗（App 沒開、沒有這個 layout）只會顯示提醒，不影響工作；之後你在 App 裡怎麼換都可以。
 
-**附帶的 `pi-atrium` layout**（`herdr-layouts/pi-atrium.json`）：以 Herdr App 內建的 main 為底，
+**附帶的 `pi-atrium` layout**（`herdr-layouts/pi-atrium.json`）加上 `atrium` mod（`herdr-mods/atrium/`）：
 
-- 左側：spaces 區塊（每個需求的 worktree 一個 space）和 agents 列表（看得出哪個 agent 在等權限確認）
-- 上方：分頁列；中間：主 pane 顯示目前的分頁，總管的分頁開著就一直看得到
-- 右側：files／changes 面板，預設展開
-- 跟 main 的差別：右側面板預設展開，沒有「Pane gaps」選項（間距固定不留）
+- 左側：spaces（每個需求的 worktree 一個 space）和 agents 列表，跟 Herdr 內建的一樣。
+- 右側面板預設是 **Atrium**，另外兩個分頁是 Changes 和 Files。**Changes** 列出目前終端所在 repo 變更的檔案；點檔案，差異會開在主畫面，兩邊都標行號，再點別的檔案就換成那個檔案的差異。開在哪裡可以在 Settings > Look 的「Diff 開在哪」選：蓋在終端上（預設：開在終端旁邊再放大成整個分頁，按「關閉」回到終端）、終端旁邊，或全螢幕（蓋住整個視窗，Esc 關掉）。在差異裡點一行，再點另一行選一段，下面會出現問 agent 的欄位：選要問哪個 agent（預設是你點 Changes 前所在的終端），打問題按 Enter，選的那幾行（最多 200 行）和檔案位置會跟著問題用 `hc send` 送過去。原本 Herdr 的 Changes 面板有 commit 欄位，這裡沒有：commit 照舊在終端裡做。Atrium 讀 `pi-atrium status`，列出：
+  - 等你處理的事，最急的在最上面：卡在權限確認的 agent（含完整指令）、等你回答的確認、等你驗證的 PR、卡住、過期的實驗。
+  - 進行中的需求，依專案分組，寫出階段和第幾關。
+  - 在等其他需求的需求。
+  - 它只負責指給你看，不會替你按：點「到那個終端」跳到等你的 agent，點「開 PR」用瀏覽器開，點需求跳到負責人的終端。核准照舊在原本的確認視窗、總管或 GitHub。
+- Dock 圖示上的數字是等你處理的件數。
+- **總管固定在畫面下方**：切到 worktree 的 space 或別的分頁時，總管的終端還在下面，可以直接打字。你看的分頁本來就有總管時會自動收起，免得同一個終端出現兩次。Atrium 上方的「收起總管／釘選總管」可以關掉這個功能。
+- 狀態資料夾一有變化（看板、確認、總管重開）就重新讀一次，另外每 30 秒讀一次（視窗看不到時不讀）。Atrium 只在 `~/.local/bin/pi-atrium`、`~/.pi/atrium-state` 找資料。每個 office 各有一份資料（`PI_ATRIUM_DATA`）時，要在 layout 的 `atrium` 區塊加 `props` 的 `command`、`state`，指到那個 office。
+- 總管換了終端時，mod 會改寫 layout 檔裡 `dispatcher-pin` 那一行，只改那一行，其他不動。安裝和移除比對 layout 時會跳過這一行，所以這份 layout 仍然算是 pi-atrium 裝的。
 
 `install.sh` 看到 Herdr App（有 `~/.config/herdr-app`，或有 `herdr-app` 指令；`HERDR_APP_HOME`、`XDG_CONFIG_HOME` 照 Herdr App 的規則）時：
 
-- 把它裝到 `~/.config/herdr-app/layouts/pi-atrium.json`，你其他的 layout 不動。同名檔是你自己的（不是 pi-atrium 裝的那份）時，先備份成 `pi-atrium.json.bak` 並警告（已經有不同的 `.bak` 時改存 `.bak.<時間>`，不覆蓋）；重跑時直接更新自己裝的那份。
+- 把 layout 裝到 `~/.config/herdr-app/layouts/pi-atrium.json`，把 mod 裝到 `~/.config/herdr-app/mods/atrium/`，你其他的 layout 和 mod 不動。同名的檔案或資料夾是你自己的（不是 pi-atrium 裝的那份）時，先備份成 `.bak` 並警告（已經有不同的 `.bak` 時改存 `.bak.<時間>`，不覆蓋）；重跑時直接更新自己裝的那份。Herdr 自己寫進 mod 資料夾的 `jsconfig.json`、`*.d.ts` 不算你改的。
 - 把 `atrium.json` 的 `herdr.layout` 設成 `"pi-atrium"`，已經有的設定檔也一樣（印出原本的值，方便改回去）。
 - 沒有 Herdr App，或加了 `--skip-herdr`，就不裝也不設定。
 
-不想每次啟動都切換：把 `herdr.layout` 改回 `null`（重跑 `install.sh` 會再設回 `"pi-atrium"`），或在 `atrium.env` 設 `PI_ATRIUM_HERDR_LAYOUT=<其他 layout>`。`uninstall.sh` 會移除它裝的 `pi-atrium.json`（你改過的或你自己的不刪，`.bak` 會放回去），`herdr.layout` 是 `"pi-atrium"` 時改回 `null`。這個 layout 畫面對不對只能親眼確認：`herdr-app do layout.switch --name pi-atrium`。
+不想每次啟動都切換：把 `herdr.layout` 改回 `null`（重跑 `install.sh` 會再設回 `"pi-atrium"`），或在 `atrium.env` 設 `PI_ATRIUM_HERDR_LAYOUT=<其他 layout>`。`uninstall.sh` 會移除它裝的 layout 和 mod（你改過的或你自己的不刪，`.bak` 會放回去），`herdr.layout` 是 `"pi-atrium"` 時改回 `null`。畫面對不對只能親眼確認：`herdr-app do layout.switch --name pi-atrium`；mod 能不能載入用 `herdr-app check ~/.config/herdr-app/mods/atrium` 檢查。
 
 **開發一定在需求的 worktree**：負責人用 `req_worktree` 建 `req/<id>` 的 worktree，`worker_start` 讓 worker 在那裡改、commit，`reviewer_start` 讓 reviewer 檢查。總管和負責人都沒有 bash；任何角色寫主 checkout 都會被 permission-gate 擋下（負責人自己的 `.pi-task/` 除外；bash 指令裡只是讀主 checkout 的檔案不算，例如 `cat <主 checkout>/.pi-task/req/<id>/REQ.md; git status; ls`，同一行有 `git -C <主 checkout> …`、`cd <主 checkout>`、`cp`、導向進去的照擋）；worker 和 reviewer 不在需求的 worktree 就不啟動。`req_worktree` 會在專案的 repo 裝 pre-commit hook（`.git/hooks/pre-commit`），在主 checkout 的 main、master 或預設分支上 commit 會被拒絕：
 
@@ -577,6 +586,19 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 - 只能寫在設定檔，沒有環境變數。
 - 用到時 ledger 記 `decision: "auto-allowed"`、`by: "global-allow"`、`file`（設定檔的完整路徑）和 `entry`。
 
+**免確認寫入的資料夾**：pi 本身沒有權限系統，所以也沒有資料夾白名單；寫到專案外要不要問，是確認閘決定的。在 `atrium.json` 加 `allowWrite`，列出的資料夾就像 `/tmp` 一樣，write 和 edit 不再問：
+
+```json
+{ "allowWrite": ["~/notes", "~/pi-tasks"] }
+```
+
+- 只跳過「寫到目前專案以外的位置」這一個確認。在它之前的檢查照舊：pi-atrium 本體、看板、記憶、確認紀錄直接擋下；機密檔（`.env`、金鑰…）照樣問；需求的主 checkout 照樣擋。
+- 看的是真正的位置：資料夾裡有連到別處的連結，寫進連結裡照樣問。`~/notes-old` 不算在 `~/notes` 裡。
+- 跟全域免確認清單一樣，清單第一次用到、或改過之後，會列出整份清單問你一次（記在 `atrium-state/allow-approvals.json`）。沒有互動介面、還沒核准時照舊擋下。
+- 不能是 `/` 或整個家目錄：那等於關掉這個確認。只能寫在設定檔，沒有環境變數；所有角色共用。
+- 只管 write 和 edit。bash 指令是看指令內容（上面的規則和 `allowCommands`），不看資料夾，所以不受影響；引擎模式的沙箱也不會因此多開放寫入。
+- 用到時 ledger 記 `decision: "auto-allowed"`、`by: "allow-write"` 和 `folder`。
+
 預設清單（`extensions/lib/default-allow-commands.json`）只放刪了會自己再產生的東西，和寫死 `RAILS_ENV=test` 的測試資料庫指令，每一條都沒有 `*`：
 
 | 指令 | 為什麼可以不問 |
@@ -730,7 +752,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 閘門，1977 項：provenflow 104 項，加上 test/run.sh 的 1873 項（權限規則 577 項：rules 295、routine 199、engine-guard 36、shell-env 47；設定檔 85 項；引擎介面 216 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 865 項）
+npm test           # 閘門，2030 項：provenflow 104 項，加上 test/run.sh 的 1926 項（權限規則 577 項：rules 295、routine 199、engine-guard 36、shell-env 47；設定檔 97 項；引擎介面 216 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 906 項，其中 Herdr App 的 layout 和 mod 29 項、免確認寫入的資料夾 12 項）
 npm run test:slow  # 慢的測試，62 項：install-elsewhere 62 項（從 git clone 重新安裝一次）；不在閘門裡，每份計畫的檢查者都必須跑
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck

@@ -523,18 +523,21 @@ if command -v hc >/dev/null || [ -d "$(dirname "$HC_TEMPLATES")" ]; then
   ok "templates：pi-owner、pi-worker、pi-worker-fast、pi-reviewer、pi-verifier、pi-assistant、pi-admin"
 fi
 
-# 8b. Herdr App layout -----------------------------------------------------------
+# 8b. Herdr App layout and atrium mod --------------------------------------------
 # Only with the Herdr App (its folder or its command) and without --skip-herdr. A pi-atrium.json that is not
 # the copy this installed (kept in the state folder) is the person's: backed up as .bak first, or as .bak.<time>
 # when a different .bak is already there (that one, restored by uninstall.sh, is never overwritten). Then atrium.json's
 # herdr.layout becomes "pi-atrium" (the dispatcher switches to it); nothing else in the file changes.
+# Layouts are compared apart from the dispatcher pin (the mod writes the dispatcher's address there), mods apart from
+# the files Herdr writes itself (scripts/herdr-app.mjs). The mod folder follows the same rules as the layout.
 if [ "$SKIP_HERDR" = 0 ] && { [ -d "$HERDR_APP_DIR" ] || command -v herdr-app >/dev/null; }; then
   say "安裝 Herdr App layout 到 $HERDR_APP_DIR/layouts"
   layout_src="$ATRIUM_HOME/herdr-layouts/pi-atrium.json"
   layout_dest="$HERDR_APP_DIR/layouts/pi-atrium.json"
   layout_mine="$STATE_DIR/herdr-layout-installed.json"
   mkdir -p "$HERDR_APP_DIR/layouts" "$STATE_DIR"
-  if [ -f "$layout_dest" ] && ! cmp -s "$layout_dest" "$layout_src" && ! cmp -s "$layout_dest" "$layout_mine"; then
+  same="$ATRIUM_HOME/scripts/herdr-app.mjs"
+  if [ -f "$layout_dest" ] && ! node "$same" same-layout "$layout_dest" "$layout_src" && ! node "$same" same-layout "$layout_dest" "$layout_mine"; then
     bak="$layout_dest.bak"
     if [ -e "$bak" ] && ! cmp -s "$layout_dest" "$bak"; then bak="$layout_dest.bak.$(date +%Y%m%d%H%M%S).$$"; fi
     cp "$layout_dest" "$bak"
@@ -543,6 +546,27 @@ if [ "$SKIP_HERDR" = 0 ] && { [ -d "$HERDR_APP_DIR" ] || command -v herdr-app >/
   cp "$layout_src" "$layout_dest"
   cp "$layout_src" "$layout_mine"
   ok "layout：${layout_dest}"
+  mod_src="$ATRIUM_HOME/herdr-mods/atrium"
+  mod_dest="$HERDR_APP_DIR/mods/atrium"
+  mod_mine="$STATE_DIR/herdr-mod-installed/atrium"
+  if [ -d "$mod_dest" ] && ! node "$same" same-mod "$mod_dest" "$mod_src" && ! node "$same" same-mod "$mod_dest" "$mod_mine"; then
+    bak="$mod_dest.bak"
+    if [ -e "$bak" ] && ! node "$same" same-mod "$mod_dest" "$bak"; then bak="$mod_dest.bak.$(date +%Y%m%d%H%M%S).$$"; fi
+    rm -rf "$bak"
+    cp -R "$mod_dest" "$bak"
+    warn "已備份你原本的 mods/atrium 為 $(basename "$bak")"
+  fi
+  mkdir -p "$mod_dest" "$mod_mine"
+  for f in "$mod_src"/*; do
+    cp "$f" "$mod_dest/"
+    cp "$f" "$mod_mine/"
+  done
+  # files an older pi-atrium shipped and this one no longer does
+  for f in "$mod_mine"/*; do
+    [ -e "$mod_src/$(basename "$f")" ] && continue
+    rm -f "$f" "$mod_dest/$(basename "$f")"
+  done
+  ok "mod：${mod_dest}"
   prev="$(CONFIG="$ATRIUM_CONFIG" node -e '
     const fs = require("fs"); const file = process.env.CONFIG;
     let cfg;

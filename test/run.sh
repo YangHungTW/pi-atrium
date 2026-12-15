@@ -314,7 +314,7 @@ fi
 # `bash test/run.sh slow` (npm run test:slow) runs only the slow test left out of npm test (the gate):
 # install-elsewhere, a fresh clone installed from scratch (the install, not a security boundary). Every
 # plan's checker runs it.
-ORDER="env-isolation rules config watchdog blocked owner-handover skills-install acceptance test-changes gate-reuse engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off worktree-only routine orphans permission-asks ask-relay confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline"
+ORDER="env-isolation rules config watchdog blocked owner-handover skills-install acceptance test-changes gate-reuse engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off worktree-only routine orphans permission-asks ask-relay confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline herdr-layout herdr-mod allow-write"
 LANES=(
   "sandbox security approvals"
   "sandbox-rules rules config watchdog blocked skills-install acceptance test-changes gate-reuse system-prompt shell-env orphans"
@@ -322,7 +322,7 @@ LANES=(
   "baseline sandbox-rest"
   "engine flow"
   "engine-guard confirm-sites admin flow-store dispatcher-hands-off owner-handover"
-  "verification providers multi-project permission-asks ask-relay"
+  "verification providers multi-project permission-asks ask-relay herdr-layout herdr-mod allow-write"
 )
 if [ "${1:-}" = slow ]; then
   ORDER="install-elsewhere"
@@ -362,7 +362,8 @@ for t in $ORDER; do
   out="$(cat "$WORK/out-$f" 2>/dev/null || echo "沒有執行")"
   secs="$(cat "$WORK/sec-$f" 2>/dev/null || echo "?")"
   if [ "$(cat "$WORK/rc-$f" 2>/dev/null)" = 0 ]; then
-    n="$(grep -c '^PASS' <<<"$out" || true)"
+    # PASS lines, or node:test's ✔ for the tests written with it (herdr-layout, herdr-mod)
+    n="$(grep -c -E '^(PASS|✔ )' <<<"$out" || true)"
     total=$((total + n))
     echo "$n passed (${secs}s)"
     # a test that cannot run here says why (sandbox: not macOS)

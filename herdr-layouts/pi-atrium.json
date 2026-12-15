@@ -2,6 +2,17 @@
   "id": "root",
   "type": "row",
   "options": {
+    "diff_open": {
+      "kind": "choice",
+      "label": "Diff 開在哪",
+      "description": "在 Changes 點檔案時，差異開在哪裡。",
+      "default": "cover",
+      "choices": [
+        { "value": "cover", "label": "蓋在終端上" },
+        { "value": "split", "label": "終端旁邊" },
+        { "value": "fullscreen", "label": "全螢幕" }
+      ]
+    },
     "sidebar_button": {
       "kind": "choice",
       "label": "Sidebar button",
@@ -24,7 +35,8 @@
       "choices": [{ "value": "show", "label": "Show" }, { "value": "folded", "label": "Folded" }]
     }
   },
-  "preview": "mods/sheet-tabs/preview.svg",
+  "title": "pi-atrium",
+  "preview": "mods/atrium/preview.svg",
   "titlebar": "none",
   "traffic_lights": [12, 16],
   "background": "chrome",
@@ -86,46 +98,68 @@
               "type": "row",
               "background": "background",
               "corners": { "radii": [11, 11, 11, 11], "outside": "chrome" },
+              "divider": { "width": 1, "color": "border", "hover": "accent", "active": "accent" },
               "children": [
                 {
-                  "id": "main",
-                  "type": "block",
-                  "background": "border",
-                  "content": {
-                    "tab": "active",
-                    "pane": {
-                      "gap": 1,
-                      "background": "background",
-                      "border": { "width": 1, "color": "background" },
-                      "focus": { "width": 1, "color": "accent" },
-                      "focus_lone": false,
-                      "veil": 0.15,
-                      "lone": true,
-                      "header": { "content": { "mod": "sheet-pane" }, "program_background": true, "height": 32 }
+                  "id": "center",
+                  "type": "column",
+                  "divider": { "width": 1, "color": "border", "hover": "accent", "active": "accent" },
+                  "children": [
+                    {
+                      "id": "main",
+                      "type": "block",
+                      "background": "border",
+                      "min": 160,
+                      "content": {
+                        "tab": "active",
+                        "pane": {
+                          "gap": 1,
+                          "background": "background",
+                          "border": { "width": 1, "color": "background" },
+                          "focus": { "width": 1, "color": "accent" },
+                          "focus_lone": false,
+                          "veil": 0.15,
+                          "lone": true,
+                          "header": { "content": { "mod": "sheet-pane" }, "program_background": true, "height": 32 }
+                        }
+                      }
+                    },
+                    {
+                      "id": "dispatcher-dock",
+                      "type": "column",
+                      "size": { "px": 300 },
+                      "min": 140,
+                      "max": 900,
+                      "hidden": true,
+                      "children": [
+                        { "id": "dispatcher-head", "type": "block", "size": { "px": 30 }, "content": { "mod": "atrium", "props": { "part": "pin-head" } } },
+                        { "id": "dispatcher-pin", "type": "block", "content": { "mod": "atrium", "props": { "part": "pin-empty" } } }
+                      ]
                     }
-                  }
+                  ]
                 },
                 {
                   "id": "panel",
                   "type": "column",
-                  "size": { "px": 368 },
+                  "size": { "px": 380 },
                   "min": 280,
                   "max": 900,
+                  "padding": [1, 0],
                   "children": [
                     {
                       "id": "panel-body",
                       "type": "stack",
-                      "active": "files",
+                      "active": "atrium",
+                      "header": { "content": { "mod": "atrium", "props": { "part": "panel-tabs" } }, "height": 34 },
                       "children": [
-                        { "id": "files", "type": "block", "content": { "mod": "files", "props": { "bare": true } } },
-                        { "id": "changes", "type": "block", "content": { "mod": "changes", "props": { "bare": true } } }
+                        { "id": "atrium", "type": "block", "content": { "mod": "atrium", "props": { "part": "panel" } } },
+                        { "id": "changes", "type": "block", "content": { "mod": "atrium", "props": { "part": "changes" } } },
+                        { "id": "files", "type": "block", "content": { "mod": "files", "props": { "bare": true } } }
                       ]
                     }
-                  ],
-                  "padding": [1, 0]
+                  ]
                 }
-              ],
-              "divider": { "width": 1, "color": "border" }
+              ]
             },
             { "id": "sheet-right-margin", "type": "row", "size": { "px": 8 }, "children": [] }
           ]
