@@ -38,7 +38,7 @@ export default function reportTools(pi: ExtensionAPI) {
 		async execute(_id, p, _signal, _onUpdate, ctx) {
 			const role = getRole();
 			if (role !== "worker" && role !== "reviewer" && role !== "solo") return text("只有 worker 和 reviewer 用 owner_report 回報負責人。");
-			if (!KINDS[p.kind]) return text(`kind 要是 ${Object.keys(KINDS).join("、")} 其中之一，沒有送出。`);
+			if (!Object.hasOwn(KINDS, p.kind)) return text(`kind 要是 ${Object.keys(KINDS).join("、")} 其中之一，沒有送出。`);
 			const body = String(p.text ?? "").trim();
 			if (!body) return text("回報內容是空的，沒有送出。");
 			const c = checkoutOf(ctx.cwd);

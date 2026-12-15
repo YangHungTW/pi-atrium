@@ -129,6 +129,7 @@ git("-C", WRONG, "checkout", "-q", "-b", "req/elsewhere");
 await refused("the board's worktree on another branch", WRONG, /不是需求的 req\/wrong/);
 await refused("not a git repo", T, /不是 git repo/);
 await refused("an unknown kind", WT, /kind/, "whatever");
+await refused("a kind that is only on the prototype (toString)", WT, /kind/, "toString");
 await refused("an empty report", WT, /空的/, "done", "   ");
 for (const role of ["owner", "verifier", "dispatcher", "assistant", "admin"]) {
 	process.env.PI_ATRIUM_ROLE = role;
@@ -182,6 +183,12 @@ for (const role of ["verifier", "owner"]) {
 for (const role of ["worker", "reviewer"]) {
 	const md = readFileSync(new URL(`../roles/${role}.md`, import.meta.url), "utf8");
 	check(`roles/${role}.md: reports and questions go with owner_report, not hc send to reach`, md.includes("用 `owner_report`") && md.includes("kind=done") && md.includes("kind=question") && !/用 `hc send` (回報|問)/.test(md), md.slice(-600));
+}
+
+// the task message every worker / reviewer gets starts with its herdr template (install.sh copies herdr-templates/*.md)
+for (const t of ["pi-worker", "pi-worker-fast", "pi-reviewer"]) {
+	const md = readFileSync(new URL(`../herdr-templates/${t}.md`, import.meta.url), "utf8");
+	check(`herdr-templates/${t}.md: reports with owner_report, no hc send`, md.includes("owner_report") && !md.includes("hc send"), md);
 }
 
 if (!process.env.PIKIT_TEST_TMP) rmSync(TMP, { recursive: true, force: true });
