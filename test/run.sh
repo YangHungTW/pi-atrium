@@ -9,6 +9,14 @@ set -euo pipefail
 for v in $(compgen -e); do
   case "$v" in PI_ATRIUM_*) unset "$v" ;; esac
 done
+# A PATH entry under the real ~/.pi (an agent's session puts ~/.pi/agent/bin there) goes too: looking a
+# command up in it reads the real ~/.pi, which the real-home check at the end counts as touched.
+KEEP_PATH=""
+IFS=: read -r -a PATH_DIRS <<<"$PATH"
+for d in "${PATH_DIRS[@]}"; do
+  case "$d" in "$HOME/.pi" | "$HOME/.pi/"*) ;; *) KEEP_PATH="$KEEP_PATH${KEEP_PATH:+:}$d" ;; esac
+done
+export PATH="$KEEP_PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 [ -x node_modules/.bin/pi ] || { echo "請先執行 npm install" >&2; exit 1; }
