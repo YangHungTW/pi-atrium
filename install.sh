@@ -498,8 +498,10 @@ case "$allow" in
 esac
 
 # allowWrite: folders outside the project that write and edit change without asking. Asked once, when installing
-# interactively and atrium.json has none yet (an empty answer is kept, so the next install does not ask), or again
-# with --reconfigure. What you type here is approved here (scripts/allow-write-setup.mjs): pi does not ask again.
+# interactively and atrium.json has none yet (the answer is kept, an empty list too, so the next install does not
+# ask), or again with --reconfigure. The defaults (scripts/allow-write-setup.mjs DEFAULT_FOLDERS), kept with Enter:
+# ~/pi-tasks, ~/.herdr and ~/.pi (all of it: ~/.pi/agent's global rules and settings, atrium.json). "n" drops them;
+# more can be added after. What is written here is approved here: pi does not ask again. --yes writes nothing.
 aw="$ATRIUM_HOME/scripts/allow-write-setup.mjs"
 aw_has="$(node "$aw" has "$ATRIUM_CONFIG" 2>/dev/null || echo unreadable)"
 if [ "$aw_has" = unreadable ]; then
@@ -508,9 +510,27 @@ elif [ "$YES" = 1 ]; then
   [ "$aw_has" = unset ] || ok "沿用 ${ATRIUM_CONFIG} 的 allowWrite（${aw_has#set } 個資料夾）"
 elif [ "$aw_has" = unset ] || { [ "$RECONFIGURE" = 1 ] && confirm "要重新設定免確認寫入的資料夾（allowWrite，目前 ${aw_has#set } 個）嗎"; }; then
   say "免確認寫入的資料夾（allowWrite）"
-  echo "    agent 寫入或修改目前專案以外的檔案時，會先問你。下面列的資料夾（例如筆記、共用文件）不用再問。"
-  echo "    一行一個，/ 或 ~/ 開頭；直接按 Enter 結束。不能是 / 或整個家目錄。機密檔、看板、pi-atrium 本身照舊受保護。"
+  aw_defaults=()
+  while IFS= read -r f; do aw_defaults+=("$f"); done < <(node "$aw" defaults)
+  aw_list="$(printf '%s、' ${aw_defaults[@]+"${aw_defaults[@]}"})"
+  echo "    agent 用 write、edit 寫入目前專案以外的檔案時，會先問你；列在這裡的資料夾不用再問。"
+  echo "    預設：${aw_list%、}，都是整個資料夾。~/.pi 包括 ~/.pi/agent 的全域規則（AGENTS.md）和 settings.json、"
+  echo "    ~/.pi/atrium.json 的設定、~/.pi/ledger，agent 改它們不會再問。pi-atrium 本身、看板、記憶、核准紀錄、機密檔照舊受保護；"
+  echo "    bash 指令不受影響。之後要改：編輯 ${ATRIUM_CONFIG} 的 allowWrite，或 ./install.sh --reconfigure。"
   aw_folders=()
+  if [[ "$(ask "    用這些預設嗎？直接按 Enter＝用，n＝不要" "Y")" =~ ^[Nn] ]]; then
+    ok "不用預設"
+  else
+    for f in ${aw_defaults[@]+"${aw_defaults[@]}"}; do
+      if where="$(node "$aw" check "$f")"; then
+        aw_folders+=("$f")
+        ok "$where"
+      else
+        warn "略過 ${f}：${where}"
+      fi
+    done
+  fi
+  echo "    要再加的資料夾：一行一個，/ 或 ~/ 開頭；直接按 Enter 結束。不能是 / 或整個家目錄。"
   while :; do
     f="$(ask "    資料夾" "")"
     [ -z "$f" ] && break

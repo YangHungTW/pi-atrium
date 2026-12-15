@@ -262,6 +262,51 @@ install_and_check() {
     fail=1
   fi
 
+  # allowWrite: an interactive install (answers from a file, PI_ATRIUM_TTY) offers ~/pi-tasks, ~/.herdr and ~/.pi;
+  # Enter writes them and records that list as approved, more can be added, "n" drops them (an empty list when
+  # nothing else is typed). A list already there (even an empty one) stays on the next install; --yes writes none.
+  printf '%-16s ' "install-awrite"
+  # aw_case NAME ANSWERS EXPECTED-JSON: a home with atrium.env and no atrium.json, installed with these answers
+  aw_case() {
+    local h="$WORK/aw-$1"
+    mkdir -p "$h/.pi" "$h/shim"
+    ln -sfn "$ROOT/node_modules/.bin/pi" "$h/shim/pi"
+    printf "export PI_ATRIUM_PROVIDER=''\nexport PI_ATRIUM_PROJECTS_ROOT='%s'\n" "$PIKIT_TEST_TMP/old-projects" >"$h/.pi/atrium.env"
+    printf '%b' "$2" >"$WORK/aw-$1.answers"
+    env -u PI_ATRIUM_CONFIG HOME="$h" PATH="$h/shim:$PATH" PI_ATRIUM_TTY="$WORK/aw-$1.answers" \
+      bash ./install.sh --skip-herdr >"$WORK/aw-$1.log" 2>&1 || return 1
+    HOME="$h" "$NODE_BIN" -e '
+      const fs = require("fs"); const path = require("path"); const crypto = require("crypto"); const os = require("os");
+      const [cfg, approvals, want] = process.argv.slice(1);
+      const list = JSON.parse(fs.readFileSync(cfg, "utf8")).allowWrite;
+      const resolved = list.map((f) => path.resolve(f.startsWith("~/") ? path.join(os.homedir(), f.slice(1)) : f));
+      const fp = crypto.createHash("sha256").update(JSON.stringify(resolved)).digest("hex");
+      process.exit(JSON.stringify(list) === want && JSON.parse(fs.readFileSync(approvals, "utf8"))[`${cfg}#allowWrite`] === fp ? 0 : 1)' \
+      "$h/.pi/atrium.json" "$h/.pi/atrium-state/allow-approvals.json" "$3" || return 1
+  }
+  AWD='"~/pi-tasks","~/.herdr","~/.pi"'
+  if aw_case enter '' "[$AWD]" \
+    && grep -q "預設：~/pi-tasks、~/.herdr、~/.pi" "$WORK/aw-enter.log" \
+    && grep -q "^    .*~/.pi/agent 的全域規則" "$WORK/aw-enter.log" && grep -q "機密檔照舊受保護" "$WORK/aw-enter.log" \
+    && aw_case more '\n~/notes\nrelative\n~/.pi\n' "[$AWD,\"~/notes\"]" \
+    && aw_case none 'n\n' '[]' \
+    && aw_case own 'n\n~/notes\n' '["~/notes"]' \
+    && cp "$WORK/aw-none/.pi/atrium.json" "$WORK/aw-none.before" \
+    && env -u PI_ATRIUM_CONFIG HOME="$WORK/aw-none" PATH="$WORK/aw-none/shim:$PATH" PI_ATRIUM_TTY="$WORK/aw-enter.answers" \
+      bash ./install.sh --skip-herdr >"$WORK/aw-again.log" 2>&1 \
+    && cmp -s "$WORK/aw-none/.pi/atrium.json" "$WORK/aw-none.before" \
+    && grep -q "沿用 .* 的 allowWrite（0 個資料夾）" "$WORK/aw-again.log" && ! grep -q "用這些預設嗎" "$WORK/aw-again.log" \
+    && "$NODE_BIN" -e 'process.exit(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).allowWrite === undefined ? 0 : 1)' \
+      "$PIKIT_TEST_HOME/.pi/atrium.json" \
+    && ! grep -q "allowWrite" "$PIKIT_TEST_HOME/.pi/atrium-state/allow-approvals.json"; then
+    echo "ok"
+  else
+    echo "FAILED"
+    cat "$WORK"/aw-*.log >&2 2>/dev/null || true
+    cat "$WORK"/aw-*/.pi/atrium.json >&2 2>/dev/null || true
+    fail=1
+  fi
+
   # macOS /bin/bash 3.2 reads non-ASCII bytes as part of a variable name: a variable written right
   # before a CJK character (e.g. "$var" then "、") turns into an unknown name and breaks under
   # set -u. Every variable right before non-ASCII text must be written ${var}.

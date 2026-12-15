@@ -158,7 +158,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | `sandbox.hubPorts` | `[]` | 引擎模式的沙箱另外擋的 TCP 埠（任何位址），例如 atrium 的 hub 不在 4800 時的埠。4800 一直都擋。見〈引擎模式的沙箱〉 | `PI_ATRIUM_SANDBOX_HUB_PORTS`（`:`、逗號或空白分隔） |
 | `sandbox.denyRead` | `[]` | 引擎模式的沙箱另外不給讀的資料夾，例如 atrium 的 hub 資料夾；工作資料夾在裡面時照常可用。內建的黑名單一直都在 | `PI_ATRIUM_SANDBOX_DENY_READ`（`:` 分隔） |
 | `allowCommands` | `[]`（安裝程式會在沒有這個欄位時加入預設清單） | 所有專案共用的免確認指令，見〈全域免確認清單〉 | 沒有（只能寫在設定檔） |
-| `allowWrite` | `[]` | 免確認寫入的資料夾：agent 用 write、edit 改這些資料夾裡的檔案時，不再問「寫到目前專案以外的位置」，見〈免確認寫入的資料夾〉；`install.sh` 第一次會問 | 沒有（只能寫在設定檔） |
+| `allowWrite` | `[]` | 免確認寫入的資料夾：agent 用 write、edit 改這些資料夾裡的檔案時，不再問「寫到目前專案以外的位置」，見〈免確認寫入的資料夾〉；`install.sh` 第一次會問，預設 `~/pi-tasks`、`~/.herdr`、`~/.pi` | 沒有（只能寫在設定檔） |
 
 - 優先順序：有設定的環境變數（包含 `atrium.env` export 的）> `atrium.json` > 預設。環境變數是空字串時當作沒設。
 - 路徑要用 `/` 或 `~/` 開頭。
@@ -601,7 +601,8 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 { "allowWrite": ["~/notes", "~/pi-tasks"] }
 ```
 
-- `install.sh` 會問：互動安裝、而且 `atrium.json` 還沒有 `allowWrite` 時，一行輸入一個資料夾，直接按 Enter 結束（`/` 開頭或 `~/` 開頭；相對路徑、`/`、整個家目錄、檔案會被略過並說明原因；還不存在的資料夾可以先列）。在安裝時輸入就等於核准，之後 pi 不會再問這份清單。什麼都不輸入會寫入空清單，下次安裝不再問；要改就編輯 `atrium.json`，或 `./install.sh --reconfigure` 重新問一次。`--yes` 不問、不改。
+- `install.sh` 會問：互動安裝、而且 `atrium.json` 還沒有 `allowWrite` 時，先列出預設的三個資料夾 `~/pi-tasks`、`~/.herdr`、`~/.pi`，**直接按 Enter 就寫入這三個**，輸入 `n` 不要預設；接著可以一行一個再加資料夾，直接按 Enter 結束（`/` 開頭或 `~/` 開頭；相對路徑、`/`、整個家目錄、檔案會被略過並說明原因；還不存在的資料夾可以先列）。在安裝時寫入的清單就等於核准，之後 pi 不會再問。選了不要預設、也沒有再加，會寫入空清單；下次安裝都不再問。要改就編輯 `atrium.json` 的 `allowWrite`，或 `./install.sh --reconfigure` 重新問一次。`--yes` 不問、不寫入（也不寫預設）。
+- 預設放行的是整個資料夾：`~/.pi` 包括 `~/.pi/agent` 的全域規則（`AGENTS.md`）、`settings.json`、`bin/`，`~/.pi/atrium.json` 的設定（`confirm`、`gate`、`sandbox`…），以及 `~/.pi/ledger` 的確認紀錄；`~/.herdr` 包括其他需求的 worktree。agent 用 write、edit 改這些檔案都不會再問。不想要就在安裝時輸入 `n`，或之後從清單拿掉。
 - 只跳過「寫到目前專案以外的位置」這一個確認。在它之前的檢查照舊：pi-atrium 本體、看板、記憶、確認紀錄直接擋下；機密檔（`.env`、金鑰…）照樣問；需求的主 checkout 照樣擋。
 - 看的是真正的位置：資料夾裡有連到別處的連結，寫進連結裡照樣問。`~/notes-old` 不算在 `~/notes` 裡。
 - 跟全域免確認清單一樣，清單第一次用到、或改過之後，會列出整份清單問你一次（記在 `atrium-state/allow-approvals.json`）。沒有互動介面、還沒核准時照舊擋下。
