@@ -4,6 +4,10 @@
  * - Interactive: shows a confirm dialog with blockedKind "permission".
  *   pi then reports `blocked (permission)` to herdr on its own, so the lead
  *   is notified and the person can approve from the herdr pane or phone.
+ *   While the dialog waits it is also an open ask in the flow store (lib/permission-ask.ts): who asks, in which
+ *   terminal, under which rule, the whole command. The dispatcher is told of it and lists it (board, /status),
+ *   so the person knows what is asked and where. Only this pane's dialog answers it (engine mode: or a
+ *   token-checked answer of the engine interface); the store is a record, never a way to approve.
  * - No UI (print/json mode): the action is blocked.
  * - Rules with severity "deny" (the engine's write commands and tokens; git push in engine mode) block
  *   outright, with no dialog: not even the person's approval lets them through.
@@ -30,6 +34,7 @@ import { engineAuthDir, loadConfig, managerEnabled } from "./lib/config.ts";
 import { blockAgentPush } from "./lib/engine-git.ts";
 import { allowApproved, allowMatches, GLOBAL_NEVER_ALLOWED, globalAllowKey, NEVER_ALLOWED, recordAllowApproval } from "./lib/allowlist.ts";
 import { bashWritesMain, HOOK_BYPASS, inMainCheckout } from "./lib/main-checkout.ts";
+import { askPermission } from "./lib/permission-ask.ts";
 import { loadProject } from "./lib/project.ts";
 import { routineReason, worktreeContext } from "./lib/routine.ts";
 import { BASH_RULES, type BashRule, flowStoreDir, isSecretPath } from "./lib/rules.ts";
@@ -46,7 +51,7 @@ async function ask(ctx: ExtensionContext, label: string, detail: string, rule: s
 		appendLedger({ type: "gate", rule, decision: "blocked-no-ui", detail: detail.slice(0, 300) });
 		return false;
 	}
-	const ok = await ctx.ui.confirm(`需要確認：${label}`, detail, { blockedKind: "permission" });
+	const ok = await askPermission(ctx, `需要確認：${label}`, detail, rule);
 	appendLedger({ type: "gate", rule, decision: ok ? "allowed" : "denied", detail: detail.slice(0, 300) });
 	return ok;
 }
@@ -79,10 +84,11 @@ async function passesWithoutAsking(pi: ExtensionAPI, ctx: ExtensionContext, hits
 	if (entry === undefined) return false;
 	if (!allowApproved(file, list)) {
 		if (!ctx.hasUI) return false;
-		const ok = await ctx.ui.confirm(
+		const ok = await askPermission(
+			ctx,
 			"要允許這個專案的免確認清單嗎？",
 			`${file}\n\n符合這些的指令之後不再跳確認（git push、production、sudo、改安全機制等除外）。清單一改就會再問。\n\n${list.map((c) => `$ ${c}`).join("\n")}`,
-			{ blockedKind: "permission" },
+			"project-allow",
 		);
 		appendLedger({ type: "allow-approval", file, decision: ok ? "approved" : "denied", commands: list });
 		if (!ok) return false;
@@ -115,10 +121,11 @@ async function globalAllows(ctx: ExtensionContext, hits: BashRule[], rest: BashR
 	const file = globalAllowKey(configFile);
 	if (!allowApproved(file, list)) {
 		if (!ctx.hasUI) return false;
-		const ok = await ctx.ui.confirm(
+		const ok = await askPermission(
+			ctx,
 			"全域免確認清單和上次核准的不同，要允許嗎？",
 			`${file}\n\n這份清單適用所有專案：符合的指令之後不再跳確認（git push、production、sudo、讀寫機密檔、改安全機制等除外）。清單一改就會再問。\n\n${list.map((c) => `$ ${c}`).join("\n")}`,
-			{ blockedKind: "permission" },
+			"global-allow",
 		);
 		appendLedger({ type: "allow-approval", file, scope: "global", decision: ok ? "approved" : "denied", commands: list });
 		if (!ok) return false;

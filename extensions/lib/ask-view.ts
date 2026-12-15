@@ -1,6 +1,7 @@
 /**
  * The asks in the flow store as the engine interface shows them (docs/engine-protocol.md, status): the
- * open ones as awaiting items of kind "question", and the person's answers that have no source.
+ * open ones as awaiting items of kind "question", and the person's answers that have no source. Also the
+ * permission gate's asks among them (confirmKind "permission"), as text for the dispatcher and the board.
  *
  * Read-only and synchronous, like the rest of engine status: it reads <flow>/state.json and the committed
  * part of <flow>/events.jsonl (flow-store.ts), and the ledger. No pi imports: bin/pi-atrium runs it.
@@ -75,6 +76,41 @@ export function questionItem(a: Ask): QuestionItem {
 		allowNote: a.allowNote,
 		askedAt: a.askedAt,
 	};
+}
+
+/** The kind of the permission gate's asks (lib/permission-ask.ts): the dialog is in the asking agent's own terminal. */
+export const PERMISSION = "permission";
+/** A permission ask's detail is shown whole up to this many characters; past it, cut with how many are left. */
+export const PERMISSION_SHOWN = 4000;
+
+/** A permission ask as text: requirement, title (rule label, agent, terminal), then who, rule, folder and the command. */
+export function permissionText(a: { project: string; id: string; title: string; detail?: string }): string {
+	const where = a.project === ENGINE_ONLY ? "" : `[${a.project}]${a.id === PROJECT_ONLY ? "" : ` ${a.id}`}　`;
+	const d = a.detail ?? "";
+	const shown = d.length > PERMISSION_SHOWN ? `${d.slice(0, PERMISSION_SHOWN)}…（還有 ${d.length - PERMISSION_SHOWN} 個字元）` : d;
+	return [`${where}${a.title}`, ...shown.split("\n").map((l) => `      ${l}`)].join("\n");
+}
+
+/**
+ * The dispatcher's message about the open permission asks it has not been told of ("" when none): once per
+ * ask (`told`), never one already answered or withdrawn (it is no longer open), nor this process's own (its
+ * dialog is in this pane). A store that cannot be read: no message.
+ */
+export function permissionNotice(told: Set<string>, dir = flowDir()): string {
+	let asks: Ask[] = [];
+	try {
+		asks = openAsks(dir).filter((a) => a.kind === PERMISSION && !told.has(a.id) && !existsSync(join(askOwnersDir(), `${a.id}.${process.pid}`)));
+	} catch {
+		return "";
+	}
+	if (!asks.length) return "";
+	for (const a of asks) told.add(a.id);
+	return [
+		`<atrium-permission count="${asks.length}">`,
+		"這些 agent 正在等使用者核准權限，確認視窗在它自己的終端。現在就告訴使用者：哪個需求、哪個 agent、哪個終端、要做什麼（指令照抄），請他到那個終端按同意或拒絕。你不能代為核准；轉告前可以用 board（view=attention）確認它還在等。",
+		...asks.map((a) => `- ${permissionText({ ...placeOf(a.subject), title: a.title, ...(a.detail !== undefined ? { detail: a.detail } : {}) })}`),
+		"</atrium-permission>",
+	].join("\n");
 }
 
 export interface UnsourcedAnswer {

@@ -181,8 +181,8 @@
           }
         },
         "confirmKind": {
-          "description": "kind question: what is being confirmed (provenflow Ask.kind). Other values may appear: show question.title.",
-          "anyOf": [{ "enum": ["approve_plan", "approve_gate_cmds", "accept", "merge", "kill", "open_pr", "verify_env", "approve_stage", "approve_flow", "run_hook", "choice", "free_text"] }, { "type": "string" }]
+          "description": "kind question: what is being confirmed (provenflow Ask.kind). permission: an agent's permission-gate dialog, waiting in that agent's own terminal (title: the rule's label, the agent and its terminal; question.detail: first line who asks, role, terminal, rule id and folder, then the whole command or path). Other values may appear: show question.title.",
+          "anyOf": [{ "enum": ["approve_plan", "approve_gate_cmds", "accept", "merge", "kill", "open_pr", "verify_env", "approve_stage", "approve_flow", "run_hook", "permission", "choice", "free_text"] }, { "type": "string" }]
         },
         "question": {
           "type": "object",

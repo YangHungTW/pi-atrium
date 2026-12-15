@@ -2,7 +2,7 @@
 
 用 pi + herdr 同時管理多個專案。模型可以用 pi 支援的任何來源（Amazon Bedrock、Anthropic、OpenAI、OpenRouter…），也可以不設定，直接用 pi 自己的預設。
 
-- **你只跟總管對話**。總管會判斷需求屬於哪個專案，交給該專案的負責人；不屬於任何專案的事（查資料、整理檔案、一次性腳本、維運）交給助理直接做。總管自己只讀、只分派：它沒有 bash、edit、write，改不了檔案、也不執行指令。
+- **你只跟總管對話**。agent 停在權限確認時，總管會直接告訴你是誰、在哪個終端、要執行什麼指令，你不用自己去找（按同意或拒絕仍然要到那個終端，見〈確認閘會攔什麼〉）。總管會判斷需求屬於哪個專案，交給該專案的負責人；不屬於任何專案的事（查資料、整理檔案、一次性腳本、維運）交給助理直接做。總管自己只讀、只分派：它沒有 bash、edit、write，改不了檔案、也不執行指令。
 - **每個專案有一個負責人**，常駐在 herdr 裡，從規劃一路盯到 prod PR。每個需求都有自己的分支、worktree 和一個 worker。
 - **先寫合約再寫程式**：每個需求都有目標、護欄、完成定義和檢查指令。worker 只拿到合約，做法自己決定。
 - **PR 帶著證據**：專案閘門加上需求自己的檢查都過了才能開 PR，結果記在看板和 PR 內文裡。
@@ -194,7 +194,8 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
   - 引擎模式下，需求由 atrium 交派：`pi-atrium dispatch --project <專案> --key <請求 id>`（或 `--task`），token 和需求內文從 stdin 給。交派**不開確認**：你在 atrium 送出需求就是決定，之後的計畫、PR、驗證照上面的次數。同一個請求重送（同一個 `--key`）只會有一個需求、負責人只啟動一次；負責人啟動不了時，需求照樣建好，atrium 會看到原因（`ownerError`）。細節見 [docs/engine-protocol.md](docs/engine-protocol.md)〈dispatch〉。
   - pi 在等的時候被關掉或砍掉，下次 pi 啟動時會把這種已經沒有人在等的確認撤成 `cancelled`（記在 `atrium-state/ask-owners/<確認 id>.<pid>`，pid 已經不在就算沒人等）。
   - 還沒回答的確認會列在 `pi-atrium status` 的 `awaiting.items`（`kind: "question"`）和 `attention` 的 `question`，`/status` 也會列出；來源對不上的「你本人」的回答列在 `blocked`（見 [docs/engine-protocol.md](docs/engine-protocol.md)〈status〉）。背壓上限只算等驗證的 PR，不算這些確認。
-- 另外 5 處留在 pi、不經過 provenflow：權限閘（危險的指令或寫入）、管理員的每個動作、自訂 PR 外掛、寫進專案記憶、把任務交給管理員。它們是 pi 本身的權限和管理確認，守的是 agent 這一次的動作，不是需求流程裡的決定，沒有需求或計畫可以掛（理由逐條見 `packages/provenflow/README.md`〈確認種類〉）。
+- 權限閘（危險的指令或寫入）跳視窗時也記進 `flow/`（種類 `permission`），讓總管和 `/status` 列得出誰在等、等什麼；回答仍然只認那個終端的視窗（引擎模式另外認有來源的 `answer`）。
+- 另外 4 處留在 pi、不經過 provenflow：管理員的每個動作、自訂 PR 外掛、寫進專案記憶、把任務交給管理員。它們是 pi 本身的權限和管理確認，守的是 agent 這一次的動作，不是需求流程裡的決定，沒有需求或計畫可以掛（理由逐條見 `packages/provenflow/README.md`〈確認種類〉）。
 - 你說一次就算數的關卡，總管的呼叫就是唯一的一道關，所以總管仍然只能根據你親口說的話呼叫 `stage_approve`、`req_verify`。
 - 殺掉需求（`req_kill`）、寫出來的 `flow`、`hook` 的危險指令、外掛和確認閘，都不受這三個設定影響，照舊要你按。
 - 三個都設回舊值時，行為跟以前完全一樣：`test/baseline.test.mjs` 用舊值跑一次，比對的是加這些設定之前錄下的 `test/fixtures/baseline/`。
@@ -510,7 +511,7 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 
 **已知限制**：字面上沒有 `git push`、執行時才組出來的寫法，以及寫進檔案之後才觸發的寫法，字串規則看不到，例如（只是舉例，不是完整清單；字串規則沒有保證）：`g=git; $g push`（變數）、`git -c alias.p=push p`（別名）、base64 解碼後執行、先寫成 script 再跑、寫進 `.git/hooks` 再觸發。這些都不會跳確認（字面上有 `git push` 的，例如 `echo 'git push origin' > .git/hooks/post-commit`，舊規則照樣會問）。另外，字面上有 `git push` 但舊規則比對不到（後面緊接引號）、又是交給上面當成文字的程式的寫法，例如 `man -P "git push" ls`，也不會問；main 上同樣不問，不是退步。引擎模式另外有第二層（見下面〈引擎模式〉），這些寫法在那裡推不出去。
 
-跳確認時 pi 會自動向 herdr 回報 `blocked (permission)`，負責人會收到通知並經由總管告訴你是哪個 terminal，你到該 pane 或用手機核准。總管和負責人都不能代你按（總管沒有 bash，`agent_send` 不帶 `--force`；負責人的 `hc keys`、`hc send --force` 會被攔）。規則在 `extensions/permission-gate.ts` 的 `BASH_RULES`。
+跳確認時 pi 會自動向 herdr 回報 `blocked (permission)`，同時把這筆確認記進 `flow/`：哪個 agent、哪個終端、哪條規則、完整的指令或路徑、所屬的需求。總管在一分鐘內收到（`<atrium-permission>`，每筆一次），直接告訴你是誰在問、問什麼、在哪個終端；`/status` 和 `board`（view=attention）也把還在等的列在最前面。你到該 pane 或用手機核准。視窗回答後這筆就結束；發問的 pi 被關掉時，下一輪會撤掉。**在總管的 pane 還不能回答**：非引擎模式沒有沙箱，每個 agent 都寫得進 `flow/`、ledger 和 `atrium-state/`，從那裡讀回來的回答分不出是你按的還是發問的 agent 自己寫的，所以 `flow/` 只是紀錄，發問的 pi 不讀裡面的回答。`flow/` 讀寫不了時，視窗照常跳、照常決定。總管和負責人都不能代你按（總管沒有 bash，`agent_send` 不帶 `--force`；負責人的 `hc keys`、`hc send --force` 會被攔）。規則在 `extensions/permission-gate.ts` 的 `BASH_RULES`。
 
 #### worktree 裡的日常動作
 
@@ -686,7 +687,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 閘門，1652 項：provenflow 102 項，加上 test/run.sh 的 1550 項（權限規則 459 項：rules 258、routine 121、engine-guard 36、shell-env 44；設定檔 85 項；引擎介面 214 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 662 項）
+npm test           # 閘門，1697 項：provenflow 102 項，加上 test/run.sh 的 1595 項（權限規則 459 項：rules 258、routine 121、engine-guard 36、shell-env 44；設定檔 85 項；引擎介面 214 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 707 項）
 npm run test:slow  # 慢的測試，62 項：install-elsewhere 62 項（從 git clone 重新安裝一次）；不在閘門裡，每份計畫的檢查者都必須跑
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
@@ -721,6 +722,7 @@ npm run lint:sh    # 需要 shellcheck
 | `dispatcher-hands-off` | 總管只讀、只分派：工具清單沒有 bash、edit、write；專案需求用 `owner_dispatch` 開或送給負責人，非專案需求用 `task_start` 給助理；四種失敗（`not_in_herdr`、`unknown_project`、`name_conflict`、`start_failed`）各有原因；跑完專案主 checkout 的 HEAD 和 git status 不變 |
 | `worktree-only` | 開發一定在需求的 worktree：負責人沒有 bash，`worker_start`、`reviewer_start` 的 cwd 取自看板；worker、reviewer 在主 checkout 或不對的分支上拒絕啟動；write、edit、bash 寫主 checkout 被擋（大小寫、symlink、`git -C`、`cd`），繞過 hook 的寫法被擋，舊規則照樣命中；pre-commit hook 擋 main 上的 commit、`PI_ATRIUM_ALLOW_MAIN_COMMIT=1` 可以過、既有的 hook 保留並照樣執行、`core.hooksPath` 不裝；端到端：變更只在 `req/<id>`，main 的 HEAD 和工作目錄不變；引擎模式記下沙箱外建好的 worktree |
 | `routine` | worktree 裡的日常動作不問：`rm -r` 在 worktree 裡、`RAILS_ENV=test` 的 `db:` 任務、`curl` 打本機或 compose 服務、docker 的 `--env-file .env` 直接放行（ledger 記 `auto-allowed`、`by: "context"`）；超出的寫法（`rm -rf .`、`..`、指向外面的連結、`cd`、沒寫環境、`DATABASE_URL`、SQL、外部網址、`--resolve`、proxy、`cat .env`…）照舊問；主 checkout 沒有這個放行；`allowCommands` 的比對（`*` 蓋不到接在後面的指令）、要先核准整份清單、改了再問、蓋不掉 `git push`；全域的 `allowCommands`（`atrium.json`）：蓋不掉機密檔和專案清單蓋不掉的、預設清單每條都有理由、都會被問、沒有 `*`，沒核准時照舊擋、核准後放行並記 `by: "global-allow"`、清單改了再問；`req_worktree` 依 `worktreeFiles` 複製 `.env`、連結 `node_modules`，不放追蹤中的檔案、連到主 checkout 外的檔案、已經有的檔案 |
+| `permission-asks` | 權限確認也記進 `flow/`：視窗等著時是一筆開著的 `permission` 確認（規則、agent、終端、位置、完整指令、所屬需求、ask-owners），視窗本身和 ledger 照舊；回答後結束、發問的 pi 不在了就撤回；總管那一輪每筆只通知一次，`/status`、`board` 列在最前面，長指令註明還有幾個字元；直接寫進 `flow/` 的同意不算數（非引擎模式不讀、引擎模式改回自己的視窗決定），有 `engine-decisions/` 來源的才放行；沒有互動介面、`flow/` 寫不進去、deny 規則都照舊 |
 | `orphans` | 測試不留下孤兒程序：跑一個只有假 lane 的縮小版 `test/run.sh`（`PIKIT_RUN_LANES`，不安裝；兩條 lane 各留下子程序、不理 TERM 的 shell 和 sleep），送 TERM 後 3 秒內 lane 的程序都不在，接著它自己的 process group 也全部結束（每 100 ms 看一次，等事件、不等固定秒數）、exit 143、暫存資料夾刪掉；啟動它的程序被殺掉時（像 alarm 殺掉 npm）也一樣。只看、只送訊號給測試自己開的 group |
 | `shell-env` | 子程序的環境變數白名單：環境裡有假的 `AWS_SECRET_ACCESS_KEY`、`AWS_PROFILE`、`ANTHROPIC_API_KEY`、`GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`、`PI_ATRIUM_ENGINE_TOKEN` 等，真實 session 的 bash 工具和 `!` 指令執行 `env`、`printenv`、`node -e process.env`、`sh -c env`，兩種模式的輸出都沒有這些值；清單裡的（`LANG`、`HOME`、`PI_ATRIUM_*`、`PI_SESSION_ID`）和 `atrium.json` 加的（名稱、`前綴*`）照常傳入，沒列的拿掉；你自己的 git 設定照常、含憑證的那筆拿掉；確認閘照舊問；引擎模式的第二層（`GIT_CONFIG_*`）仍在，bash 工具和 `!` 推到 bare repo 都失敗、ref 不變；非引擎模式 `git push` 照舊問，同意才推；`shellEnv.allow` 和 `PI_ATRIUM_SHELL_ENV_ALLOW` 生效，含 KEY、TOKEN、SECRET、PASSWORD、CREDENTIAL、AUTH 或 `AWS_*`、`A*` 的名稱被拒絕並指出名稱 |
 | `engine-guard` | 直接擋下、不跳確認的規則（S4b）：引擎介面的寫入指令（`decide`、`answer`、`dispatch`、`report`、`engine pair`）直接執行、各種路徑、`node engine-cli.ts`、`bash -c`、`xargs`、`env` 等包裝共 27 種，在引擎模式和非引擎模式都擋下、ledger 記 blocked，唯讀指令照常；字面寫出 `engine-auth` 的 shell 讀寫刪，和 read、grep、find、ls、write、edit 碰 `engine-auth/` 都擋下；非引擎模式 `git push` 照舊問，引擎模式直接擋，字面上有 `pushurl`、`pushInsteadOf`、`GIT_CONFIG` 的指令也擋；`PI_ATRIUM_ENGINE=1` 時管理員和總管關閉；引擎模式的真實 session 裡，規則擋不到的 `g=git; $g push` 推到 bare remote（遠端名稱、路徑、`file://`）都失敗而且 ref 不變，fetch 照常，`open_pr` 照樣推得出去、PR 開得成；工具碰 token 雜湊檔換個名字也擋（S4b f1）：真的 `dd → DATA` symlink 之後、`ENGINE-AUTH` 等大小寫變體、從專案寫的 `../../data/engine-auth` 的 read、write、edit、grep、find、ls 共 19 種，兩種模式都直接擋、不跳確認（asked=[]）、雜湊檔不變；`ln -s ../shared x`、`git config user.email x`、`git remote set-url origin y` 兩種模式都不擋也不問 |

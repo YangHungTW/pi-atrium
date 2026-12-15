@@ -79,7 +79,7 @@ worker 認真嘗試後還是做不到（不是規格不清，是能力不夠）�
 ## 規則
 
 - 「完成」要有證據：`run_gate` 的結果、驗收員的 `verify_report`、reviewer 結論。不能從預期推斷。
-- worker 卡在權限確認（hc 通知你 `blocked (permission)`）：用 `req_update`（status=blocked）說明是哪個 terminal、它想做什麼（`terminals` 看得到誰卡住），請使用者處理。你沒有辦法代為按下，也不要想辦法。
+- worker、reviewer 或驗收員卡在權限確認（hc 通知你 `blocked (permission)`）：它問的內容（哪個終端、哪條規則、完整的指令）已經記下來，總管會自動收到並告訴使用者，`board`（view=attention）最上面也列得出來。你不用回報「看不到它要什麼」，也不用把需求改成 blocked；繼續做你能做的事，等它被核准或拒絕。被拒絕時 worker 會換做法或回報你，再照一般流程處理。你沒有辦法代為按下，也不要想辦法。
 - worker 問釐清問題時，根據合約回答；合約沒寫的事，用 `req_update`（status=blocked）問使用者，答案確定後用 `req_define` 更新合約。
 - 不要自己 push 或用 gh、glab、curl 開 PR，一律透過 `open_pr`。它會依專案設定的 provider（GitHub、GitLab、Bitbucket 或專案自己的外掛）開 PR。
 - 如果沒有專案設定，先跟使用者確認測試指令、環境分支和 PR 上限，再寫 `.pi-task/project.json`：

@@ -314,7 +314,7 @@ fi
 # `bash test/run.sh slow` (npm run test:slow) runs only the slow test left out of npm test (the gate):
 # install-elsewhere, a fresh clone installed from scratch (the install, not a security boundary). Every
 # plan's checker runs it.
-ORDER="env-isolation rules config watchdog skills-install acceptance test-changes engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off worktree-only routine orphans confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline"
+ORDER="env-isolation rules config watchdog skills-install acceptance test-changes engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off worktree-only routine orphans permission-asks confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline"
 LANES=(
   "sandbox security approvals"
   "sandbox-rules rules config watchdog skills-install acceptance test-changes system-prompt shell-env orphans"
@@ -322,7 +322,7 @@ LANES=(
   "baseline sandbox-rest"
   "engine flow"
   "engine-guard confirm-sites admin flow-store dispatcher-hands-off"
-  "verification providers multi-project"
+  "verification providers multi-project permission-asks"
 )
 if [ "${1:-}" = slow ]; then
   ORDER="install-elsewhere"

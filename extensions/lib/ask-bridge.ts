@@ -26,7 +26,7 @@
  *
  * The same ask is not opened twice: an open one with the same kind, subject, title and detail is waited on
  * again; one that differs in its detail only is withdrawn (superseded) and a new one opened. Each process
- * that waits on an ask leaves <STATE>/ask-owners/<askId>.<pid>; at start, withdrawOrphanAsks withdraws
+ * that waits on an ask (engine mode, or opts.owned) leaves <STATE>/ask-owners/<askId>.<pid>; at start, withdrawOrphanAsks withdraws
  * (cancelled) the open asks whose every owner process is gone: nobody will ever take their answer.
  *
  * A policy (lib/confirm-policy.ts) answers in the person's place only through the core: the ask declares
@@ -88,6 +88,10 @@ export interface ConfirmViaOptions {
 	signal?: AbortSignal;
 	/** How often the store is read while waiting, in ms (default POLL_MS). */
 	pollMs?: number;
+	/** The ask's title and detail in the store, when they say more than the dialog does (lib/permission-ask.ts). */
+	stored?: { title: string; detail: string };
+	/** Without engine mode too: this process is the ask's owner while its dialog is shown (withdrawOrphanAsks). */
+	owned?: boolean;
 }
 
 /** How often a waiting confirm reads the store. */
@@ -124,8 +128,8 @@ export async function confirmVia(ctx: ConfirmCtx, title: string, detail: string,
 	const since = await lastSeqOf(store); // an answer to the ask comes after this
 	const askId = await openOnce(store, {
 		kind,
-		title,
-		detail,
+		title: opts.stored?.title ?? title,
+		detail: opts.stored?.detail ?? detail,
 		choices: CONFIRM_CHOICES,
 		...(opts.subject ? { subject: opts.subject } : {}),
 		...(opts.autoPolicies?.length ? { autoPolicies: [...opts.autoPolicies] } : {}),
@@ -144,7 +148,13 @@ export async function confirmVia(ctx: ConfirmCtx, title: string, detail: string,
 	}
 	if (!ctx.hasUI) return { ok: false, shown: false, ...(askId ? { askId } : {}) };
 
-	const ok = await ctx.ui.confirm(title, detail, opts.dialog);
+	if (askId && opts.owned) own(askId);
+	let ok: boolean;
+	try {
+		ok = await ctx.ui.confirm(title, detail, opts.dialog);
+	} finally {
+		if (askId && opts.owned) disown(askId);
+	}
 	if (askId) await answerFromDialog(store, askId, ok);
 	return { ok, shown: true, ...(askId ? { askId } : {}) };
 }

@@ -54,7 +54,7 @@ export interface Command<T extends string = string, P = unknown> {
 /**
  * What an ask is about (README, "Confirm kinds", says which confirm of each host uses which).
  * atrium: approve_plan, approve_gate_cmds, accept, merge. pi-atrium: open_pr, verify_env, kill, run_hook,
- * approve_stage, approve_flow, approve_gate_cmds. Either host: choice, free_text.
+ * approve_stage, approve_flow, approve_gate_cmds, permission. Either host: choice, free_text.
  */
 export const CONFIRM_KINDS = [
 	"approve_plan",
@@ -67,6 +67,7 @@ export const CONFIRM_KINDS = [
 	"approve_stage",
 	"approve_flow",
 	"run_hook",
+	"permission",
 	"choice",
 	"free_text",
 ] as const;
