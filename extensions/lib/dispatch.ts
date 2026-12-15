@@ -196,8 +196,9 @@ async function tellOrStart(name: string, cwd: string, launcher: string, message:
 		if (!(e instanceof StartError)) throw e;
 		if (e.result) return ownerError(e.result);
 		// no hc result: a restart that failed (its message says the step), one elsewhere, or one still spawning
+		// (spawn_failed, not in_progress: that one promises the final result to a resend with the same key)
 		const kind = e.kind === "name_conflict" ? "name_conflict" : "spawn_failed";
-		return { kind, message: e.message, retryable: kind !== "name_conflict" };
+		return { kind, message: e.message, retryable: !FINAL.has(kind) };
 	}
 }
 

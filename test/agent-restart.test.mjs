@@ -288,7 +288,7 @@ test("a finished terminal of the name in another folder is never removed: engine
 	const res = await dispatch({ project: "shop", task: false, key: "k-restart-0003", text: "x" }, "fp");
 	assert.equal(res.owner, null);
 	assert.equal(res.ownerError.kind, "name_conflict");
-	assert.equal(res.ownerError.retryable, false);
+	assert.equal(res.ownerError.retryable, true, "as every kind but invalid_params, usage, bad_request (docs/engine-protocol.md)");
 	assert.match(res.ownerError.message, /elsewhere/);
 	const ID = "20261207-new-task";
 	setTerm(`a-${ID}`, ended(`${T}/elsewhere`));
