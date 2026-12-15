@@ -239,7 +239,8 @@ exit 0
 1 個檢查指令會在 req_update（status=plan_review）回報時列給使用者看，核准計畫時一起核准（沒有列出來、或之後改過的，會再問）。
 [2] 已記錄 shop/20261208-cart「計畫」核准（政策 single-confirm：依你轉達的話，沒有跳確認視窗）。已回報給 owner-shop
 [3] 已建立 worktree：<T>/herdr-worktrees/shop/req-20261208-cart
-分支：req/20261208-cart（從 origin/main），已在 Herdr App 開好 space
+分支：req/20261208-cart（從 origin/main）
+沒有自動開 Herdr App 的 space：要看時在 Agents 樹點這個需求，或在 Herdr App 開（herdr-app do space.new --folder <T>/herdr-worktrees/shop/req-20261208-cart）
 已裝 pre-commit hook（主 checkout 的預設分支上不能 commit）。
 [4] 已完成關卡「實作」。下一個關卡：檢查
 [5] 已完成關卡「檢查」。下一個關卡：開 staging PR

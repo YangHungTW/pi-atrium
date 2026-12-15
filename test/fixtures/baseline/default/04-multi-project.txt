@@ -189,7 +189,8 @@ exit 0
 [1] 已寫下完成定義：<T>/projects/web/.pi-task/req/20261208-login/REQ.md
 沒有自動檢查：驗證只能靠 review 與人工確認。
 [2] 已建立 worktree：<T>/herdr-worktrees/web/req-20261208-login
-分支：req/20261208-login（從 origin/main），已在 Herdr App 開好 space
+分支：req/20261208-login（從 origin/main）
+沒有自動開 Herdr App 的 space：要看時在 Agents 樹點這個需求，或在 Herdr App 開（herdr-app do space.new --folder <T>/herdr-worktrees/web/req-20261208-login）
 已裝 pre-commit hook（主 checkout 的預設分支上不能 commit）。
 [3] 已開 staging PR：https://github.com/acme/shop/pull/3。已回報給 t1
 下一個關卡：你驗證 staging
