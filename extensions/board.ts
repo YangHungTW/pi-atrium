@@ -15,7 +15,7 @@
  *   req_verify     (dispatcher)  you confirm an environment was verified; unlocks the next environment's PR
  *   req_kill       (dispatcher)  you decide to kill a requirement or experiment
  * Command
- *   /status                      what needs you first, then the rest of the board
+ *   /status                      what needs you first (open permission asks at the top), then the rest of the board
  *
  * Verification, deciding and killing are the bottlenecks once building is cheap, so the board is
  * built around them: every requirement has a written definition of done and checks, PRs carry
@@ -60,6 +60,7 @@ import { config, engineMode } from "./lib/config.ts";
 import { checkoutOf, installMainGuard } from "./lib/main-checkout.ts";
 import type { ConfirmKind } from "../packages/provenflow/src/types.ts";
 import { confirmVia, markSourcesSince, withdrawOrphanAsks } from "./lib/ask-bridge.ts";
+import { permissionNotice } from "./lib/ask-view.ts";
 import { autoApproved, isPlanStage, isProdPr, POLICY, type PolicyName, planWanted, SITE_POLICIES, secondConfirm } from "./lib/confirm-policy.ts";
 import { engineStatus, renderAttention as renderEngineAttention } from "./lib/engine.ts";
 import { hostGit } from "./lib/engine-git.ts";
@@ -165,13 +166,19 @@ export default function board(pi: ExtensionAPI) {
 		return { name: slug(basename(main)), path: main };
 	}
 
-	/** The dispatcher's round: kept reports and the watch's findings, each as a message to its own session. */
+	/** The dispatcher's round: open permission asks, kept reports and the watch's findings, each as a message to its own session. */
 	let watchTimer: ReturnType<typeof setInterval> | undefined;
 	let watching = false;
+	/** The permission asks this dispatcher was told of (lib/ask-view.ts permissionNotice): each once. */
+	const toldAsks = new Set<string>();
 	async function watchRound(): Promise<void> {
 		if (watching) return;
 		watching = true;
 		try {
+			// an agent waiting on a permission dialog in its own terminal: say who, where and what (asks of dead agents go first)
+			await withdrawOrphanAsks().catch((e) => appendLedger({ type: "flow-ask-error", command: "orphans", error: (e as Error).message }));
+			const asking = permissionNotice(toldAsks);
+			if (asking) pi.sendMessage({ customType: "atrium-permission", content: asking, display: true }, { triggerTurn: true, deliverAs: "followUp" });
 			const kept = outboxMessage(takeOutbox());
 			if (kept) pi.sendMessage({ customType: "atrium-outbox", content: kept, display: true }, { triggerTurn: true, deliverAs: "followUp" });
 			const found = await watchOnce(listReqs(), exec, config().watchdog);

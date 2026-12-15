@@ -215,7 +215,7 @@ pi-atrium <子指令> [參數...]
     | `env`、`url` | 那個 PR 的環境和網址 | **沒有這兩個欄位**（不會是空字串） |
     | `askId` | 沒有 | 提問的 id（provenflow 的 `Ask.id`），回答時用 |
     | `choices` | 沒有 | `[{ id, label, risk?, default? }]`，同 provenflow 的 `Ask.choices`；`risk`、`default` 只有 ask 有設定時才出現 |
-    | `confirmKind` | 沒有 | 在確認什麼，同 provenflow 的 `Ask.kind`：`approve_plan`、`approve_gate_cmds`、`accept`、`merge`、`kill`、`open_pr`、`verify_env`、`approve_stage`、`approve_flow`、`run_hook`、`choice`、`free_text`。之後可能有新值，不認得時顯示 `question.title` |
+    | `confirmKind` | 沒有 | 在確認什麼，同 provenflow 的 `Ask.kind`：`approve_plan`、`approve_gate_cmds`、`accept`、`merge`、`kill`、`open_pr`、`verify_env`、`approve_stage`、`approve_flow`、`run_hook`、`permission`、`choice`、`free_text`。之後可能有新值，不認得時顯示 `question.title` |
     | `question` | 沒有 | `{ title, detail? }`：ask 沒有 detail 時沒有 `detail` 欄位（不會是空字串或 `null`） |
     | `allowNote` | 沒有 | 回答時能不能附註（`true` / `false`） |
     | `askedAt` | 沒有 | 提問開啟的時間 |
@@ -230,6 +230,7 @@ pi-atrium <子指令> [參數...]
 
     `subject.req` 不是合法的需求 id 時，當成沒有需求（`"_project"`）。
   - **意思變更**：`item.kind` 原本是需求的種類，現在改成等待原因，需求的種類移到 `reqKind`。這是 protocol 1 中已公開欄位的意思變更，不是向後相容的新增；原因是對齊 atrium 的 `attention[].kind`，而且改的時候還沒有任何呼叫端讀這個欄位，所以沒有升 protocol 版本。
+  - **權限確認**（`confirmKind: "permission"`）：agent 的權限閘（`extensions/permission-gate.ts`）跳確認視窗時，也是一筆 `question`，跟其他提問同樣的欄位、同樣的排序，沒有新欄位。`title` 是 `需要確認：<規則的說明>（<agent 名稱> <終端>）`；`question.detail` 第一行是 `<agent 名稱>（<角色>，終端 <HC_TERMINAL_ID>）　規則 <規則 id>　位置 <cwd>`，第二行起是完整的指令或路徑（不截斷）。`project`、`id` 是那個 worktree 所屬的專案和需求，看不出來時照一般規則是 `_project` 或 `_engine`。視窗回答後、或發問的 pi 不在了，這筆就不再列出。沒有互動介面的 pi 不開這種確認（照舊直接擋下）。回答的規則跟其他確認一樣：非引擎模式只有那個終端的視窗能回答，`flow/` 裡的回答不會被讀；引擎模式下 `answer` 也能回答（要 token、來源記在 `engine-decisions/`），沒有來源的回答或被別人撤回時，改回那個終端的視窗決定。`/status` 和 `board`（view=attention）把這些列在最前面，連同完整的 detail（超過 4000 字元時截斷並註明還有幾個字元），不重複列在「等你回答的確認」。
 - `attention`：等使用者處理的事，依急迫程度排序（跟 `/status` 一樣），只列出有項目的類別。
 
 | `kind` | 意思 |

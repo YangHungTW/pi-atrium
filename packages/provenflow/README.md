@@ -236,17 +236,19 @@ atrium 的 10 個 fixture（atrium main `c2627d0` 的 `test/fixtures/flow-golden
 | `approve_stage` | 核准流程裡的 `approve` 關卡（例如計畫） | 引擎協定的 `decide approve` | `extensions/board.ts` `stage_approve` |
 | `approve_flow` | 核准專案自己寫的 flow（第一次使用，或內容變了） | — | `extensions/lib/flow.ts` `approveFlow()` |
 | `run_hook` | 執行流程裡有風險的 hook 指令 | — | `extensions/board.ts` `stage_done` 的 hook 關卡 |
+| `permission` | agent 這一次的工具呼叫要不要放行（危險的指令、機密檔、專案外的寫入、免確認清單） | —（之後可以畫成卡片） | `extensions/permission-gate.ts` 的每個確認視窗（`extensions/lib/permission-ask.ts`） |
 | `choice` | 一般的選擇 | ask_user（有選項時） | — |
 | `free_text` | 自由回答，沒有選項 | ask_user | — |
 
 pi-atrium 走核心的是這 7 處（S3 已完成）：board.ts 的 `open_pr`、`req_verify`、`req_kill`、`stage_done` 的 hook、`stage_approve`，`lib/flow.ts` 的 `approveFlow()`，`lib/gate-core.ts` 的 `approved()`。每一處都先 `ask.open`（帶 `kind`、`subject`；有政策的帶 `autoPolicies`：`open_pr` 是 `auto-staging-pr`，`approve_stage` 和 `verify_env` 是 `single-confirm`，`approve_gate_cmds` 是 `gate-cmds-with-plan`）。政策成立時由宿主送 `ask.autoAnswer`，否則跳 pi 的視窗，再用 `ask.answer` 記下使用者的回答。政策的回答要核心接受、而且寫進 store 才算數；store 寫不進去或核心拒絕時，改成問使用者。
 
-**留在 pi-atrium、不走核心的 5 處**（S3 照這樣做了）：它們是 pi 本身的權限和管理確認，不是流程裡的決定，沒有需求或計畫可以掛，所以仍然直接用 `ctx.ui.confirm`。
+`permission` 是後來加的：權限確認的視窗只在發問的 agent 自己的終端，使用者要等別人轉告才知道有人在等（實際卡過 42 和 88 分鐘），所以現在每個有視窗的權限確認也先 `ask.open`（`kind: "permission"`，title 帶 agent 和終端，detail 帶規則、位置和完整的指令或路徑），回答後 `ask.answer`。只有跳視窗的才記，直接放行或直接擋下的不進事件流。
+
+**留在 pi-atrium、不走核心的 4 處**（S3 照這樣做了）：它們是 pi 本身的權限和管理確認，不是流程裡的決定，沒有需求或計畫可以掛，所以仍然直接用 `ctx.ui.confirm`。
 
 | 確認處 | 理由 |
 |---|---|
-| `extensions/permission-gate.ts` `ask()`：危險的 bash 或寫入 | 守的是 agent 這一次的工具呼叫，不是流程的決定。它在 `tool_call` 裡同步擋下，回答完就結束，沒有需求或計畫可以掛。atrium 同類的權限也是在終端機裡回答，不經過 hub。走核心會讓每次工具呼叫都進事件流。 |
-| `extensions/admin.ts` `approve()`：管理員的每個寫入和指令 | 理由同上：是管理員每次工具呼叫的守門。 |
+| `extensions/admin.ts` `approve()`：管理員的每個寫入和指令 | 守的是管理員這一次的工具呼叫，不是流程的決定；管理員的視窗就在使用者面前，回答完就結束。 |
 | `extensions/lib/providers.ts` `approvePlugin()`：自訂 PR 外掛第一次執行或內容變了 | 核准的是「要不要信任這個檔案（依 sha256）、讓它用使用者的憑證執行」，是宿主自己的信任設定，跟需求走到哪一步無關；atrium 沒有 PR 外掛（直接用 `gh`）。所以不另外加 `approve_plugin`。之後如果要讓 atrium 顯示，用 `choice` 就夠。 |
 | `extensions/memory.ts` `memory_propose`：寫進專案記憶 | pi-atrium 自己的記憶功能，不改變需求或計畫的狀態；atrium 的 `remember` 不需要確認。 |
 | `extensions/tasks.ts` `task_start`（kind=admin）：交給管理員 | 沒有專案的任務，不在需求流程裡；之後管理員的每個動作還會經過 `admin.ts` 的確認。 |
