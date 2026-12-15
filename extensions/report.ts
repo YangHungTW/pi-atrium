@@ -1,0 +1,58 @@
+/**
+ * owner_report: a worker's or reviewer's report to its requirement's owner (done, stuck, a question).
+ *
+ *   owner_report(kind, text)   (worker / reviewer, in the requirement's worktree; solo as with verify_report)
+ *
+ * Not to the `reach` address of the task message (the terminal that started it, gone after a hand-over): to the
+ * owner the board has now (r.owner), else owner-<project>, else the outbox with project and requirement, which
+ * sends it to owner-<project> again before the dispatcher gets it (lib/herdr.ts reportToOwnerWith,
+ * lib/outbox.ts redeliverToOwners). The message starts with who sends it and for which requirement.
+ * Anywhere but the board's worktree of a requirement, on its branch, it is refused and nothing is sent.
+ */
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { appendLedger, getRole, realPath } from "./lib/common.ts";
+import { listReqs } from "./lib/board-store.ts";
+import { checkoutOf } from "./lib/main-checkout.ts";
+import { reportToOwnerWith } from "./lib/herdr.ts";
+
+const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });
+
+const KINDS: Record<string, string> = { done: "完成", stuck: "卡住", question: "提問", note: "通知" };
+
+/** The first line the owner reads: which agent, which requirement, what kind of report. */
+export function reportHeader(role: string, who: string | undefined, project: string, id: string, kind: string): string {
+	return `[${role}${who ? ` ${who}` : ""} · ${project}/${id} · ${KINDS[kind] ?? kind}]`;
+}
+
+export default function reportTools(pi: ExtensionAPI) {
+	pi.registerTool({
+		name: "owner_report",
+		label: "Report to owner",
+		description:
+			"Report to the owner of the requirement whose worktree you are in: done (one status line and the absolute path of SUMMARY.md / REVIEW.md), stuck, or a question you must ask before going on. Use this instead of `hc send` to the task message's reach address: it reaches the requirement's current owner even after the owner changed, and is kept and resent when no owner can be reached.",
+		parameters: Type.Object({
+			kind: Type.String({ description: "done, stuck, question or note" }),
+			text: Type.String({ description: "The report itself" }),
+		}),
+		async execute(_id, p, _signal, _onUpdate, ctx) {
+			const role = getRole();
+			if (role !== "worker" && role !== "reviewer" && role !== "solo") return text("只有 worker 和 reviewer 用 owner_report 回報負責人。");
+			if (!Object.hasOwn(KINDS, p.kind)) return text(`kind 要是 ${Object.keys(KINDS).join("、")} 其中之一，沒有送出。`);
+			const body = String(p.text ?? "").trim();
+			if (!body) return text("回報內容是空的，沒有送出。");
+			const c = checkoutOf(ctx.cwd);
+			if (!c) return text(`${ctx.cwd} 不是 git repo，沒有送出。`);
+			if (c.main) return text("owner_report 只在需求的 worktree 裡用（不是主 checkout），沒有送出。");
+			const top = realPath(c.top);
+			const r = listReqs().find((x) => x.worktree && realPath(x.worktree) === top);
+			if (!r) return text(`看板上沒有哪個需求的 worktree 是 ${c.top}，沒有送出。`);
+			if (r.branch !== c.branch) return text(`${c.top} 目前的分支是 ${c.branch || "（detached）"}，不是需求的 ${r.branch}，沒有送出。`);
+			const who = process.env.HC_TERMINAL_ID;
+			const msg = `${reportHeader(role, who, r.project, r.id, p.kind)} ${body}`;
+			appendLedger({ type: "owner-report", project: r.project, id: r.id, kind: p.kind, from: who ?? role });
+			const sent = reportToOwnerWith((cmd, args, opts) => pi.exec(cmd, args, opts), r, msg);
+			return text(sent || "你就是這個需求的負責人，沒有另外送出。");
+		},
+	});
+}

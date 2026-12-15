@@ -439,7 +439,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | --- | --- | --- | --- |
 | 總管 | `pi-dispatcher` | `PI_DISPATCHER_MODEL` | 讀所有專案（`read`、`grep`、`find`、`ls`）、啟動或交派負責人（`owner_dispatch`）、開無專案任務（`task_start`）、轉達（`agent_send`）、看有哪些 agent（`terminals`）、查看板和指標、記錄你確認的驗證（`req_verify`）和核准（`stage_approve`）、收下（`task_accept`）與殺掉（`req_kill`）。沒有 bash、edit、write：不改檔、不執行指令 |
 | 負責人 | `pi-owner`（總管啟動） | `PI_OWNER_MODEL` | 寫合約（`req_define`）、建 worktree（`req_worktree`）、在需求的 worktree 派 worker 和 reviewer（`worker_start`、`reviewer_start`）、開 PR（`open_pr`）、記錄做不到的事、提案記憶。沒有 bash、edit；讀檔用 `read`、`grep`、`find`、`ls`，只寫 `.pi-task/` |
-| worker | `pi-worker` | `PI_WORKER_MODEL` | 在需求的 worktree 實作並 commit，記憶唯讀。只在看板記錄的需求 worktree（`req/<id>` 分支）啟動，在主 checkout 或其他分支上拒絕啟動（reviewer 也一樣） |
+| worker | `pi-worker` | `PI_WORKER_MODEL` | 在需求的 worktree 實作並 commit，記憶唯讀。只在看板記錄的需求 worktree（`req/<id>` 分支）啟動，在主 checkout 或其他分支上拒絕啟動（reviewer 也一樣）。完成、卡住或提問用 `owner_report` 回報：送到需求現在的負責人（看板的 `owner`，送不到改 `owner-<專案>`，都送不到進 outbox 自動重送），負責人換人也收得到 |
 | fast worker | `pi-worker --fast` | `PI_FAST_MODEL` | 同上，用便宜模型 |
 | reviewer | `pi-reviewer` | `PI_REVIEW_MODEL` | 唯讀，只寫 `.pi-task/REVIEW.md` |
 | 驗收員 | `pi-verifier`（負責人用 `verifier_start` 啟動） | `PI_VERIFY_MODEL` | 不能改程式；跑閘門、實際操作每一條完成定義、用 `verify_report` 回報，只寫 `.pi-task/` 底下（VERIFY.md、截圖）。見〈驗收〉 |
