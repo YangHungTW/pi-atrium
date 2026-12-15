@@ -826,3 +826,9 @@ npm run lint:sh    # 需要 shellcheck
 ~/.pi/atrium/uninstall.sh          # 保留記憶、看板、紀錄和設定
 ~/.pi/atrium/uninstall.sh --purge  # 全部刪除
 ```
+
+## 授權
+
+本專案以 MIT 授權釋出，全文見 [LICENSE](LICENSE)。
+
+`skills/webwright` 使用它自己的 MIT 授權，版權屬於 Microsoft Corporation，見 [skills/webwright/LICENSE](skills/webwright/LICENSE)。
