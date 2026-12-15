@@ -73,10 +73,11 @@ import { planHashes, runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, hcSend, reportToDispatcher } from "./lib/herdr.ts";
 import { type OutboxEntry, outboxMessage, redeliverToOwners, takeOutbox } from "./lib/outbox.ts";
 import { watchOnce } from "./lib/watchdog.ts";
+import { watchMerges } from "./lib/merge-watch.ts";
 import { applyKill, killConfirm, recordKillDecision } from "./lib/kill.ts";
 import { acceptanceRequired, DEFAULT_VERIFY, footerSection, notAccepted } from "./lib/acceptance.ts";
 import { testChangesIn, testFooter, testNote, testsWeakened } from "./lib/test-changes.ts";
-import { approveFlow, blockedBy, completeStage, isStageDone, pointTo, renderFlow, type Stage, stageName, WHO } from "./lib/flow.ts";
+import { approveFlow, blockedBy, completeStage, flowApproved, isStageDone, pointTo, renderFlow, type Stage, stageName, WHO } from "./lib/flow.ts";
 import { flowMismatch, realign } from "./lib/flow.ts";
 import { type LoadedProject, loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
 import { callProvider, type ProviderSetting, resolveProvider } from "./lib/providers.ts";
@@ -135,8 +136,18 @@ export default function board(pi: ExtensionAPI) {
 		return out.length ? `\n\n${out.join("\n\n")}` : "";
 	}
 
+	/** A requirement's flow for the merge watch: never asks (a written flow must already be approved). */
+	async function mergeFlowOf(r: Requirement): Promise<{ stages: Stage[]; dir: string; provider?: unknown } | { error: string }> {
+		const dir = r.worktree && existsSync(r.worktree) ? r.worktree : r.projectPath;
+		if (!dir || !existsSync(dir)) return { error: "no checkout" };
+		const project = await loadProject(exec, dir);
+		if (project.error) return { error: project.error };
+		if (project.config.flowWritten && !flowApproved(project.mainRoot ?? dir, project.config.flow)) return { error: "flow not approved" };
+		return { stages: project.config.flow, dir, provider: project.config.provider };
+	}
+
 	/** The PR's state (OPEN, MERGED, CLOSED); undefined when it cannot be checked. */
-	async function prState(dir: string, setting: ProviderSetting | undefined, url: string, ctx: ExtensionContext): Promise<{ state: string } | { error: string }> {
+	async function prState(dir: string, setting: ProviderSetting | undefined, url: string, ctx: ExtensionContext | undefined): Promise<{ state: string } | { error: string }> {
 		const p = await resolveProvider(exec, dir, setting);
 		if ("error" in p) return p;
 		const res = await callProvider<{ state?: unknown }>(p, "pr_status", { dir, url }, ctx, 60_000);
@@ -205,6 +216,9 @@ export default function board(pi: ExtensionAPI) {
 			const giveKept = (kept: string) => kept && pi.sendMessage({ customType: "atrium-outbox", content: kept, display: true }, { triggerTurn: true, deliverAs: "followUp" });
 			giveKept(outboxMessage(taken.filter((e) => !ownerOnes(e))));
 			giveKept(outboxMessage(await redeliverToOwners(taken.filter(ownerOnes), exec)));
+			// PRs merged on the platform finish their merge wait (lib/merge-watch.ts) before the board is looked at
+			const merged = await watchMerges(listReqs(), { exec, flowOf: mergeFlowOf, prState: (dir, provider, url) => prState(dir, provider as ProviderSetting | undefined, url, undefined) });
+			if (merged) pi.sendMessage({ customType: "atrium-merge", content: merged, display: true }, { triggerTurn: true, deliverAs: "followUp" });
 			const found = await watchOnce(listReqs(), exec, config().watchdog);
 			if (found) pi.sendMessage({ customType: "atrium-watchdog", content: found, display: true }, { triggerTurn: true, deliverAs: "followUp" });
 		} catch (e) {
@@ -402,6 +416,7 @@ export default function board(pi: ExtensionAPI) {
 					if ("error" in st) return text(`還不能標記完成：查不到 ${pr.url} 的狀態。${st.error}`);
 					const state = st.state;
 					if (state !== "MERGED") return text(`還不能標記完成：${pr.url} 的狀態是 ${state}，要 merge 之後才算完成。`);
+					pr.merged = clock().toISOString();
 					completeStage(r, f.stages, s, role, "PR 已 merge");
 				}
 				const left = f.stages.filter((s) => !isStageDone(r, s));
@@ -880,6 +895,7 @@ export default function board(pi: ExtensionAPI) {
 				if ("error" in st) return text(`查不到 ${pr.url} 的狀態。${st.error}`);
 				const state = st.state;
 				if (state !== "MERGED") return text(`${pr.url} 的狀態是 ${state}，還沒 merge。merge 之後再呼叫一次。`);
+				pr.merged = clock().toISOString();
 				note = "PR 已 merge";
 			} else if (stage.type === "hook") {
 				const run = stage.run!;

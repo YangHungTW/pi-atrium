@@ -56,7 +56,8 @@
         "opened": { "$ref": "#/$defs/timestamp" },
         "lines": { "type": "integer", "minimum": 0 },
         "files": { "type": "integer", "minimum": 0 },
-        "commit": { "type": "string" }
+        "commit": { "type": "string" },
+        "merged": { "$ref": "#/$defs/timestamp", "description": "When it was seen merged; a merged PR no longer waits on the person" }
       }
     },
     "evidence": {

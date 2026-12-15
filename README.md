@@ -343,6 +343,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - `"verify": { "app": { "start": "bin/dev", "url": "http://localhost:3000" } }`：驗收員要怎麼啟動服務、開哪個網址。只開 `localhost` 或這裡設的網址。
 - 驗收員的模型是 `PI_VERIFY_MODEL`，沒設就依序用 `PI_REVIEW_MODEL`、`PI_OWNER_MODEL`。
 - **測試被放寬會標出來**：被要求「讓檢查通過」的 agent，也可以靠刪測試、拿掉斷言、加 skip 讓它通過，閘門和驗收員看到的一樣是綠的。所以分支相對 base 刪掉測試檔、斷言變少或新加 skip / only 時，派驗收員和 reviewer 的任務訊息會寫「⚠ 測試可能被放寬」，要它們先看那部分；PR 說明多一段「測試變更」；這樣的分支開 staging PR 也一定跳確認視窗（`confirm.autoStagingPr` 不適用）。只是從 diff 數出來的提示，不是判定。worker 的規則也寫明不准這樣做。reviewer 先從 diff 自己判斷，最後才讀 worker 的 SUMMARY.md，當成要查證的說法。
+- **自動偵測 merge**：總管每一輪看門狗也看停在 merge 關卡（`wait`）的需求，用專案的 PR 平台（預設 `gh`）查它的 PR（`extensions/lib/merge-watch.ts`）。PR 已經 merge：關卡由總管完成，PR 記上 `merged`，不再算「等你驗證」；後面沒有關卡了，需求就直接標記完成，等它的需求會被通知可以繼續，負責人收到訊息去移除 worktree 和分支；後面還有關卡（例如 merge 後的 `hook`），就通知負責人接著做。PR 被關掉沒有 merge，告訴總管一次，由你決定。總管不會為了這件事問你任何東西：專案寫的流程或 PR 外掛還沒核准、需求的流程在建立後改過（要 `req_realign`）、需求卡住（`blocked`）、查不到 PR 狀態（記在 ledger 的 `merge-watch-error`），都先不動，照舊由負責人處理。同一個需求最多每 5 分鐘查一次（`PI_ATRIUM_MERGE_CHECK_MS`，毫秒）。
 - 看門狗也看驗收員：需求在驗收中、驗收員的終端不見了、而且還沒回報，就跟總管說（`verifier-gone`）。
 
 ### 專案設定
@@ -396,7 +397,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | `hook` | 負責人 | `stage_done` 由 pi-atrium 在 worktree 執行 `run`；環境變數有 `PI_ATRIUM_PROJECT`、`PI_ATRIUM_REQ`、`PI_ATRIUM_TITLE`、`PI_ATRIUM_BRANCH`、`PI_ATRIUM_STAGE`、`PI_ATRIUM_PRS`（JSON） |
 | `pr` | 負責人 | `open_pr`（env=name）。最後一個 PR 每次都要你核准 push；之前的 PR 在計畫已核准時直接開（〈確認次數〉）；`maxLines` / `maxFiles` 可以覆蓋專案上限 |
 | `verify` | 你 | 跟總管說驗證通過，`req_verify` 記下；只有下一個 PR 是最後一個 PR 時才再跳確認視窗 |
-| `wait` | 負責人 | `stage_done` 檢查 PR 是否 merge（目前只支援 `"for": "merged"`） |
+| `wait` | 負責人（或總管自動） | `stage_done` 檢查 PR 是否 merge（目前只支援 `"for": "merged"`）；總管也會自己查，見下面的「自動偵測 merge」 |
 
 - 關卡一定依序完成；`id` 可以省略，會自動產生。
 - **流程在需求建立之後改了**（改了 `environments` 或 `flow`）：進行中的需求記著它建立時的流程，不會自己換。`req_update`、`stage_done`、`open_pr`、`stage_approve`、`req_verify`、`board` 會說明需求記錄的流程和專案現在的流程哪裡不同；除了 `req_update` 照常記下狀態，其他都先停下來。負責人用 `req_realign` 把需求移到現在的流程，不用殺掉重建：已完成、新流程也有的關卡（`id` 和類型都相同）保留，連同紀錄；需求指到新流程第一個還沒完成的關卡；計畫的核准保留。你的關卡（`approve`、`verify`）不會因為搬移而算完成。新流程拿掉的環境如果還有開著的 PR，或你已經驗證過，會拒絕並說明原因。搬移記在需求的歷程和 `ledger/`（`flow-realign`），總管會告訴你。寫在設定裡的 `flow` 一樣要你先核准才會用。
@@ -752,7 +753,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 閘門，2030 項：provenflow 104 項，加上 test/run.sh 的 1926 項（權限規則 577 項：rules 295、routine 199、engine-guard 36、shell-env 47；設定檔 97 項；引擎介面 216 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 906 項，其中 Herdr App 的 layout 和 mod 29 項、免確認寫入的資料夾 12 項）
+npm test           # 閘門，2091 項：provenflow 104 項，加上 test/run.sh 的 1987 項（權限規則 577 項：rules 295、routine 199、engine-guard 36、shell-env 47；設定檔 97 項；引擎介面 216 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 967 項，其中 Herdr App 的 layout 和 mod 29 項、免確認寫入的資料夾 12 項、自動偵測 merge 24 項）
 npm run test:slow  # 慢的測試，62 項：install-elsewhere 62 項（從 git clone 重新安裝一次）；不在閘門裡，每份計畫的檢查者都必須跑
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
@@ -770,6 +771,7 @@ npm run lint:sh    # 需要 shellcheck
 | --- | --- |
 | `rules` | 64 條危險指令會被攔、43 條一般開發指令不會被誤攔；`git push` 的 74 種寫法（`git -C x push`、`xargs git push`、`bash -c "git push"`、`echo git push \| sh`、`git submodule foreach git push`、`git rebase -x 'git push'`、`git -c core.pager="git push" log`、`GIT_EDITOR="git push origin" git commit`…）會跳確認；只是提到 push 的，舊規則命中的（`echo git push`）照舊問，舊規則不命中的 51 條（`git status`、`git stash push`、`git log --grep push`、`git commit -m "fix git push"`…）不問；4 種已知會多問的寫法確實會問；舊規則會問的新規則都會問，沒有例外（365 條語料，含 Leo 三次驗收的所有寫法）；34 種包裝模板 × 50 個程式名的組合，舊規則命中的都會問；確認紀錄 `flow/` 在 `PI_ATRIUM_DATA`、`PI_ATRIUM_FLOW` 和兩者都設定時，用 shell 寫入（`rm`、`mv`、`cp`、`tee`、`>`）會跳確認，讀取不會 |
 | `blocked` | 卡住的原因（`extensions/lib/blocked.ts`）：`decision`、`permission`（附 terminal）、`dependency`（附需求 id）記在看板、顯示在看板和回報、離開 blocked 就清掉；沒有原因的舊看板檔和不認得的原因都當成要你處理；等不存在的需求、等自己、互相等待、等已經結束的需求都拒絕；`/status` 和引擎的 `attention` 只列要你處理的，在等其他需求的另外列在 `onHold`（附等的需求和它的階段），等驗證的數量和 `awaiting` 不算卡住的需求；引擎的 `blocked`、`onHold` 和 `req.status` 的 `reason` 有沒有都通過 schema；等的需求完成時通知負責人一次（負責人自己關的寫在工具結果，送不到存 outbox），被殺掉或取消時通知負責人和總管、等它的需求改列成要你處理 |
+| `merge-watch` | 只看停在 merge 關卡、沒卡住的需求，也只查那個關卡的 PR；PR 還開著什麼都不動；merge 了：關卡由總管完成、PR 記上 `merged`、不再列在等你驗證、歷史和 ledger 有紀錄、總管收到、負責人被通知收尾、完成後不再查；等它的需求被釋放；後面還有關卡時只完成這一關並通知負責人；PR 被關掉沒 merge 只告訴總管一次；查不到狀態、流程沒核准（連平台都不問）、流程在建立後改過、卡住的需求都不動；同一個需求在間隔內只查一次 |
 | `watchdog` | 結果一律回到總管：回報送不到（沒有總管、`hc send` 失敗或沒執行）時存進 outbox，送到了、送給自己、引擎模式、solo 不存；outbox 依時間取出、只取一次、上次沒讀完的也取、最多列 20 則；看門狗找出負責人終端不見、worker 終端不見且沒交 SUMMARY.md、看板太久沒變化，剛變化的不報、等使用者或排隊的狀態不報、`hc ls` 失敗時只看卡住；在等另一個需求的需求，那個需求還沒結束時不報、結束後超過門檻沒動才報，等決定或等權限的不報；每個問題只報一次、看板變了或問題消失再出現才再報；`watchdog` 設定的預設、設定檔、環境變數與錯誤 |
 | `owner-handover` | 負責人換人：負責人的工具把看板 owner 改成呼叫者的終端（不在 herdr、不是負責人、無專案任務都不改）；驗收結果先送看板的 owner，送不到改送 `owner-<專案>`，都送不到才存 outbox 並記下專案、需求和原收件人；總管每輪先重送 `owner-<專案>`，成功就不交給總管，失敗只交一次並寫明原本給誰；舊格式項目照舊顯示 |
 | `skills-install` | 開發用 skill 的安裝：沒有的才裝、已經存在而且不是上次裝的那份不碰（包括 symlink 和檔案）、上次裝的沒改過才更新、你改過的保留並從紀錄拿掉；不再附帶的 skill 沒改過才移除；`@WEBWRIGHT_PYTHON@` 只在 .md 裡替換；移除只動紀錄裡、內容沒變的；CLI 參數錯誤回 2 |

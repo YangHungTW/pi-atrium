@@ -142,6 +142,11 @@ function loadApprovals(): Record<string, string> {
 	}
 }
 
+/** Whether the person already approved this exact flow for the project (`key`), without asking: for work nobody is watching. */
+export function flowApproved(key: string, stages: Stage[]): boolean {
+	return loadApprovals()[key] === flowFingerprint(stages);
+}
+
 /**
  * A written flow runs only after the person approved this exact flow for this project.
  * `key` is the project (its main checkout path). The derived default flow needs no approval.

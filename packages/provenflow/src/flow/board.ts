@@ -9,7 +9,8 @@ import { isOpen, type Requirement } from "./requirement.ts";
 /** A PR waiting on the person: opened, and neither verified nor (for the last env) merged/done. */
 export function awaitingPerson(r: Requirement): string[] {
 	if (!isOpen(r)) return [];
-	return Object.keys(r.prs).filter((env) => !r.verified[env]);
+	// a merged PR is past the person: nothing left there to verify
+	return Object.keys(r.prs).filter((env) => !r.verified[env] && !r.prs[env]?.merged);
 }
 
 export interface AwaitingPr {
