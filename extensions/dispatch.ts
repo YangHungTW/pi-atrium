@@ -22,7 +22,7 @@ import { loadProject } from "./lib/project.ts";
 import { projectPath } from "./lib/dispatch.ts";
 import { checkoutOf } from "./lib/main-checkout.ts";
 import { testChangesIn, testNote } from "./lib/test-changes.ts";
-import { type Agent, hcError, sendOrStart, StartError, unreachable } from "./lib/restart.ts";
+import { type Agent, endedText, finished, hcError, look, ownerHandoff, sendOrStart, StartError, unreachable, worktreeHandoff } from "./lib/restart.ts";
 
 /** Why a dispatch did not happen. */
 export type DispatchFailure = "not_in_herdr" | "unknown_project" | "name_conflict" | "start_failed";
@@ -76,9 +76,11 @@ export default function dispatchTools(pi: ExtensionAPI) {
 					run: (m) => ["run", "--bg", "--outlive-parent", "--name", name, "--cwd", path, "pi-owner", m],
 					taken: true,
 					elsewhere: "請使用者確認那是什麼，再決定要不要關掉它。",
+					handoff: (prev) => ownerHandoff(hc, project, path, prev),
 				});
 				record(true, { to: name, action: got.action });
 				if (got.action === "sent") return text(`已把需求送給 ${project} 的負責人 ${name}（它已經在跑）。`);
+				if (got.action === "restarted") return text(`${project} 的負責人 ${name} 之前已經結束（${endedText(got.prev!)}）：已清掉舊的，在 ${path} 重新啟動，需求和交接摘要已交給它。它會經由 <hc from="…"> 回報。`);
 				return text(`已在 ${path} 啟動 ${project} 的負責人 ${name}，需求已交給它。它會經由 <hc from="…"> 回報。`);
 			} catch (e) {
 				if (e instanceof Failed) record(false, { error: e.message.split("\n")[0] });
@@ -104,6 +106,14 @@ export default function dispatchTools(pi: ExtensionAPI) {
 			}
 			if (!p.text.trim()) throw new Error("訊息是空的。");
 			const target = name === bare ? agentName(bare) : name;
+			// not restarted here: the start tools do that, with a handoff
+			const t = await look(hc, target).catch(() => undefined);
+			if (finished(t)) {
+				appendLedger({ type: "report", to: target, ok: false, text: p.text.slice(0, 200), error: "finished" });
+				throw new Error(
+					`${target} 已經結束（${endedText(t!)}），訊息沒有送出。agent_send 不會重開它：負責人用 owner_dispatch、助理或管理員用 task_start（同一個任務 id）、worker / reviewer / 驗收員用 worker_start / reviewer_start / verifier_start，會清掉已結束的 terminal、重新啟動並交接。`,
+				);
+			}
 			const r = await hc(["send", target, p.text]);
 			appendLedger({ type: "report", to: target, ok: r.code === 0, text: p.text.slice(0, 200) });
 			if (r.code !== 0) {
@@ -147,10 +157,12 @@ export default function dispatchTools(pi: ExtensionAPI) {
 		try {
 			if (!process.env.HC_TERMINAL_ID) throw notInHerdr("沒有 HC_TERMINAL_ID");
 			const at = r.worktree;
-			const got = await reach({ name, cwd: at, message: task, send: brief?.trim() || task, run: (m) => ["run", "--bg", "--name", name, "--cwd", at, `pi-${kind}`, m] });
+			const who = { worker: "worker", reviewer: "reviewer", verifier: "驗收員" }[kind];
+			const got = await reach({ name, cwd: at, message: task, send: brief?.trim() || task, run: (m) => ["run", "--bg", "--name", name, "--cwd", at, `pi-${kind}`, m], handoff: worktreeHandoff(name, who, reqMd, at) });
 			record(true, { action: got.action, cwd: r.worktree });
 			if (kind === "verifier") markVerifyStarted(project, id);
 			if (got.action === "sent") return text(`${name} 已經在 ${r.worktree} 跑，已把訊息送給它。`);
+			if (got.action === "restarted") return text(`${name} 之前已經結束（${endedText(got.prev!)}）：已清掉舊的，在 ${r.worktree}（${r.branch}）重新啟動，交接已附在任務前面。它會經由 <hc from="…"> 回報。`);
 			return text(`已在需求的 worktree ${r.worktree}（${r.branch}）啟動 ${name}。它會經由 <hc from="…"> 回報。`);
 		} catch (e) {
 			if (e instanceof Failed) record(false, { error: e.message.split("\n")[0] });

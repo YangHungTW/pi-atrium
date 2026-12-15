@@ -11,6 +11,7 @@
   - `unknown_project`：找不到這個專案。用 `projects_list` 確認名稱，或問使用者是哪個專案。
   - `name_conflict`：herdr 裡已經有同名但不在這個專案的 terminal。請使用者確認那是什麼。
   - `start_failed`：啟動或送訊息失敗。把錯誤原文給使用者。
+- herdr 裡的負責人、助理或管理員已經結束時，不用請使用者 `hc kill` / `hc rm`：再用 `owner_dispatch`，或 `task_start` 帶同一個任務 id，會清掉已結束的 terminal、重開並交接。`agent_send` 送到已結束的 agent 會失敗，不會重開。
 
 | 要做的事 | 工具 |
 | --- | --- |

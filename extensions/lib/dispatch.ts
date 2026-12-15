@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import { ID_RE, type Requirement, readReq, writeReq } from "./board-store.ts";
 import { appendLedger, clock, getRole, ownerOf, projectRoots, STATE_DIR, slug, TASKS_PROJECT, TASKS_ROOT } from "./common.ts";
 import { newId, renderTaskMd, taskRequirement } from "./task-brief.ts";
-import { type HcExec, type HcResult, sendOrStart, StartError } from "./restart.ts";
+import { type Agent, type HcExec, type HcResult, ownerHandoff, sendOrStart, StartError, taskHandoff } from "./restart.ts";
 
 export class DispatchError extends Error {
 	readonly kind: "usage" | "not_found" | "io";
@@ -149,7 +149,7 @@ function newRequirement(project: string, p: { id?: string; title?: string }, tex
 		history: [{ ts: now, status: "queued", note: "atrium 交派", by: getRole() }],
 	};
 	const message = `新需求 ${id}「${title}」已經在看板上（排隊中），需求 id 請用 ${id}（req_update、req_define 都用這個 id）：\n\n${text}`;
-	return { r, start: () => tellOrStart(owner, path, "pi-owner", message) };
+	return { r, start: () => tellOrStart(owner, path, "pi-owner", message, (prev) => ownerHandoff(hc, project, path, prev)) };
 }
 
 /** A task, as task_start makes it (kind other); its assistant started. */
@@ -161,7 +161,7 @@ function newTask(p: { id?: string; title?: string }, text: string) {
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, "TASK.md"), renderTaskMd(r, "other"));
 	appendLedger({ type: "task-start", id, kind: "other" });
-	return { r, start: () => tellOrStart(r.owner!, dir, "pi-assistant", `任務說明在 ${dir}/TASK.md，現在開始。`) };
+	return { r, start: () => tellOrStart(r.owner!, dir, "pi-assistant", `任務說明在 ${dir}/TASK.md，現在開始。`, taskHandoff(r.owner!, dir, false)) };
 }
 
 /** The project's checkout: a git repo directly in a projects root whose name makes this key (as projects_list). */
@@ -179,21 +179,25 @@ export function projectPath(project: string): string | undefined {
 }
 
 /**
- * Tell the agent if it runs (hc send), else start it in `cwd` (hc run). It gets this office's settings and
- * engine mode on its command line: hc's server, not this process, is its parent.
+ * Tell the agent if it runs (hc send), else start it in `cwd` (hc run); one herdr reports finished is removed and
+ * started again with `handoff` first (lib/restart.ts). It gets this office's settings and engine mode on its command
+ * line: hc's server, not this process, is its parent.
  */
-async function tellOrStart(name: string, cwd: string, launcher: string, message: string): Promise<OwnerError | undefined> {
+async function tellOrStart(name: string, cwd: string, launcher: string, message: string, handoff: Agent["handoff"]): Promise<OwnerError | undefined> {
 	const env = Object.entries(process.env)
 		.filter(([k, v]) => v !== undefined && (k.startsWith("PI_ATRIUM_") || k === "HOME") && k !== "PI_ATRIUM_ENGINE" && k !== "PI_ATRIUM_ROLE")
 		.map(([k, v]) => `${k}=${v}`)
 		.sort();
 	const run = (m: string) => ["run", "--json", "--bg", "--outlive-parent", "--no-parent", "--name", name, "--cwd", cwd, "--", "env", "PI_ATRIUM_ENGINE=1", ...env, join(BIN, launcher), m];
 	try {
-		await sendOrStart(hc, { name, cwd, message, run, first: "send" });
+		await sendOrStart(hc, { name, cwd, message, run, handoff, first: "send" });
 		return undefined;
 	} catch (e) {
-		if (!(e instanceof StartError) || !e.result) throw e;
-		return ownerError(e.result);
+		if (!(e instanceof StartError)) throw e;
+		if (e.result) return ownerError(e.result);
+		// no hc result: a restart that failed (its message says the step), one elsewhere, or one still spawning
+		const kind = e.kind === "name_conflict" ? "name_conflict" : "spawn_failed";
+		return { kind, message: e.message, retryable: kind !== "name_conflict" };
 	}
 }
 
