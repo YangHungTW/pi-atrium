@@ -151,7 +151,7 @@ test("owner_dispatch: a finished owner is removed and started again in the proje
 	for (const s of ["board", "REQ.md", "SUMMARY.md", "REVIEW.md", `${SHOP}/.pi-task/req/<id>/REQ.md`]) assert.ok(m.includes(s), `${s} in ${m}`);
 	assert.match(m, new RegExp(`未完成的需求：\\n- ${WID}（[^）]+）最後 note：worker 做到結帳頁；worktree：${WT}\\n還在跑`));
 	assert.ok(!m.includes("20261101-old"), "done requirements are not in the summary");
-	assert.match(m, new RegExp(`還在跑的 worker / reviewer / 驗收員：\\n- w-${WID}（t\\d+，working）${WT}\\n`));
+	assert.match(m, new RegExp(`還在跑的 worker / reviewer / 驗收員：\\n- w-${WID}（t\\d+，working）${WT}\\n它們的回報會送到舊負責人的終端；要它們回報給你，就用 worker_start / reviewer_start / verifier_start 帶 brief 重新派一次。\\n`));
 	assert.ok(m.endsWith("加上優惠券"), m);
 	const rec = ledger().filter((e) => e.type === "agent-restart");
 	assert.equal(rec.length, 1);
@@ -165,6 +165,7 @@ test("owner_dispatch: with nothing open the summary says 沒有", async () => {
 	const m = term("owner-web").message;
 	assert.match(m, /未完成的需求：\n沒有\n/);
 	assert.match(m, /還在跑的 worker \/ reviewer \/ 驗收員：\n沒有\n/);
+	assert.ok(!m.includes("重新派一次"), "nothing running: no resend hint");
 });
 
 test("owner_dispatch: a running owner (between turns, status done) is only sent the request", async () => {

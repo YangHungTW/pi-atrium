@@ -190,6 +190,7 @@ export async function ownerHandoff(hc: HcExec, project: string, path: string, pr
 		open.length ? open.map(line).join("\n") : "沒有",
 		"還在跑的 worker / reviewer / 驗收員：",
 		running,
+		...(running.startsWith("- ") ? ["它們的回報會送到舊負責人的終端；要它們回報給你，就用 worker_start / reviewer_start / verifier_start 帶 brief 重新派一次。"] : []),
 		"",
 		"---",
 	].join("\n");
