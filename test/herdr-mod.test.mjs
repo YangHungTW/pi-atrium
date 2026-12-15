@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-	activeByProject, askText, groupAgents, isAgentName, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
+	activeByProject, agentTree, askText, groupAgents, isAgentName, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
 } from "../herdr-mods/atrium/lib.js";
 
 const LAYOUT = readFileSync(fileURLToPath(new URL("../herdr-layouts/pi-atrium.json", import.meta.url)), "utf8");
@@ -207,4 +207,29 @@ test("groupAgents: the dispatcher, each project's owner and requirements with th
 	assert.deepEqual(g.others.map((a) => a.address), ["t7", "t8"]);
 	assert.equal(topStatus(shop.reqs[0].members.map((m) => m.agent)), "blocked");
 	assert.equal(groupAgents({ agents: [], names: new Map(), reqs: [] }).projects.length, 0);
+});
+
+test("agentTree: NERDTree-style rows, guides, folding", () => {
+	const names = new Map([["t1", null], ["t2", "owner-shop"], ["t3", "w-r1"], ["t4", "v-r1"], ["t5", "r-r2"], ["t7", null]]);
+	const agents = [...names.keys()].map((address) => ({ address, status: address === "t5" ? "blocked" : "idle" }));
+	const reqs = [{ project: "shop", id: "r1", title: "First", open: true }, { project: "shop", id: "r2", title: "Second", open: true }];
+	const g = groupAgents({ agents, names, reqs, dispatcher: "t1" });
+	const lines = (folded) => agentTree(g, new Set(folded)).map((r) => `${r.guide}${r.label ?? r.agent.address}${r.key ? (r.open ? " ▼" : " ▶") : ""}`);
+	assert.deepEqual(lines([]), [
+		"總管",
+		"shop ▼",
+		"├─ 負責人",
+		"├─ First ▼",
+		"│  ├─ 實作",
+		"│  └─ 驗收",
+		"└─ Second ▼",
+		"   └─ 審查",
+		"其他 ▼",
+		"└─ t7",
+	]);
+	// a folded requirement keeps its row; a folded project hides everything under it
+	assert.deepEqual(lines(["r:shop/r1", "others"]), ["總管", "shop ▼", "├─ 負責人", "├─ First ▶", "└─ Second ▼", "   └─ 審查", "其他 ▶"]);
+	const folded = agentTree(g, new Set(["p:shop"]));
+	assert.deepEqual(folded.map((r) => r.label ?? r.agent.address), ["總管", "shop", "其他", null].filter((x) => x !== null).concat(["t7"]));
+	assert.deepEqual(folded[1].members.map((a) => a.address), ["t2", "t3", "t4", "t5"]);
 });

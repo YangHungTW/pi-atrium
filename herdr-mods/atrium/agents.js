@@ -5,9 +5,9 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, checking, exec, home, panes, props, readTextFile, run, spaces, terminals, watchFolder, window } from "herdr";
-import { dispatcherAddress, groupAgents, topStatus } from "./lib.js";
-import { groupRule, itemRule } from "./ui.js";
+import { agents, checking, exec, home, panes, props, readTextFile, run, settings, spaces, terminals, watchFolder, window } from "herdr";
+import { agentTree, dispatcherAddress, groupAgents } from "./lib.js";
+import { groupRule } from "./ui.js";
 
 const WORD = { blocked: "需要你", working: "工作中", done: "完成", idle: "" };
 
@@ -59,67 +59,104 @@ function toggle(v, key, cx) {
 	cx.notify();
 }
 
-/** One agent: its name for this place, and its status as a word (the accent only when it needs you). */
-function row(t, a, name, indent, { strong = false } = {}) {
-	const focused = a.focused;
-	const word = WORD[a.status] ?? "";
+/**
+ * The tree's guide drawn as lines that meet across rows: each level of the guide ("│  ", "├─ ", "└─ ", "   ")
+ * is a 20 px column with a vertical line (full height, or down to the middle for the last child) and, at the
+ * row's own level, a short line across to the label.
+ */
+function guideEl(t, guide) {
+	const color = `${/^#[0-9a-f]{6}$/i.test(t.foreground ?? "") ? t.foreground : "#888888"}40`;
+	const cols = [];
+	for (let i = 0; i < guide.length; i += 3) {
+		const part = guide.slice(i, i + 3);
+		const col = div().w(20).h_full().flex_none().relative();
+		if (part.startsWith("│")) cols.push(col.child(div().absolute().left(7).top_0().bottom_0().w(1).bg(color)));
+		else if (part.startsWith("├")) cols.push(col.child(div().absolute().left(7).top_0().bottom_0().w(1).bg(color)).child(div().absolute().left(7).top(11).w(8).h(1).bg(color)));
+		else if (part.startsWith("└")) cols.push(col.child(div().absolute().left(7).top_0().h(12).w(1).bg(color)).child(div().absolute().left(7).top(11).w(8).h(1).bg(color)));
+		else cols.push(col);
+	}
+	return h_flex().h_full().flex_none().children(cols);
+}
+
+/** Every agent's name in one color (the dispatcher too), so an agent reads as an agent; projects and requirements are
+ * the plain structure around them. Whether it needs you is the status word's job. */
+const agentColor = (t) => t.ansi6 ?? t.foreground;
+
+const STATUS_RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
+
+/** The status word on the right: the accent only for what needs you. */
+function statusWord(t, status) {
+	const word = WORD[status] ?? "";
+	if (!word) return null;
+	return div()
+		.flex_none()
+		.text_size(10.5)
+		.text_color(status === "blocked" ? t.accent : status === "working" ? t.working : t.dim)
+		.child(word);
+}
+
+/**
+ * One tree row. The guide lines are drawn in the terminal font so they meet; a branch has its chevron and folds on
+ * a click; an agent goes to its terminal. The weight tells the levels apart: the project is the strongest line,
+ * a requirement is quieter, a role is a leaf.
+ */
+function treeRow(t, v, r, mono, others) {
+	const a = r.agent;
+	const branch = Boolean(r.key);
+	const top = branch && !r.open ? r.members?.reduce((m, x) => ((STATUS_RANK[x?.status] ?? 0) > (STATUS_RANK[m] ?? 0) ? x.status : m), undefined) : undefined;
+	const label =
+		r.label ??
+		(a.pane_name || others.names.get(a.address) || [a.program?.name ?? a.app, a.title || a.tab_name].filter(Boolean).join(" · "));
+	const color =
+		r.kind === "project" || r.kind === "others"
+			? t.foreground
+			: r.kind === "req"
+				? r.done
+					? t.dim
+					: t.muted
+				: agentColor(t);
+	// on the right: an agent's status; a folded branch says what is inside (需要你, else how many)
+	const right = branch
+		? top === "blocked"
+			? statusWord(t, "blocked")
+			: !r.open
+				? div().flex_none().text_size(10.5).text_color(t.dim).child(String(r.members?.length ?? 0))
+				: null
+		: statusWord(t, a?.status);
 	return h_flex()
-		.id(`ag-${a.address}`)
-		.h(26)
-		.pl(12 + indent)
+		.id(`tr-${r.key ?? a.address}-${r.guide.length}`)
+		.h(r.kind === "project" || r.kind === "others" ? 28 : 24)
+		.when(r.guide.length > 0, (el) => el.items_stretch())
+		.pl(10)
 		.pr(12)
-		.gap(8)
 		.items_center()
 		.flex_none()
 		.cursor_pointer()
-		.when(focused, (el) => el.bg(t.selected))
+		.when(Boolean(a?.focused), (el) => el.bg(t.selected))
 		.hover((s) => s.bg(t.hover))
-		.on_click(() => goTo(a.address))
+		.on_click((_e, cx) => (branch ? toggle(v, r.key, cx) : goTo(a.address)))
+		.when(r.guide.length > 0, (el) => el.child(guideEl(t, r.guide)))
+		.when(branch, (el) =>
+			el.child(
+				div()
+					.w(14)
+					.flex_none()
+					.text_size(9)
+					.text_color(t.dim)
+					.child(r.open ? "▼" : "▶"),
+			),
+		)
 		.child(
 			div()
 				.flex_1()
 				.min_w(0)
 				.truncate()
-				.text_size(12.5)
-				.text_color(a.status === "blocked" ? t.accent : a.status === "idle" ? t.muted : t.foreground)
-				.when(strong, (el) => el.font_medium())
-				.child(name),
+				.text_size(r.kind === "project" || r.kind === "others" ? 12.5 : 12)
+				.text_color(color)
+				.when(r.kind === "project" || r.kind === "others", (el) => el.font_semibold())
+				.child(r.done ? `${label}（已結束）` : label),
 		)
-		.when(Boolean(word), (el) =>
-			el.child(
-				div()
-					.flex_none()
-					.text_size(10.5)
-					.text_color(a.status === "blocked" ? t.accent : a.status === "working" ? t.working : t.dim)
-					.child(word),
-			),
-		);
-}
-
-/** A group's heading: small and quiet; folded, it says the most urgent status inside. */
-function heading(t, v, key, text, members, cx, indent = 0) {
-	const folded = v.folded.has(key);
-	const top = folded ? topStatus(members) : undefined;
-	return h_flex()
-		.id(`agh-${key}`)
-		.h(26)
-		.pl(12 + indent)
-		.pr(12)
-		.gap(6)
-		.items_center()
-		.flex_none()
-		.cursor_pointer()
-		.on_click((_e, cx) => toggle(v, key, cx))
-		.child(div().flex_1().min_w(0).truncate().text_size(11).font_semibold().text_color(t.muted).child(text))
-		.when(folded, (el) =>
-			el.child(
-				div()
-					.flex_none()
-					.text_size(10.5)
-					.text_color(top === "blocked" ? t.accent : t.dim)
-					.child(top === "blocked" ? "需要你" : String(members.length)),
-			),
-		);
+		.when(Boolean(right), (el) => el.child(right));
 }
 
 export function renderAgents(v, t, cx) {
@@ -136,37 +173,40 @@ export function renderAgents(v, t, cx) {
 	g.others = g.others.filter((a) => !a.background);
 	const count = live.length - core.filter((x) => !inPanes.has(x.address)).length + g.projects.reduce((n, p) => n + (p.owner?.background ? 1 : 0) + p.reqs.reduce((m, r) => m + r.members.filter((x) => x.agent.background).length, 0), 0);
 	const needs = live.filter((a) => a.status === "blocked").length;
+	const mono = settings()?.font_family ?? "JetBrains Mono";
+	const rows = agentTree(g, v.folded);
 	const body = [];
-	if (g.dispatcher) body.push(row(t, g.dispatcher, "總管", 0, { strong: true }));
-	for (const p of g.projects) {
-		const all = [p.owner, ...p.reqs.flatMap((r) => r.members.map((m) => m.agent))].filter(Boolean);
-		body.push(div().px(12).pt(10).pb(4).flex_none().child(groupRule(t)));
-		body.push(heading(t, v, `p:${p.project}`, p.project, all, cx));
-		if (v.folded.has(`p:${p.project}`)) continue;
-		if (p.owner) body.push(row(t, p.owner, "負責人", 0));
-		for (const r of p.reqs) {
-			body.push(div().pl(24).pr(12).pt(6).flex_none().child(itemRule(t)));
+	for (const r of rows) {
+		if (r.kind === "dispatcher") {
+			// the dispatcher: alone on top, the one everything goes through
+			const d = r.agent;
 			body.push(
-				div()
+				h_flex()
+					.id("tr-dispatcher")
+					.h(38)
 					.pl(12)
 					.pr(12)
-					.pt(6)
-					.pb(1)
+					.gap(8)
+					.items_center()
 					.flex_none()
-					.truncate()
-					.text_size(11.5)
-					.text_color(r.open ? t.foreground : t.dim)
-					.child(r.open ? r.title : `${r.title}（已結束）`),
+					.cursor_pointer()
+					.when(Boolean(d.focused), (el) => el.bg(t.selected))
+					.hover((s) => s.bg(t.hover))
+					.on_click(() => goTo(d.address))
+					.child(div().text_size(13.5).font_semibold().text_color(agentColor(t)).child("總管"))
+					.child(div().text_size(11).text_color(t.dim).child("派工、回報都經過這裡"))
+					.child(div().flex_1())
+					.when(Boolean(statusWord(t, d.status)), (el) => el.child(statusWord(t, d.status))),
 			);
-			for (const m of r.members) body.push(row(t, m.agent, m.label, 12));
+			body.push(div().px(12).pb(6).flex_none().child(groupRule(t)));
+			continue;
 		}
+		if ((r.kind === "project" || r.kind === "others") && body.length) body.push(div().h(6).flex_none());
+		body.push(treeRow(t, v, r, mono, { names }));
 	}
-	if (g.others.length) {
-		body.push(div().px(12).pt(10).pb(4).flex_none().child(groupRule(t)));
-		body.push(heading(t, v, "others", "其他", g.others, cx));
-		if (!v.folded.has("others")) {
-			for (const a of g.others) body.push(row(t, a, a.pane_name || names.get(a.address) || [a.program?.name ?? a.app, a.title || a.tab_name].filter(Boolean).join(" · "), 0));
-		}
+	if (!g.dispatcher) {
+		body.unshift(div().px(12).pb(6).flex_none().child(groupRule(t)));
+		body.unshift(h_flex().h(38).pl(12).items_center().flex_none().text_size(12).text_color(t.dim).child("總管沒在跑"));
 	}
 	return v_flex()
 		.id("atrium-agents")

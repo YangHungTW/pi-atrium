@@ -315,3 +315,46 @@ export function topStatus(list) {
 	const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 	return list.reduce((top, a) => ((rank[a?.status] ?? 0) > (rank[top] ?? 0) ? a.status : top), undefined);
 }
+
+/**
+ * groupAgents as tree rows, NERDTree style: each row has its `guide` (the lines before it: "│  ", "├─ ", "└─ "),
+ * its kind (dispatcher, project, req, others, agent), its label, and for a branch its fold key and whether it is
+ * open. Folded branches (keys in `folded`) keep their row and hide what is under them; `members` on a branch row are
+ * every agent under it, for a folded branch to say what is inside.
+ */
+export function agentTree(g, folded = new Set()) {
+	const rows = [];
+	if (g.dispatcher) rows.push({ kind: "dispatcher", guide: "", label: "總管", agent: g.dispatcher });
+	const branch = (kind, key, label, members, children, extra = {}) => {
+		const open = !folded.has(key);
+		rows.push({ kind, guide: "", label, key, open, members, ...extra });
+		if (open) place(children, "");
+	};
+	// children: [{ row, children? }]; `lead` is the guide of the level above
+	const place = (children, lead) => {
+		children.forEach((c, i) => {
+			const last = i === children.length - 1;
+			const guide = `${lead}${last ? "└─ " : "├─ "}`;
+			const open = c.key ? !folded.has(c.key) : undefined;
+			rows.push({ ...c.row, guide, ...(c.key ? { key: c.key, open } : {}) });
+			if (c.children?.length && open) place(c.children, `${lead}${last ? "   " : "│  "}`);
+		});
+	};
+	for (const p of g.projects) {
+		const kids = [];
+		if (p.owner) kids.push({ row: { kind: "agent", label: "負責人", agent: p.owner } });
+		for (const r of p.reqs) {
+			kids.push({
+				key: `r:${p.project}/${r.id}`,
+				row: { kind: "req", label: r.title, done: !r.open, members: r.members.map((m) => m.agent) },
+				children: r.members.map((m) => ({ row: { kind: "agent", label: m.label, agent: m.agent } })),
+			});
+		}
+		const members = [p.owner, ...p.reqs.flatMap((r) => r.members.map((m) => m.agent))].filter(Boolean);
+		branch("project", `p:${p.project}`, p.project, members, kids);
+	}
+	if (g.others.length) {
+		branch("others", "others", "其他", g.others, g.others.map((a) => ({ row: { kind: "agent", label: null, agent: a } })));
+	}
+	return rows;
+}
