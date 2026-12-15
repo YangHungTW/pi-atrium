@@ -15,7 +15,7 @@ import {
 	reqEvents as reqEventsWith,
 } from "../../packages/provenflow/src/flow/board.ts";
 import { type BlockedOn, blockedOn, type Requirement as CoreRequirement, isOpen, type Status } from "../../packages/provenflow/src/flow/requirement.ts";
-import { BOARD_DIR, clock, type Role } from "./common.ts";
+import { appendLedger, BOARD_DIR, clock, getRole, type Role } from "./common.ts";
 import { openAsks } from "./ask-view.ts";
 import { config } from "./config.ts";
 import type { PlanApproval, PlanReview } from "./confirm-policy.ts";
@@ -69,6 +69,21 @@ export function readReq(project: string, id: string): Requirement | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * The project owner working on `r` is its owner now (it took over from one that ended): its herdr terminal
+ * becomes r.owner, so what is meant for the owner (verify_report) reaches this one. Only for the owner role in
+ * herdr and an open project requirement: without HC_TERMINAL_ID nothing changes. Call it once the tool's checks
+ * passed. True when it changed; saved then unless `save` is false (the caller writes `r` right after).
+ */
+export function claimOwner(r: Requirement, save = true): boolean {
+	const me = process.env.HC_TERMINAL_ID;
+	if (getRole() !== "owner" || !me || r.type === "task" || !isOpen(r) || r.owner === me) return false;
+	appendLedger({ type: "owner-handover", project: r.project, id: r.id, from: r.owner ?? null, to: me });
+	r.owner = me;
+	if (save) writeReq(r);
+	return true;
 }
 
 export function writeReq(r: Requirement): void {

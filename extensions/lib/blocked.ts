@@ -80,7 +80,7 @@ export function releaseWaiters(closed: Requirement, by: Role, exec: Exec, caller
 		w.history.push({ ts: now, status: w.status, note: done ? `在等的 ${closed.id} 已經完成，可以繼續` : `在等的 ${closed.id} ${STATUS_LABEL[closed.status]}，不會完成：需要使用者決定`, by });
 		writeReq(w);
 		appendLedger({ type: "dependency", project: w.project, id: w.id, waitsOn: closed.id, status: closed.status });
-		if (!(callerIsOwner && w.type !== "task")) sendOrKeepWith(exec, w.type === "task" ? w.owner : ownerOf(w.project), text);
+		if (!(callerIsOwner && w.type !== "task")) sendOrKeepWith(exec, w.type === "task" ? w.owner : ownerOf(w.project), text, w.type === "task" ? undefined : { project: w.project, req: w.id });
 		if (!done) reportToDispatcherWith(exec, text);
 		lines.push(text);
 	}
