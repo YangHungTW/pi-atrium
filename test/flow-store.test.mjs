@@ -1,7 +1,7 @@
 // The host's side of provenflow: the file store (extensions/lib/flow-store.ts) and confirmVia
 // (extensions/lib/ask-bridge.ts), checked as pieces here; board.ts's confirms through them: test/confirm-sites.test.mjs.
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { run } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -658,7 +658,7 @@ console.log(JSON.stringify((await pendingAsks({ store: new FileStore(${show(WAIT
 		attempt("folder 0755", () => chmodSync(decisions, 0o755), () => chmodSync(decisions, 0o700));
 		attempt("a second link", () => linkSync(file, `${T}/second`), () => rmSync(`${T}/second`));
 		attempt("the file a symlink", () => { renameSync(file, `${T}/real.jsonl`); symlinkSync(`${T}/real.jsonl`, file); }, () => { rmSync(file); renameSync(`${T}/real.jsonl`, file); });
-		attempt("the folder a symlink", () => { renameSync(decisions, `${T}/real-dir`); symlinkSync(`${T}/real-dir`, decisions); }, () => { rmSync(decisions); renameSync(`${T}/real-dir`, decisions); });
+		attempt("the folder a symlink", () => { renameSync(decisions, `${T}/real-dir`); symlinkSync(`${T}/real-dir`, decisions); }, () => { unlinkSync(decisions); renameSync(`${T}/real-dir`, decisions); });
 		check(
 			"engine-decisions not as kept (0644, 0755, a second link, a symlinked file or folder): nothing written, no source counts, the reason given; as before once restored",
 			tries.every((t) => t.problem && t.threw && t.none) && readFileSync(file, "utf8") === before && decisionsProblem() === undefined && sources().size > 0,

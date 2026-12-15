@@ -3,6 +3,20 @@
 # real pi sessions with a scripted model, real git repos and fake `gh` / `hc` / `herdr-app`.
 # Nothing touches your own ~/.pi, AWS, GitHub or herdr.
 set -euo pipefail
+# Whatever PI_ATRIUM_* we inherit (an agent's session carries PI_ATRIUM_HOME=~/.pi/atrium and more) points at
+# the real install: install.sh and the tests would use it. All of them go, by prefix, not by a list that
+# could miss one; the ones the tests need are set again below. test/env-isolation.test.mjs checks it.
+for v in $(compgen -e); do
+  case "$v" in PI_ATRIUM_*) unset "$v" ;; esac
+done
+# A PATH entry under the real ~/.pi (an agent's session puts ~/.pi/agent/bin there) goes too: looking a
+# command up in it reads the real ~/.pi, which the real-home check at the end counts as touched.
+KEEP_PATH=""
+IFS=: read -r -a PATH_DIRS <<<"$PATH"
+for d in "${PATH_DIRS[@]}"; do
+  case "$d" in "$HOME/.pi" | "$HOME/.pi/"*) ;; *) KEEP_PATH="$KEEP_PATH${KEEP_PATH:+:}$d" ;; esac
+done
+export PATH="$KEEP_PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 [ -x node_modules/.bin/pi ] || { echo "請先執行 npm install" >&2; exit 1; }
@@ -95,6 +109,34 @@ total=0
 # The install the tests run against, and the checks of the install itself. Not for a run of chosen lanes
 # (PIKIT_RUN_LANES): those bring their own (test/orphans.test.mjs runs fake lanes only).
 install_and_check() {
+  # before any install: everything install.sh would write for the test HOME is under it, and no PI_ATRIUM_*
+  # is set but the ones this file sets itself. Otherwise stop, with nothing installed.
+  local v p
+  for v in $(compgen -e); do
+    case "$v" in
+      PI_ATRIUM_SHELL_ENV_ALLOW | PI_ATRIUM_WATCH_EVERY_MS | PI_ATRIUM_SKILLS_DIR) ;;
+      PI_ATRIUM_*)
+        echo "test/run.sh：$v 還在環境裡，不執行安裝" >&2
+        exit 1
+        ;;
+    esac
+  done
+  for p in "${PI_ATRIUM_HOME:-$PIKIT_TEST_HOME/.pi/atrium}" "${PI_ATRIUM_ENV:-$PIKIT_TEST_HOME/.pi/atrium.env}" \
+    "${PI_ATRIUM_BIN:-$PIKIT_TEST_HOME/.local/bin}" "${PI_CODING_AGENT_DIR:-$PIKIT_TEST_HOME/.pi/agent}"; do
+    case "$p" in
+      "$PIKIT_TEST_HOME"/*) ;;
+      *)
+        echo "test/run.sh：安裝目的地 ${p} 不在測試 HOME（${PIKIT_TEST_HOME}）底下，不執行安裝" >&2
+        exit 1
+        ;;
+    esac
+    case "/$p/" in
+      */../*)
+        echo "test/run.sh：安裝目的地 ${p} 含有 ..，不執行安裝" >&2
+        exit 1
+        ;;
+    esac
+  done
   install_test_home() {
     HOME="$PIKIT_TEST_HOME" PATH="$PIKIT_TEST_HOME/shim:$PATH" PI_ATRIUM_PROVIDER=amazon-bedrock AWS_PROFILE=test AWS_REGION=us-east-1 \
       PI_OWNER_MODEL=test-owner PI_WORKER_MODEL=test-worker PI_ATRIUM_PROJECTS_ROOT="$PIKIT_TEST_TMP/projects" \
@@ -105,6 +147,12 @@ install_and_check() {
     echo "install.sh 失敗：" >&2
     cat "$WORK/install.log" >&2
     exit 1
+  fi
+  # PIKIT_STOP_AFTER_INSTALL=1: stop here, the install done (test/env-isolation.test.mjs)
+  if [ "${PIKIT_STOP_AFTER_INSTALL:-}" = 1 ]; then
+    [ -f "$PIKIT_TEST_HOME/.pi/atrium/package.json" ] || { echo "test/run.sh：測試 HOME 裡沒有安裝" >&2; exit 1; }
+    echo "install-only: ok $PIKIT_TEST_HOME/.pi/atrium"
+    exit 0
   fi
   # everything the tests run directly is new here: let macOS check it now, all at once (test/exec-ready.mjs)
   "$NODE_BIN" test/exec-ready.mjs bin/pi-* "$PIKIT_TEST_HOME"/.pi/atrium/bin/pi-* "$ROOT/node_modules/.bin/pi"
@@ -266,11 +314,11 @@ fi
 # `bash test/run.sh slow` (npm run test:slow) runs only the slow test left out of npm test (the gate):
 # install-elsewhere, a fresh clone installed from scratch (the install, not a security boundary). Every
 # plan's checker runs it.
-ORDER="rules config watchdog skills-install acceptance test-changes engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off worktree-only routine orphans confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline"
+ORDER="env-isolation rules config watchdog skills-install acceptance test-changes engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off worktree-only routine orphans confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline"
 LANES=(
   "sandbox security approvals"
   "sandbox-rules rules config watchdog skills-install acceptance test-changes system-prompt shell-env orphans"
-  "confirm-policy tasks worktree-only routine"
+  "confirm-policy tasks worktree-only routine env-isolation"
   "baseline sandbox-rest"
   "engine flow"
   "engine-guard confirm-sites admin flow-store dispatcher-hands-off"
