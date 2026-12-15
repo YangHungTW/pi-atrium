@@ -247,7 +247,7 @@ export function renderAgents(v, t, cx) {
 				.text_color(t.dim)
 				.child(div().child("Agents"))
 				.child(div().opacity(0.8).child(String(count)))
-				.when(needs > 0, (el) => el.child(div().text_color(t.accent).child(`${needs} need you`))),
+				.when(needs > 0, (el) => el.child(div().text_color(t.accent).child(needs === 1 ? "1 needs you" : `${needs} need you`))),
 		)
 		.child(
 			div()

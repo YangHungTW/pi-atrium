@@ -85,6 +85,7 @@ test("statusWord: English by status code; waiting on another one names it; an un
 	assert.deepEqual(words, ["Queued", "Planning", "Plan review", "Implementing", "Verifying", "In PR", "Delivered", "Blocked", "Done", "Killed", "Cancelled"]);
 	assert.equal(statusWord({ status: "blocked", statusLabel: "等 a", blocked: { reason: "dependency", needsPerson: false, waitsOn: "part-1" } }), "Waiting on part-1");
 	assert.equal(statusWord({ status: "blocked", statusLabel: "卡住", blocked: { reason: "permission", needsPerson: true } }), "Blocked");
+	assert.equal(statusWord({ status: "blocked" }), "Blocked"); // no label, no blocked record
 	assert.equal(statusWord({ status: "landing", statusLabel: "降落中" }), "降落中");
 	assert.equal(statusWord({ status: "landing" }), "landing");
 	assert.equal(statusWord(undefined), "");

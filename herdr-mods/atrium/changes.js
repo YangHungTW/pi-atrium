@@ -96,7 +96,7 @@ function openDiff(v, file, cx) {
 	if (mode === "cover") cx.timer.after(60, () => zoom()); // the new pane is in panes() once the split applied
 }
 
-const STATUS_WORD = { M: "Mod", A: "New", D: "Del", U: "Clash" };
+const STATUS_WORD = { M: "Mod", A: "New", D: "Del", U: "Conflict" };
 
 export function renderList(v, t, pad, cx) {
 	// another terminal focused: its repo (Herdr re-renders on focus changes)
@@ -150,7 +150,7 @@ export function renderList(v, t, pad, cx) {
 			.py(9)
 			.items_baseline()
 			.when(!folder, (el) => el.cursor_pointer().hover((s) => s.opacity(0.75)).on_click((_e, cx) => openDiff(v, f, cx)))
-			.child(div().w(34).flex_none().text_size(11).text_color(f.status === "U" ? t.accent : t.dim).child(STATUS_WORD[f.status] ?? f.status))
+			.child(div().w(50).flex_none().text_size(11).text_color(f.status === "U" ? t.accent : t.dim).child(STATUS_WORD[f.status] ?? f.status))
 			.child(
 				v_flex()
 					.flex_1()

@@ -247,7 +247,7 @@ export default class Atrium extends View {
 			.px(PAD)
 			.gap(4)
 			.bg(t.background)
-			.child(div().text_size(13).text_color(t.muted).child("The dispatcher is not running."))
+			.child(div().text_size(13).text_color(t.muted).child("The Dispatcher is not running."))
 			.child(div().text_size(12).text_color(t.dim).child("Run pi-dispatcher in any terminal and it shows up here."));
 	}
 
