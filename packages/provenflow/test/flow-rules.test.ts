@@ -10,6 +10,7 @@ import {
 	awaitingChanged,
 	awaitingPrs,
 	blockedBy,
+	blockedOn,
 	completeStage,
 	currentStage,
 	defaultFlow,
@@ -20,6 +21,7 @@ import {
 	type FlowMessage,
 	lastSeqIn,
 	MAX_LINE,
+	onHold,
 	overdueExperiment,
 	parseFlow,
 	pointTo,
@@ -177,6 +179,42 @@ test("attention and overdue experiments use the host's day count, never its cloc
 		{ kind: "overdue_experiment", items: [{ project: "shop", id: "exp", title: "購物車", detail: '{"code":"attention.overdue","days":9,"metric":"點擊率"}' }] },
 		{ kind: "blocked", items: [{ project: "shop", id: "stuck", title: "購物車", detail: "開始" }] },
 	]);
+});
+
+test("blocked: the reason decides whether the person has anything to do", () => {
+	const stuck = (blocked?: Requirement["blocked"], id = "stuck") => req({ id, status: "blocked", ...(blocked ? { blocked } : {}) });
+	const board = [req({ id: "open-one" }), req({ id: "done-one", status: "done" }), req({ id: "killed-one", status: "killed" }), req({ id: "other", project: "blog" })];
+	const find = (id: string) => board.find((x) => x.project === "shop" && x.id === id);
+	assert.equal(blockedOn(req(), find), undefined);
+	assert.deepEqual(blockedOn(stuck(), find), { reason: "decision", needsPerson: true });
+	assert.deepEqual(blockedOn(stuck({ reason: "permission", terminal: "w-1" }), find), { reason: "permission", needsPerson: true, terminal: "w-1" });
+	assert.deepEqual(blockedOn(stuck({ reason: "later-version", waitsOn: "open-one" }), find), { reason: "later-version", needsPerson: true });
+	const dep = (waitsOn: string) => blockedOn(stuck({ reason: "dependency", waitsOn }), find);
+	assert.deepEqual(dep("open-one"), { reason: "dependency", needsPerson: false, waitsOn: "open-one", waitsOnStatus: "implementing" });
+	assert.deepEqual(dep("done-one"), { reason: "dependency", needsPerson: false, waitsOn: "done-one", waitsOnStatus: "done" });
+	assert.deepEqual(dep("killed-one"), { reason: "dependency", needsPerson: true, waitsOn: "killed-one", waitsOnStatus: "killed" });
+	assert.deepEqual(dep("other"), { reason: "dependency", needsPerson: true, waitsOn: "other" }); // another project's: not found
+	assert.deepEqual(dep("stuck"), { reason: "dependency", needsPerson: true, waitsOn: "stuck" }); // itself
+	assert.deepEqual(blockedOn(stuck({ reason: "dependency" }), find), { reason: "dependency", needsPerson: true });
+
+	// attention keeps what needs the person; onHold takes the rest, with the other requirement's status
+	const reqs = [...board, stuck(undefined, "plain"), stuck({ reason: "dependency", waitsOn: "open-one" }, "waits"), stuck({ reason: "dependency", waitsOn: "killed-one" }, "orphan")];
+	const blocked = attention(reqs, () => 1, say).find((a) => a.kind === "blocked")!;
+	assert.deepEqual(blocked.items.map((i) => i.id), ["plain", "orphan"]);
+	assert.equal(blocked.items[0]!.detail, "開始"); // a plain decision: the note as it is
+	assert.equal(JSON.parse(blocked.items[1]!.detail).code, "attention.blocked");
+	assert.deepEqual(onHold(reqs, say).map((i) => [i.id, i.waitsOn, i.waitsOnStatus]), [["waits", "open-one", "implementing"]]);
+	const view = toEngineRequirement(reqs.at(-2)!, () => undefined, say, find);
+	assert.deepEqual([view.blocked, JSON.parse(view.statusLabel).code], [{ reason: "dependency", needsPerson: false, waitsOn: "open-one", waitsOnStatus: "implementing" }, "status.blocked"]);
+	assert.ok(!("blocked" in toEngineRequirement(req(), () => undefined, say))); // only while blocked
+	assert.equal(toEngineRequirement(stuck(), () => undefined, say).statusLabel, '{"code":"status","status":"blocked"}'); // no reason: the label as before
+
+	// req.status carries the reason; a change of reason while blocked is an event, the told mark is not
+	const waits = reqs.at(-2)!;
+	assert.deepEqual(reqEvents(req({ id: "waits" }), waits), [{ type: "req.status", project: "shop", id: "waits", from: "implementing", to: "blocked", note: "開始", reason: "dependency", waitsOn: "open-one" }]);
+	assert.deepEqual(reqEvents(req({ id: "plain" }), stuck(undefined, "plain")), [{ type: "req.status", project: "shop", id: "plain", from: "implementing", to: "blocked", note: "開始" }]);
+	assert.deepEqual(reqEvents(waits, { ...waits, blocked: { ...waits.blocked!, told: "done" } }), []);
+	assert.deepEqual(reqEvents(waits, { ...waits, blocked: { reason: "decision" } }).map((e) => [e.from, e.to, e.reason]), [["blocked", "blocked", "decision"]]);
 });
 
 test("engine view: stages from the snapshot, else the project (asked only then); index null in its two cases", () => {

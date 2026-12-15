@@ -184,6 +184,9 @@ pi-atrium <子指令> [參數...]
     { "kind": "verify", "items": [ { "project": "shop", "id": "add-cart", "title": "購物車", "detail": "staging https://github.com/acme/shop/pull/12" } ] },
     { "kind": "question", "items": [ { "project": "shop", "id": "add-cart", "title": "開 prod PR", "detail": "shop add-cart" } ] }
   ],
+  "onHold": [
+    { "project": "shop", "id": "cart-coupons", "title": "購物車折價券", "detail": "等 add-cart（PR 階段）", "waitsOn": "add-cart", "waitsOnStatus": "in_pr" }
+  ],
   "requirements": [ "…Requirement，見下方…" ]
 }
 ```
@@ -240,7 +243,7 @@ pi-atrium <子指令> [參數...]
 | `accept` | 任務已交付，等你確認收下 |
 | `approve` | 流程關卡等你核准 |
 | `plan_review` | 計畫待你確認 |
-| `blocked` | 卡住，需要你決定；也包含來源不明的回答（見下方） |
+| `blocked` | 卡住，需要你處理：要你決定、agent 卡在權限確認、原因不明，或在等的需求已經殺掉或取消（`detail` 開頭的〔…〕寫原因；單純要你決定時只有說明）；也包含來源不明的回答（見下方）。只是在等另一個需求的不在這裡，在 `onHold` |
 
 之後可能加新的 `kind`；呼叫端遇到不認得的，可以用 `detail` 直接顯示。
 
@@ -252,6 +255,8 @@ pi-atrium <子指令> [參數...]
 - `<PI_ATRIUM_DATA>/engine-decisions/decisions.jsonl` 的一行：通過 token 驗證的 `answer`、`decide` 記的（見〈回答的來源〉）。ledger 的 `engine-decision` 不算。
 
 找不到的列在 `blocked`：`title` 是提問的標題，`detail` 是 `來源不明的回答：<choice>（<askId>，<回答時間>）`，choice 是 `null` 時寫 `（沒有選項）`。宿主依政策代答的回答（`by.kind: "host"`）不檢查。pi-atrium 開始記來源之前的回答不檢查：第一次啟動有這個功能的 pi 時，會把當下時間寫進 `<state>/ask-sources-since`，之前的回答略過；這個檔案不存在時全部都檢查。
+
+- `onHold`（選填欄位：有這種需求時才出現，加入卡住原因之前的引擎沒有）：卡住、但只是在等同專案另一個需求的需求（`blocked.reason` 是 `dependency` 而且 `needsPerson` 是 `false`）。**使用者不用做任何事**，所以不列在 `attention`，也不算進 `awaiting`。每筆是 `{ project, id, title, detail, waitsOn, waitsOnStatus }`：`waitsOn` 是在等的需求 id，`waitsOnStatus` 是它現在的 `status`。在等的需求 `done` 之後，等它的需求仍列在這裡（`waitsOnStatus: "done"`），直到負責人把它改回進行中；在等的需求被殺掉或取消時，等它的需求改列到 `attention` 的 `blocked`。不讀這個欄位的呼叫端，看到的 `attention` 跟以前一樣，只是不再包含這些不需要使用者處理的需求。
 
 ### `board`
 
@@ -309,6 +314,17 @@ pi-atrium <子指令> [參數...]
 | `evidence` | object \| null | 最近一次閘門證據：`{ at, commit, gate, reqChecks? }` |
 | `killed` | object \| null | `{ at, reason }` |
 | `rework` | integer | PR 開出後又回頭修改的次數 |
+| `blocked` | object | 選填欄位：只有 `status` 是 `blocked` 時才有，說明為什麼卡住（其他狀態沒有這個欄位，不會是 `null`；加入卡住原因之前的引擎一律沒有，這時 `blocked` 的需求當成要使用者決定）：`{ reason, needsPerson, terminal?, waitsOn?, waitsOnStatus? }`，見下表 |
+
+`blocked.reason`：
+
+| `reason` | 意思 | 其他欄位 |
+| --- | --- | --- |
+| `decision` | 要使用者決定（拆分提案、合約問題、建議殺掉…）。看板檔沒有記原因的舊需求也是這個值 | |
+| `permission` | 有 agent 卡在權限確認，要使用者去按 | `terminal`：哪個 herdr 終端 |
+| `dependency` | 只是在等同專案的另一個需求完成 | `waitsOn`：那個需求的 id；`waitsOnStatus`：它現在的 `status`（看板上找不到時沒有這個欄位） |
+
+`needsPerson` 是 `false` 只有一種情況：`dependency`，而且在等的需求還在看板上、沒有被殺掉或取消。其他情況（包含之後新增、呼叫端不認得的 `reason`）都是 `true`。`statusLabel` 會跟著寫出原因（例如 `等 add-cart（PR 階段），不需要你處理`）；沒有記原因的需求，`statusLabel` 跟以前一樣。
 
 `status` 的值：`queued`、`planning`、`plan_review`、`implementing`、`verifying`、`in_pr`、`delivered`、`blocked`、`done`、`killed`、`cancelled`。意思見 README〈需求的階段〉。
 
@@ -337,7 +353,7 @@ pi-atrium <子指令> [參數...]
 | `type` | 額外欄位 | 什麼時候 |
 | --- | --- | --- |
 | `req.created` | `title`、`kind` | 新的需求或任務 |
-| `req.status` | `from`、`to`、`note` | 需求換階段 |
+| `req.status` | `from`、`to`、`note`；選填：`reason`、`terminal`、`waitsOn` | 需求換階段。`to` 是 `blocked` 而且有記原因時，多帶 `reason`（同 Requirement 的 `blocked.reason`），`permission` 再帶 `terminal`，`dependency` 再帶 `waitsOn`；沒記原因時沒有這三個欄位。需求維持 `blocked`、只有原因改變時也會發一筆（`from`、`to` 都是 `blocked`） |
 | `req.stage` | `stage`（`{ id, name, type, who }`，流程結束時為 `null`） | 換到下一個流程關卡 |
 | `pr.opened` | `env`、`url` | PR 開好 |
 | `pr.verified` | `env` | 使用者確認某個環境驗證通過 |

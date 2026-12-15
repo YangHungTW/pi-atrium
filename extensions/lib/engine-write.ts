@@ -32,6 +32,7 @@ import { isOpen, readReq } from "./board-store.ts";
 import { appendLedger, clock, getRole, LEDGER_DIR } from "./common.ts";
 import { engineMode } from "./config.ts";
 import { FileStore } from "./flow-store.ts";
+import { releaseWaiters } from "./blocked.ts";
 import { hcSendWith } from "./herdr.ts";
 import { applyKill, killConfirm, recordKillDecision } from "./kill.ts";
 
@@ -183,6 +184,7 @@ function killOpenedHere(ask: Ask, choice: string | null): boolean {
 	recordKillDecision(r, opened.reason, choice === APPROVE);
 	if (choice !== APPROVE) return true;
 	applyKill(r, opened.reason, getRole(), (to, text) => hcSendWith(run, to, text));
+	releaseWaiters(r, getRole(), run);
 	return true;
 }
 

@@ -1,6 +1,7 @@
 /**
  * Requirement board storage: ~/.pi/board/<project>/<requirement id>.json
  * Shared by board.ts (tools), gate.ts (evidence) and metrics.ts.
+ * A blocked requirement keeps why (`blocked`: reason, terminal or waitsOn; lib/blocked.ts) until it moves on.
  *
  * Every write also records what changed (status, stage, PRs, the waiting count) as events in
  * <STATE>/events.jsonl (lib/events.ts), which `pi-atrium events` streams (docs/engine-protocol.md).
@@ -13,18 +14,20 @@ import {
 	overdueExperiment as overdueExperimentAt,
 	reqEvents as reqEventsWith,
 } from "../../packages/provenflow/src/flow/board.ts";
-import { type Requirement as CoreRequirement, isOpen, type Status } from "../../packages/provenflow/src/flow/requirement.ts";
+import { type BlockedOn, blockedOn, type Requirement as CoreRequirement, isOpen, type Status } from "../../packages/provenflow/src/flow/requirement.ts";
 import { BOARD_DIR, clock, type Role } from "./common.ts";
 import { openAsks } from "./ask-view.ts";
 import { config } from "./config.ts";
 import type { PlanApproval, PlanReview } from "./confirm-policy.ts";
 import type { Acceptance } from "./acceptance.ts";
 import { appendEvents, type NewEvent } from "./events.ts";
-import { STATUS_LABEL } from "./flow-text.ts";
+import { STATUS_LABEL, say } from "./flow-text.ts";
 
 // The requirement and what a write means live in the shared core (packages/provenflow/src/flow/);
 // the host keeps the files, the clock and its time zone, the backpressure setting and the words.
 export {
+	BLOCK_REASONS,
+	type Blocked,
 	CLOSED,
 	type Evidence,
 	ID_RE,
@@ -70,6 +73,8 @@ export function readReq(project: string, id: string): Requirement | undefined {
 
 export function writeReq(r: Requirement): void {
 	const before = readReq(r.project, r.id);
+	// the reason belongs to the blocked status: whatever moves the requirement on clears it
+	if (r.status !== "blocked") delete r.blocked;
 	mkdirSync(join(BOARD_DIR, r.project), { recursive: true, mode: 0o700 });
 	writeFileSync(reqFile(r.project, r.id), JSON.stringify(r, null, 2), { mode: 0o600 });
 	appendEvents(reqEvents(before, r, awaitingChanged(before, r) ? awaitingNow().count : undefined));
@@ -136,8 +141,19 @@ export function overdueExperiment(r: Requirement, now = clock()): number | undef
 	return overdueExperimentAt(r, (date) => daysUntil(date, now));
 }
 
+/** What a blocked requirement waits on (the one it depends on is read from the board); undefined when not blocked. */
+export function blockedNow(r: Requirement): BlockedOn | undefined {
+	return blockedOn(r, (id) => readReq(r.project, id));
+}
+
+/** The status as people read it: its label, and for a blocked requirement with a reason, whom it waits on. */
+export function statusText(r: Requirement): string {
+	const b = r.blocked ? blockedNow(r) : undefined;
+	return b ? say({ code: "status.blocked", ...b }) : STATUS_LABEL[r.status];
+}
+
 export function stageText(r: Requirement): string {
-	let t = STATUS_LABEL[r.status];
+	let t = statusText(r);
 	if (r.status === "in_pr") {
 		const parts: string[] = [];
 		for (const env of Object.keys(r.prs)) parts.push(r.verified[env] ? `${env} 已驗證` : `${env} PR 已開，等你驗證`);

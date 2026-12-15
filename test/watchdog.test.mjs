@@ -131,6 +131,19 @@ check("terminals unknown (hc ls failed): only stalls", kinds(findProblems([req()
 const waiting = ["queued", "plan_review", "in_pr", "delivered", "blocked", "done", "killed", "cancelled"].map((status) => req({ id: `r-${status}`, status, updated: ago(900) }));
 check("statuses that wait on the person or a queue: nothing", kinds(findProblems(waiting, [], NOW, OPTS, never)) === "");
 check("tasks: not watched", kinds(findProblems([req({ type: "task", updated: ago(900) })], [], NOW, OPTS, never)) === "");
+// blocked on another requirement (lib/blocked.ts): quiet while that one is open, a stall once it is closed
+const held = (over) => req({ id: "part-2", status: "blocked", blocked: { reason: "dependency", waitsOn: "part-1" }, updated: ago(900), ...over });
+const dep = (status, min) => req({ id: "part-1", status, updated: ago(min) });
+check("waits on an open requirement, however long: nothing", kinds(findProblems([held(), dep("in_pr", 900)], [], NOW, OPTS, never)) === "");
+check("waits on one that just closed: not yet", kinds(findProblems([held(), dep("done", 30)], [], NOW, OPTS, never)) === "");
+check("waits on one closed for the threshold, nothing moved: stalled", kinds(findProblems([held(), dep("done", 130)], [], NOW, OPTS, never)) === "stalled:shop/part-2");
+const heldText = findProblems([held(), dep("killed", 130)], alive, NOW, OPTS, never)[0]?.text ?? "";
+check("waits on a closed one: says which, for how long, and that it has not moved", heldText.includes("[shop] part-2「登入」") && heldText.includes("part-1 已殺掉已經 2 小時 10 分鐘") && heldText.includes("使用者決定"), heldText);
+check("closed long ago, but the waiting one moved since (its owner was told): timed from then", kinds(findProblems([held({ updated: ago(30) }), dep("done", 900)], [], NOW, OPTS, never)) === "");
+check("waits on a closed one: off with stallMinutes null", kinds(findProblems([held(), dep("done", 900)], [], NOW, { ...OPTS, stallMinutes: null }, never)) === "");
+check("waits on one in another project or not on the board: nothing", kinds(findProblems([held(), { ...dep("done", 900), project: "blog" }], [], NOW, OPTS, never)) === "");
+const others = ["decision", "permission", "weather", undefined].map((reason, i) => req({ id: `b-${i}`, status: "blocked", updated: ago(900), ...(reason ? { blocked: { reason, waitsOn: "part-1", terminal: "w-x" } } : {}) }));
+check("blocked for a decision, a permission, an unknown reason or none: as before, nothing", kinds(findProblems([...others, dep("done", 900)], [], NOW, OPTS, never)) === "");
 
 // workerFinished reads SUMMARY.md's time against the board's last change
 mkdirSync(`${T}/wt/.pi-task`, { recursive: true });

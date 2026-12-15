@@ -143,6 +143,29 @@ check("board shows tasks with their folder", d3.results[1].text.includes(`[任�
 check("metrics include delivery-to-acceptance time and task rework", d3.results[2].text.includes("任務交付到收下") && d3.results[2].text.includes("100%（1/1）"), d3.results[2].text);
 check("killing a task tells its assistant, not a project owner", task(autoId).status === "killed" && (await logged(`hc send a-${autoId} 使用者決定停止這個任務`)) && !log().includes("owner-_tasks"), log());
 
+// 3b. blocked takes a reason; a task that waits on another one is told when that one is accepted ----
+const W1 = "20261208-first";
+const W2 = "20261208-second";
+await run("dispatcher", ROOT, [call("task_start", { title: "first", brief: "b", id: W1 }), call("task_start", { title: "second", brief: "b", id: W2 })], { terminal: "t1" });
+const a2 = await run(
+	"assistant",
+	`${TASKS}/${W2}`,
+	[
+		call("task_update", { status: "blocked", note: "等第一個", reason: "dependency", waitsOn: W2 }),
+		call("task_update", { status: "blocked", note: "等第一個", reason: "dependency", waitsOn: "20261208-nothing" }),
+		call("task_update", { status: "blocked", note: "等第一個", reason: "dependency", waitsOn: W1 }),
+	],
+	{ terminal: "t6" },
+);
+check("task_update: a dependency on itself or a missing task is refused", a2.results[0].text.includes("不能等自己") && a2.results[1].text.includes("找不到"), a2.results[0].text + a2.results[1].text);
+check("task_update: the reason is kept and reported", task(W2).blocked?.waitsOn === W1 && a2.results[2].text.includes(`等 ${W1}（實作中），不需要你處理`) && (await logged(`[任務] ${W2}「second」：等 ${W1}（實作中），不需要你處理`)), a2.results[2].text);
+await run("assistant", `${TASKS}/${W1}`, [call("write", { path: "RESULT.md", content: "# first\n" }), call("task_update", { status: "delivered", note: "好了" })], { terminal: "t7" });
+const d5 = await run("dispatcher", ROOT, [call("board", { view: "attention" }), call("task_accept", { id: W1 }), call("task_accept", { id: W1 })], { terminal: "t1" });
+check("attention: the waiting task is not the person's", d5.results[0].text.includes(`在等其他需求，不需要你處理（1）`) && !d5.results[0].text.includes("卡住，需要你決定"), d5.results[0].text);
+check("accepted: the waiting task's assistant is told it can continue, once", (await logged(`hc send a-${W2} [任務] ${W2}「second」在等的 ${W1}「first」已經完成`)) && log().split(`在等的 ${W1}「first」已經完成`).length === 2 && task(W2).blocked?.told === "done", log());
+const a3 = await run("assistant", `${TASKS}/${W2}`, [call("task_update", { status: "blocked", note: "要選方案", reason: "decision" }), call("task_update", { status: "implementing", note: "繼續" })], { terminal: "t6" });
+check("task_update: decision reads as before; leaving blocked clears the reason", a3.results[0].text.includes("→ 卡住，需要你決定。") && !("blocked" in task(W2)), a3.results[0].text);
+
 // 4. outside herdr ----------------------------------------------------------------------------------
 const d4 = await run("dispatcher", ROOT, [call("task_start", { title: "local", brief: "b", id: "20261207-local-only" })]);
 check("outside herdr: task created, tells how to start the assistant", existsSync(`${TASKS}/20261207-local-only/TASK.md`) && d4.results[0].text.includes("pi-assistant"), d4.results[0].text);
