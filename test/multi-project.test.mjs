@@ -160,7 +160,8 @@ check("owner: cannot write code", o1.results[2].isError, o1.results[2].text);
 check("owner: manual git worktree add is refused (the owner has no bash)", o1.results[3].isError && !o1.active.includes("bash") && !existsSync(`${ROOT}/elsewhere`), o1.results[3].text);
 check("req_worktree: created in herdr's worktree folder, recorded", existsSync(WT) && board(id).worktree === WT && o1.results[4].text.includes("origin/main"), o1.results[4].text);
 check("req_worktree: on branch req/<id>, no upstream to main", sh("git rev-parse --abbrev-ref HEAD", WT).trim() === `req/${id}` && !sh("git branch -vv", WT).includes("[origin/main"), sh("git branch -vv", WT));
-check("req_worktree: opens a Herdr App space for it", log(APPLOG).includes(`herdr-app do space.new --folder ${WT}`), log(APPLOG));
+// herdr.worktreeSpace defaults to "click": no space until the requirement is clicked in the Agents tree ("auto" below)
+check("req_worktree: opens no Herdr App space by default, says how to open one", !log(APPLOG).includes("space.new") && o1.results[4].text.includes("Agents 樹") && o1.results[4].text.includes(`space.new --folder ${WT}`), log(APPLOG) + o1.results[4].text);
 check("req_worktree: .pi-task excluded from git", readFileSync(`${SHOP}/.git/info/exclude`, "utf8").includes(".pi-task/"));
 check("open_pr: prod before staging is refused", o1.results[5].text.includes("還不能開 prod PR：staging"), o1.results[5].text);
 check("open_pr: staging asks gate approval then PR approval", o1.dialogs[0]?.title.includes("閘門") && o1.dialogs[1]?.title.includes("開 staging PR") && o1.dialogs[1]?.message.includes("+30 / -0"), JSON.stringify(o1.dialogs));
@@ -172,6 +173,7 @@ check("owner: cannot mark done before prod PR", o1.results[8].text.includes("pro
 check("owner: cannot verify environments itself", o1.results[9].isError, o1.results[9].text);
 
 // 3. too-large PR, lockfiles excluded -------------------------------------------------
+process.env.PI_ATRIUM_HERDR_WORKTREE_SPACE = "auto";
 const o2 = await run(
 	"owner",
 	SHOP,
@@ -194,6 +196,8 @@ const o2 = await run(
 	],
 	{ answers: [false], terminal: "t2" },
 );
+delete process.env.PI_ATRIUM_HERDR_WORKTREE_SPACE;
+check("req_worktree: herdr.worktreeSpace auto opens a Herdr App space for it", log(APPLOG).includes(`herdr-app do space.new --folder ${WT2}`) && o2.results[2].text.includes("已在 Herdr App 開好 space"), log(APPLOG) + o2.results[2].text);
 check("req_worktree: calling again returns the existing one", o2.results[3].text.includes("已經存在") && o2.results[3].text.includes(WT2), o2.results[3].text);
 check("open_pr: lockfile lines not counted (gets to approval)", o2.dialogs[0]?.message.includes("+2 / -0，1 個檔案"), JSON.stringify(o2.dialogs[0]) + o2.results[4]?.text);
 check("open_pr: denied PR is not pushed", o2.results[4].text.includes("沒有核准開 PR") && !sh("git branch -a", `${T}/remotes/shop.git`).includes("20261204-big"), o2.results[4].text);

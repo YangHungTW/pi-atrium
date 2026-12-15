@@ -7,7 +7,8 @@
  *     "worktrees": null,                                         null: herdr's worktree folder
  *     "tasksRoot": "~/pi-tasks",
  *     "adminZones": [],                                          extra folders the admin may change
- *     "herdr": { "layout": null },
+ *     "herdr": { "layout": null, "worktreeSpace": "click" },   worktreeSpace "auto": req_worktree opens a Herdr App space;
+ *                                                                "click": not until the requirement is clicked in the Agents tree
  *     "watchdog": {                                              the dispatcher's watch on running requirements (lib/watchdog.ts)
  *       "stallMinutes": 120,         a requirement being worked on whose board has not changed this long is reported; null: off
  *       "goneMinutes": 10            an owner or worker whose herdr terminal is gone this long after the last board change is reported
@@ -68,6 +69,8 @@ export interface AtriumConfig {
 	herdr: {
 		/** Herdr App layout to show when the dispatcher starts. null: leave the window as it is. */
 		layout: string | null;
+		/** "click": req_worktree opens no space (the atrium layout's Agents tree opens it on a click); "auto": it opens one. */
+		worktreeSpace: WorktreeSpace;
 	};
 	/** The dispatcher's watch on requirements being worked on (lib/watchdog.ts). */
 	watchdog: {
@@ -115,6 +118,9 @@ export interface AtriumConfig {
 	allowWrite: string[];
 }
 
+export const WORKTREE_SPACE = ["click", "auto"] as const;
+export type WorktreeSpace = (typeof WORKTREE_SPACE)[number];
+
 export const DOUBLE_CONFIRM = ["prod", "all"] as const;
 export type DoubleConfirm = (typeof DOUBLE_CONFIRM)[number];
 
@@ -135,6 +141,7 @@ export const ENV_VARS = {
 	tasksRoot: "PI_ATRIUM_TASKS_ROOT",
 	adminZones: "PI_ATRIUM_ADMIN_ZONES",
 	"herdr.layout": "PI_ATRIUM_HERDR_LAYOUT",
+	"herdr.worktreeSpace": "PI_ATRIUM_HERDR_WORKTREE_SPACE",
 	"watchdog.stallMinutes": "PI_ATRIUM_STALL_MINUTES",
 	"watchdog.goneMinutes": "PI_ATRIUM_GONE_MINUTES",
 	"gate.reuseMinutes": "PI_ATRIUM_GATE_REUSE_MINUTES",
@@ -214,7 +221,7 @@ export function defaults(env: Env = process.env): AtriumConfig {
 		worktrees: null,
 		tasksRoot: dataPath(undefined, "tasks", join(homedir(), "pi-tasks"), env),
 		adminZones: [],
-		herdr: { layout: null },
+		herdr: { layout: null, worktreeSpace: "click" },
 		watchdog: { stallMinutes: 120, goneMinutes: 10 },
 		gate: { reuseMinutes: 60 },
 		confirm: { gateCmdsWithPlan: true, autoStagingPr: true, doubleConfirm: "prod" },
@@ -273,6 +280,7 @@ type Fields = {
 	tasksRoot?: string;
 	adminZones?: string[];
 	layout?: string | null;
+	worktreeSpace?: WorktreeSpace;
 	stallMinutes?: number | null;
 	goneMinutes?: number;
 	reuseMinutes?: number | null;
@@ -289,7 +297,7 @@ type Fields = {
 const FIELDS: Record<string, readonly string[]> = {
 	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "watchdog", "gate", "confirm", "shellEnv", "sandbox", "allowCommands", "allowWrite"],
 	backpressure: ["maxAwaiting", "remindAt"],
-	herdr: ["layout"],
+	herdr: ["layout", "worktreeSpace"],
 	watchdog: ["stallMinutes", "goneMinutes"],
 	gate: ["reuseMinutes"],
 	confirm: ["gateCmdsWithPlan", "autoStagingPr", "doubleConfirm"],
@@ -354,6 +362,10 @@ function parseFile(raw: unknown): Fields | { error: string } {
 		if (h.layout !== undefined) {
 			if (h.layout !== null && !isLayoutName(h.layout)) return { error: "herdr.layout 要是 layout 名稱（英數、. _ -），或 null" };
 			out.layout = h.layout as string | null;
+		}
+		if (h.worktreeSpace !== undefined) {
+			if (!isWorktreeSpace(h.worktreeSpace)) return { error: `herdr.worktreeSpace 要是 ${WORKTREE_SPACE.map((v) => `"${v}"`).join(" 或 ")}` };
+			out.worktreeSpace = h.worktreeSpace;
 		}
 	}
 	if (raw.watchdog !== undefined) {
@@ -482,6 +494,11 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 		if (isLayoutName(layout)) out.layout = layout;
 		else errors.push(`${ENV_VARS["herdr.layout"]}=${layout} 不對：要是 layout 名稱（英數、. _ -）`);
 	}
+	const space = get(ENV_VARS["herdr.worktreeSpace"]);
+	if (space !== undefined) {
+		if (isWorktreeSpace(space)) out.worktreeSpace = space;
+		else errors.push(`${ENV_VARS["herdr.worktreeSpace"]}=${space} 不對：要是 ${WORKTREE_SPACE.join(" 或 ")}`);
+	}
 	const stall = get(ENV_VARS["watchdog.stallMinutes"]);
 	if (stall !== undefined) {
 		if (stall === "none") out.stallMinutes = null;
@@ -541,6 +558,7 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.tasksRoot !== undefined) c.tasksRoot = resolve(expandHome(p.tasksRoot));
 	if (p.adminZones !== undefined) c.adminZones = p.adminZones.map((x) => resolve(homedir(), expandHome(x)));
 	if (p.layout !== undefined) c.herdr.layout = p.layout;
+	if (p.worktreeSpace !== undefined) c.herdr.worktreeSpace = p.worktreeSpace;
 	if (p.stallMinutes !== undefined) c.watchdog.stallMinutes = p.stallMinutes;
 	if (p.goneMinutes !== undefined) c.watchdog.goneMinutes = p.goneMinutes;
 	if (p.reuseMinutes !== undefined) c.gate.reuseMinutes = p.reuseMinutes;
@@ -552,6 +570,10 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.denyRead !== undefined) c.sandbox.denyRead = p.denyRead.map((x) => resolve(expandHome(x)));
 	if (p.allowCommands !== undefined) c.allowCommands = p.allowCommands;
 	if (p.allowWrite !== undefined) c.allowWrite = p.allowWrite.map((x) => resolve(expandHome(x)));
+}
+
+function isWorktreeSpace(v: unknown): v is WorktreeSpace {
+	return (WORKTREE_SPACE as readonly unknown[]).includes(v);
 }
 
 function isDoubleConfirm(v: unknown): v is DoubleConfirm {

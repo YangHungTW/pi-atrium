@@ -89,7 +89,7 @@ const empty = loadConfig({ ...fileEnv, PI_ATRIUM_MAX_AWAITING: "", PI_ATRIUM_PRO
 check("env: empty variables count as not set (file wins)", empty.config.backpressure.maxAwaiting === 5 && show(empty.config.projectsRoot) === show(f.config.projectsRoot), show(empty));
 const envOnly = loadConfig({ PI_ATRIUM_CONFIG: `${T}/missing.json`, PI_ATRIUM_MAX_AWAITING: "2" });
 check("env beats defaults when there is no file", envOnly.config.backpressure.maxAwaiting === 2 && envOnly.config.backpressure.remindAt === 1, show(envOnly));
-check("every field has an environment variable", Object.keys(ENV_VARS).length === 16 && Object.values(ENV_VARS).every((v) => v.startsWith("PI_ATRIUM_")));
+check("every field has an environment variable", Object.keys(ENV_VARS).length === 17 && Object.values(ENV_VARS).every((v) => v.startsWith("PI_ATRIUM_")));
 
 // allowCommands: the global list of commands the permission gate does not ask about (file only)
 check("no file: allowCommands is an empty list", show(none.config.allowCommands) === "[]", show(none.config));
@@ -140,6 +140,16 @@ check(
 	badEnv.error?.includes("PI_ATRIUM_MAX_AWAITING=lots") && badEnv.config.backpressure.maxAwaiting === 5 && badEnv.config.herdr.layout === "main",
 	show(badEnv),
 );
+// herdr.worktreeSpace: "click" by default (the Agents tree opens a requirement's space); "auto": req_worktree opens it
+check("no file: herdr.worktreeSpace is click", none.config.herdr.worktreeSpace === "click", show(none.config));
+const autoSpace = loadConfig(withFile({ herdr: { worktreeSpace: "auto" } }));
+check("file: herdr.worktreeSpace auto", autoSpace.error === undefined && autoSpace.config.herdr.worktreeSpace === "auto" && autoSpace.config.herdr.layout === null, show(autoSpace));
+const badSpace = loadConfig(withFile({ herdr: { layout: "office", worktreeSpace: "always" } }));
+check("file: wrong herdr.worktreeSpace refused, whole file left out", badSpace.error?.includes("herdr.worktreeSpace") && badSpace.config.herdr.worktreeSpace === "click" && badSpace.config.herdr.layout === null, show(badSpace));
+const envSpace = loadConfig({ ...withFile({ herdr: { worktreeSpace: "click" } }), PI_ATRIUM_HERDR_WORKTREE_SPACE: "auto" });
+check("env beats file: herdr.worktreeSpace", envSpace.error === undefined && envSpace.config.herdr.worktreeSpace === "auto", show(envSpace));
+const badEnvSpace = loadConfig({ ...withFile({ herdr: { worktreeSpace: "auto" } }), PI_ATRIUM_HERDR_WORKTREE_SPACE: "yes" });
+check("wrong PI_ATRIUM_HERDR_WORKTREE_SPACE: reported, the file's value kept", badEnvSpace.error?.includes("PI_ATRIUM_HERDR_WORKTREE_SPACE=yes") && badEnvSpace.config.herdr.worktreeSpace === "auto", show(badEnvSpace));
 check("defaults() is a fresh copy each time", defaults() !== defaults() && defaults().backpressure !== defaults().backpressure && defaults().confirm !== defaults().confirm);
 
 // 4b. confirm: fewer confirms by default, each setting can go back to its old value -----------------

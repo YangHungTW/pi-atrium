@@ -1,12 +1,13 @@
 // Agents in the left sidebar (part "agents"), grouped the way pi-atrium works: the dispatcher, then each project with
 // its owner and, under each requirement, the agents working on it (實作, 審查, 驗收); everything else under 「其他」.
 // pi-atrium names its terminals by role (owner-<project>, w-/r-/v-<requirement>), and `pi-atrium status` gives the
-// requirements' titles. A click goes to the agent's terminal. The accent marks only what needs you.
+// requirements' titles and worktrees. A click goes to the agent's terminal; on a requirement, to its worktree's space
+// (opened then, not when the worktree is made; its chevron folds). The accent marks only what needs you.
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, checking, exec, home, panes, props, readTextFile, run, settings, spaces, terminals, watchFolder, window } from "herdr";
-import { agentTree, dispatcherAddress, groupAgents } from "./lib.js";
+import { agentTree, dispatcherAddress, groupAgents, reqSpaceAction } from "./lib.js";
 import { groupRule } from "./ui.js";
 
 const WORD = { blocked: "需要你", working: "工作中", done: "完成", idle: "" };
@@ -50,6 +51,13 @@ function goTo(address) {
 	if (space && !space.active) run("space.select", { id: space.id });
 	run("tab.select", { id: pane.tab });
 	run("pane.focus", { terminal: address });
+}
+
+/** A requirement's title: its worktree's space, selected if open, else opened (lib.js reqSpaceAction). */
+function openReq(r, v, cx) {
+	const act = reqSpaceAction(spaces(), panes(), r.worktree);
+	if (!act) return toggle(v, r.key, cx);
+	run(act.command, act.args);
 }
 
 function toggle(v, key, cx) {
@@ -134,15 +142,21 @@ function treeRow(t, v, r, mono, others) {
 		.cursor_pointer()
 		.when(Boolean(a?.focused), (el) => el.bg(t.selected))
 		.hover((s) => s.bg(t.hover))
-		.on_click((_e, cx) => (branch ? toggle(v, r.key, cx) : goTo(a.address)))
+		.on_click((_e, cx) => (r.kind === "req" ? openReq(r, v, cx) : branch ? toggle(v, r.key, cx) : goTo(a.address)))
 		.when(r.guide.length > 0, (el) => el.child(guideEl(t, r.guide)))
 		.when(branch, (el) =>
 			el.child(
 				div()
+					.id(`tc-${r.key}`)
 					.w(14)
 					.flex_none()
 					.text_size(9)
 					.text_color(t.dim)
+					.on_click((_e, cx) => {
+						// the chevron only folds; the row's own click (a requirement's space) stays out of it
+						cx.stop_propagation();
+						toggle(v, r.key, cx);
+					})
 					.child(r.open ? "▼" : "▶"),
 			),
 		)

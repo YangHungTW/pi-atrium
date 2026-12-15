@@ -611,12 +611,13 @@ export default function board(pi: ExtensionAPI) {
 			writeReq(r);
 			appendLedger({ type: "worktree", project: r.project, id: r.id, path, from: start });
 
-			// show it in Herdr App: an unnamed space nests under its repo (best effort). Waited for until
-			// herdr-app ends (or the call is aborted), not a fixed time: on a busy Mac its start alone can take
-			// longer than any fixed limit, and a space made after we stopped waiting would go unreported. The
-			// worktree is on the board already, whatever happens here.
-			let space = "";
-			if (process.env.HC_TERMINAL_ID) {
+			// herdr.worktreeSpace "auto": show it in Herdr App: an unnamed space nests under its repo (best effort).
+			// Waited for until herdr-app ends (or the call is aborted), not a fixed time: on a busy Mac its start alone
+			// can take longer than any fixed limit, and a space made after we stopped waiting would go unreported. The
+			// worktree is on the board already, whatever happens here. "click" (the default): no space until the
+			// person clicks the requirement in the atrium layout's Agents tree, or opens one in Herdr App.
+			let space = `\n沒有自動開 Herdr App 的 space：要看時在 Agents 樹點這個需求，或在 Herdr App 開（herdr-app do space.new --folder ${path}）`;
+			if (config().herdr.worktreeSpace === "auto" && process.env.HC_TERMINAL_ID) {
 				const s = await exec("herdr-app", ["do", "space.new", "--folder", path], signal ? { signal } : {}).catch(() => undefined);
 				space = s && s.code === 0 && !s.killed ? "，已在 Herdr App 開好 space" : "";
 			}

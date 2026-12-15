@@ -38,8 +38,8 @@ if (!process.env.BASELINE_MODE) {
 }
 const MODE = process.env.BASELINE_MODE;
 if (!MODES.includes(MODE)) throw new Error(`BASELINE_MODE=${MODE}: use ${MODES.join(" or ")}`);
-/** The 3 confirm settings at their old values. */
-const LEGACY_CONFIRM = { confirm: { gateCmdsWithPlan: false, autoStagingPr: false, doubleConfirm: "all" } };
+/** The 3 confirm settings at their old values, and req_worktree opening a Herdr App space as it did (herdr.worktreeSpace). */
+const LEGACY_CONFIRM = { confirm: { gateCmdsWithPlan: false, autoStagingPr: false, doubleConfirm: "all" }, herdr: { worktreeSpace: "auto" } };
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;

@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-	activeByProject, agentTree, askText, groupAgents, isAgentName, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
+	activeByProject, agentTree, askText, groupAgents, reqSpaceAction, within, worktreeSpace, isAgentName, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
 } from "../herdr-mods/atrium/lib.js";
 
 const LAYOUT = readFileSync(fileURLToPath(new URL("../herdr-layouts/pi-atrium.json", import.meta.url)), "utf8");
@@ -232,4 +232,75 @@ test("agentTree: NERDTree-style rows, guides, folding", () => {
 	const folded = agentTree(g, new Set(["p:shop"]));
 	assert.deepEqual(folded.map((r) => r.label ?? r.agent.address), ["總管", "shop", "其他", null].filter((x) => x !== null).concat(["t7"]));
 	assert.deepEqual(folded[1].members.map((a) => a.address), ["t2", "t3", "t4", "t5"]);
+});
+
+test("groupAgents: an open requirement with a worktree is listed with nobody on it; without one, or finished, it is not", () => {
+	const names = new Map([["t2", "owner-shop"], ["t3", "w-r1"], ["t5", "r-r4"]]);
+	const agents = [...names.keys()].map((address) => ({ address, status: "idle" }));
+	const reqs = [
+		{ project: "shop", id: "r1", title: "First", open: true, worktree: "/wt/shop/req-r1" },
+		{ project: "shop", id: "r2", title: "Idle with worktree", open: true, worktree: "/wt/shop/req-r2" },
+		{ project: "shop", id: "r3", title: "No worktree yet", open: true, worktree: null },
+		{ project: "shop", id: "r4", title: "Done, reviewer still on it", open: false, worktree: "/wt/shop/req-r4" },
+		{ project: "shop", id: "r5", title: "Done, nobody on it", open: false, worktree: "/wt/shop/req-r5" },
+		{ project: "blog", id: "b1", title: "Blog, no owner running", open: true, worktree: "/wt/blog/req-b1" },
+	];
+	const g = groupAgents({ agents, names, reqs });
+	assert.deepEqual(g.projects.map((p) => [p.project, p.owner?.address ?? null, p.reqs.map((r) => [r.id, r.open, r.worktree, r.members.length])]), [
+		["blog", null, [["b1", true, "/wt/blog/req-b1", 0]]],
+		["shop", "t2", [["r1", true, "/wt/shop/req-r1", 1], ["r2", true, "/wt/shop/req-r2", 0], ["r4", false, null, 1]]],
+	]);
+	const rows = agentTree(g);
+	assert.deepEqual(rows.map((r) => `${r.guide}${r.label ?? r.agent.address}${r.kind === "req" ? ` [${r.worktree}]` : ""}`), [
+		"blog",
+		"└─ Blog, no owner running [/wt/blog/req-b1]",
+		"shop",
+		"├─ 負責人",
+		"├─ First [/wt/shop/req-r1]",
+		"│  └─ 實作",
+		"├─ Idle with worktree [/wt/shop/req-r2]",
+		"└─ Done, reviewer still on it [null]",
+		"   └─ 審查",
+	]);
+	// once it is done and nobody is on it, it leaves the tree
+	const done = groupAgents({ agents: [], names: new Map(), reqs: [{ ...reqs[1], open: false }] });
+	assert.equal(done.projects.length, 0);
+});
+
+test("within: the folder itself or inside it, not a sibling whose name starts the same", () => {
+	assert.equal(within("/wt/shop/req-a", "/wt/shop/req-a"), true);
+	assert.equal(within("/wt/shop/req-a/", "/wt/shop/req-a"), true);
+	assert.equal(within("/wt/shop/req-a/src/lib", "/wt/shop/req-a/"), true);
+	assert.equal(within("/wt/shop/req-ab", "/wt/shop/req-a"), false);
+	assert.equal(within("/wt/shop", "/wt/shop/req-a"), false);
+	assert.equal(within(null, "/wt/shop/req-a"), false);
+	assert.equal(within("/wt/shop/req-a", ""), false);
+});
+
+test("worktreeSpace / reqSpaceAction: select the space open on the worktree, else open one there", () => {
+	const WT = "/wt/shop/req-a";
+	const space = (id, folder, tabs = [], machine = null) => ({ id, folder, machine, active: false, tabs: tabs.map((t) => ({ id: t })) });
+	const pane = (tab, cwd, terminal = `term-${tab}`) => ({ pane: `p-${tab}`, terminal, tab, cwd });
+	// none: a new unnamed space on the worktree
+	assert.equal(worktreeSpace([space("s1", "/proj/shop", ["tab1"])], [pane("tab1", "/proj/shop")], WT), null);
+	assert.deepEqual(reqSpaceAction([space("s1", "/proj/shop", ["tab1"])], [pane("tab1", "/proj/shop")], WT), { command: "space.new", args: { folder: WT } });
+	assert.deepEqual(reqSpaceAction([], [], WT), { command: "space.new", args: { folder: WT } });
+	// one whose folder is the worktree
+	assert.deepEqual(reqSpaceAction([space("s1", "/proj/shop"), space("s2", WT)], [], WT), { command: "space.select", args: { id: "s2" } });
+	// a folder in a subfolder of it
+	assert.deepEqual(reqSpaceAction([space("s3", `${WT}/app/models`)], [], WT), { command: "space.select", args: { id: "s3" } });
+	// a space opened elsewhere whose terminal is now in the worktree
+	assert.deepEqual(reqSpaceAction([space("s1", "/proj/shop", ["tab1"]), space("s4", "", ["tab4", "tab5"])], [pane("tab1", "/proj/shop"), pane("tab5", `${WT}/test`)], WT), {
+		command: "space.select",
+		args: { id: "s4" },
+	});
+	// another worktree whose name starts with this one's is not it
+	assert.deepEqual(reqSpaceAction([space("s5", `${WT}-2`, ["tab6"])], [pane("tab6", `${WT}-2/src`)], WT), { command: "space.new", args: { folder: WT } });
+	// a mod pane (no terminal) or a space on another machine does not count
+	assert.deepEqual(reqSpaceAction([space("s6", "/x", ["tab7"])], [{ pane: "p7", terminal: null, mod: "atrium", tab: "tab7", cwd: WT }], WT), { command: "space.new", args: { folder: WT } });
+	assert.deepEqual(reqSpaceAction([space("s8", WT, [], "build-box")], [], WT), { command: "space.new", args: { folder: WT } });
+	// the folder match wins over a terminal that wandered in
+	assert.deepEqual(reqSpaceAction([space("s9", "/x", ["tab9"]), space("s10", WT)], [pane("tab9", WT)], WT), { command: "space.select", args: { id: "s10" } });
+	// no worktree: nothing to open (the click folds)
+	assert.equal(reqSpaceAction([space("s2", WT)], [], null), null);
 });
