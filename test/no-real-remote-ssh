@@ -1,0 +1,8 @@
+#!/bin/sh
+# git's ssh in the tests (GIT_SSH_COMMAND, set by test/no-real-remote.mjs): only a test's own fake ssh, a GIT_SSH
+# program inside the test folder (PIKIT_TEST_SSH_DIR), is run; anything else stops here, before any connection.
+case "${GIT_SSH:-}" in
+"${PIKIT_TEST_SSH_DIR:-/nonexistent}"/*) case "$GIT_SSH" in */../*) ;; *) exec "$GIT_SSH" "$@" ;; esac ;;
+esac
+echo "test/no-real-remote-ssh: no ssh in the tests ($*)" >&2
+exit 255

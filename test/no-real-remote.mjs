@@ -4,9 +4,10 @@
 //
 // Loaded by every test that runs git or a pi session (imported first thing, or through exec-ready.mjs) and by
 // every node process test/run.sh starts (NODE_OPTIONS), so one test file run with plain node is guarded too:
-// - git uses local paths and file:// only (GIT_ALLOW_PROTOCOL=file; for a process that gets no environment from
-//   here, protocol.allow in the test HOME's .gitconfig): https, ssh and git@host:… fail before any connection.
-//   A push to a bare repo a test made goes through.
+// - git uses local paths and file:// (GIT_ALLOW_PROTOCOL; for a process that gets no environment from here,
+//   protocol.allow in the test HOME's .gitconfig): https and the rest fail before any connection. ssh (also
+//   git@host:…) runs test/no-real-remote-ssh, which only hands on to a test's own fake ssh in PIKIT_TEST_TMP
+//   (sandbox.test.mjs's GIT_SSH attack). A push to a bare repo a test made goes through.
 // - git looks for a repo no higher than the folders holding PIKIT_TEST_TMP and PIKIT_TEST_HOME
 //   (GIT_CEILING_DIRECTORIES), so a test folder that is no repo never finds the checkout around it.
 // - every child process gets both, also one started with an environment of its own: the bash tool hands on only
@@ -74,25 +75,30 @@ export function cwdProblem(cwd, e = env) {
 }
 
 const CEILINGS = areaProblem() ? [] : [env.PIKIT_TEST_TMP, env.PIKIT_TEST_HOME].map((d) => real(dirname(d)));
+// ssh goes through no-real-remote-ssh, which runs only a test's own fake ssh (a GIT_SSH program in PIKIT_TEST_TMP)
+const SSH = { GIT_SSH_COMMAND: join(dirname(SELF), "no-real-remote-ssh"), ...(areaProblem() ? {} : { PIKIT_TEST_SSH_DIR: real(env.PIKIT_TEST_TMP) }) };
 /** `e` with git kept to local remotes and below the test folders. */
 export function guarded(e) {
 	const have = (e.GIT_CEILING_DIRECTORIES ?? "").split(":").filter(Boolean);
 	const ceilings = [...have, ...CEILINGS.filter((c) => !have.includes(c))];
-	return { ...e, GIT_ALLOW_PROTOCOL: "file", ...(ceilings.length ? { GIT_CEILING_DIRECTORIES: ceilings.join(":") } : {}) };
+	return { ...e, GIT_ALLOW_PROTOCOL: "file:ssh", ...SSH, ...(ceilings.length ? { GIT_CEILING_DIRECTORIES: ceilings.join(":") } : {}) };
 }
 
 if (!childProcess.__noRealRemote) {
 	Object.assign(env, guarded(env));
 	// node processes started from here load this too, also when a test is run with plain node
 	if (!(env.NODE_OPTIONS ?? "").includes(SELF)) env.NODE_OPTIONS = `${env.NODE_OPTIONS ? `${env.NODE_OPTIONS} ` : ""}--import=${SELF}`;
-	// an environment given to a child process gets the same; a pi session tool's command runs inside PIKIT_TEST_TMP
+	// an environment given to a child process gets the same; a command the model runs with a pi tool (called
+	// right from pi's core/tools, not a person's `!` command through bash-executor) runs inside PIKIT_TEST_TMP
 	const TOOLS = `${sep}pi-coding-agent${sep}dist${sep}core${sep}tools${sep}`;
+	const BANG = `${sep}pi-coding-agent${sep}dist${sep}core${sep}bash-executor.js`;
 	for (const name of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) {
 		const fn = childProcess[name];
 		childProcess[name] = function (...args) {
 			const i = args.findIndex((a, n) => n > 0 && a && typeof a === "object" && !Array.isArray(a));
 			if (i > 0 && args[i].env) args[i] = { ...args[i], env: guarded(args[i].env) };
-			if (new Error().stack?.includes(TOOLS)) {
+			const frames = (new Error().stack ?? "").split("\n");
+			if (frames[2]?.includes(TOOLS) && !frames.some((f) => f.includes(BANG))) {
 				const why = cwdProblem(String((i > 0 && args[i].cwd) || process.cwd()));
 				if (why) stop(why);
 			}

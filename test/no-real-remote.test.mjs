@@ -32,13 +32,13 @@ const show = (x) => JSON.stringify(x);
 
 // 1. this process: git env set; its children get it whatever environment they are given
 check(
-	"this process: GIT_ALLOW_PROTOCOL=file, the folder holding PIKIT_TEST_TMP a ceiling, the guard in NODE_OPTIONS",
-	process.env.GIT_ALLOW_PROTOCOL === "file" && (process.env.GIT_CEILING_DIRECTORIES ?? "").split(":").includes(realpathSync(dirname(process.env.PIKIT_TEST_TMP))) &&
+	"this process: GIT_ALLOW_PROTOCOL=file:ssh, ssh through no-real-remote-ssh, the folder holding PIKIT_TEST_TMP a ceiling, the guard in NODE_OPTIONS",
+	process.env.GIT_ALLOW_PROTOCOL === "file:ssh" && process.env.GIT_SSH_COMMAND === join(ROOT, "test/no-real-remote-ssh") && (process.env.GIT_CEILING_DIRECTORIES ?? "").split(":").includes(realpathSync(dirname(process.env.PIKIT_TEST_TMP))) &&
 		process.env.NODE_OPTIONS.includes(`--import=${GUARD}`),
 	show([process.env.GIT_ALLOW_PROTOCOL, process.env.GIT_CEILING_DIRECTORIES, process.env.NODE_OPTIONS]),
 );
 const given = spawnSync("sh", ["-c", 'echo "$GIT_ALLOW_PROTOCOL"'], { env: { PATH: process.env.PATH }, encoding: "utf8" }).stdout.trim();
-check("a child given an environment of its own gets GIT_ALLOW_PROTOCOL=file too", given === "file", given);
+check("a child given an environment of its own gets GIT_ALLOW_PROTOCOL too", given === "file:ssh", given);
 
 // 2. the incident's layout: an outer repo (origin on "GitHub"), the test folders inside it
 const B = realpathSync(process.env.PIKIT_TEST_TMP) + "/no-real-remote";
@@ -71,8 +71,7 @@ const node = (args, env = childEnv) => {
 };
 writeFileSync(
 	`${B}/child.mjs`,
-	`delete process.env.GIT_ALLOW_PROTOCOL;
-delete process.env.GIT_CEILING_DIRECTORIES;
+	`for (const k of ["GIT_ALLOW_PROTOCOL", "GIT_CEILING_DIRECTORIES", "GIT_SSH_COMMAND", "PIKIT_TEST_SSH_DIR"]) delete process.env[k];
 await import(${show(GUARD)});
 const [mode, cwd, command] = process.argv.slice(2);
 if (mode === "git") {
@@ -106,7 +105,7 @@ const child = (mode, cwd, command) => {
 		return r;
 	}
 };
-const NOT_ALLOWED = (t) => new RegExp(`transport '${t}' not allowed`);
+const NOT_ALLOWED = (t) => (t === "ssh" ? /no-real-remote-ssh: no ssh in the tests/ : new RegExp(`transport '${t}' not allowed`));
 
 // 3. git run directly in a child
 const inPlain = child("git", PLAIN, "git rev-parse --show-toplevel; git push origin HEAD");
@@ -118,6 +117,11 @@ for (const [url, t] of [["origin", "https"], ["git@github.invalid:acme/shop.git"
 const local = child("git", SHOP, `git push -q local HEAD:refs/heads/by-path && git push -q file://${BARE} HEAD:refs/heads/by-url`);
 check("plain node: a push to the test's own bare repo (path and file://) goes through", local.code === 0 && refs().includes("refs/heads/by-path") && refs().includes("refs/heads/by-url"), show([local, refs()]));
 check("nothing reached a remote branch named out", !refs().includes("refs/heads/out"), refs());
+writeFileSync(`${WORK}/fakessh`, '#!/bin/sh\nfor a; do last="$a"; done\nexec /bin/sh -c "$last"\n', { mode: 0o755 });
+const viaFake = child("git", SHOP, `GIT_SSH=${WORK}/fakessh git push -q ssh://x${BARE} HEAD:refs/heads/by-fake-ssh`);
+check("plain node: ssh through the test's own fake ssh (GIT_SSH in PIKIT_TEST_TMP) goes through", viaFake.code === 0 && refs().includes("refs/heads/by-fake-ssh"), show(viaFake));
+const outside = child("git", SHOP, `GIT_SSH=${WORK}/../fakessh git push -q ssh://x${BARE} HEAD:refs/heads/out`);
+check("plain node: a GIT_SSH that leaves PIKIT_TEST_TMP (..) is not run", outside.code !== 0 && NOT_ALLOWED("ssh").test(outside.out), show(outside));
 
 // 4. a pi session's bash tool: no pi-atrium (no permission gate, as in the incident), then with the bash tool's environment list
 const s1 = child("session", SHOP, "git push origin HEAD 2>&1; git push -q local HEAD:refs/heads/from-session 2>&1; echo pushed=$?");
