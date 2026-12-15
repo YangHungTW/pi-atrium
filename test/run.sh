@@ -193,6 +193,8 @@ install_and_check() {
     fail=1
   fi
 
+  # (atrium.json here has "allowWrite": [] so --yes leaves it alone, as allowCommands does below; install-awrite
+  # tests allowWrite itself, an upgrade included)
   # the old automatic limit: '3' is turned off with a notice, any other value stays,
   # atrium.json is created once; later installs only add a missing allowCommands, every other setting stays
   printf '%-16s ' "install-migrate"
@@ -204,7 +206,7 @@ install_and_check() {
   done
   printf "export PI_ATRIUM_PROVIDER=''\nexport PI_ATRIUM_PROJECTS_ROOT='%s'\nexport PI_ATRIUM_MAX_AWAITING='3'\n" "$PIKIT_TEST_TMP/old-projects" >"$O/.pi/atrium.env"
   printf "export PI_ATRIUM_PROVIDER=''\nexport PI_ATRIUM_PROJECTS_ROOT='%s'\nexport PI_ATRIUM_MAX_AWAITING='4'\n" "$PIKIT_TEST_TMP/old-projects" >"$K/.pi/atrium.env"
-  echo '{ "backpressure": { "maxAwaiting": 5 } }' >"$O/.pi/atrium.json"
+  echo '{ "backpressure": { "maxAwaiting": 5 }, "allowWrite": [] }' >"$O/.pi/atrium.json"
   cp "$O/.pi/atrium.json" "$WORK/atrium.json.before"
   # install_in HOME [--reconfigure]
   install_in() { env -u PI_ATRIUM_MAX_AWAITING -u PI_ATRIUM_CONFIG HOME="$1" PATH="$1/shim:$PATH" bash ./install.sh --yes --skip-herdr ${2:+"$2"}; }
@@ -240,7 +242,7 @@ install_and_check() {
   mkdir -p "$E/.pi" "$E/shim"
   ln -s "$ROOT/node_modules/.bin/pi" "$E/shim/pi"
   printf "export PI_ATRIUM_PROVIDER=''\nexport PI_ATRIUM_PROJECTS_ROOT='%s'\n" "$PIKIT_TEST_TMP/old-projects" >"$E/.pi/atrium.env"
-  echo '{ "allowCommands": [] }' >"$E/.pi/atrium.json"
+  echo '{ "allowCommands": [], "allowWrite": [] }' >"$E/.pi/atrium.json"
   cp "$E/.pi/atrium.json" "$WORK/allow-before.json"
   if "$NODE_BIN" -e '
       const fs = require("fs"); const crypto = require("crypto"); const [cfg, approvals, defaults] = process.argv.slice(1);
@@ -259,6 +261,77 @@ install_and_check() {
     echo "FAILED"
     cat "$WORK/allow.log" >&2 2>/dev/null || true
     cat "$PIKIT_TEST_HOME/.pi/atrium.json" "$E/.pi/atrium.json" >&2
+    fail=1
+  fi
+
+  # allowWrite: an interactive install (answers from a file, PI_ATRIUM_TTY) offers ~/pi-tasks, ~/.herdr and ~/.pi;
+  # Enter writes them and records that list as approved, more can be added, "n" drops them (an empty list when
+  # nothing else is typed). --yes writes the defaults, approved, too (the test HOME is installed that way). A list
+  # already there (even an empty one) stays on the next install, --yes included; an older atrium.json without one
+  # gets the defaults from --yes, its other settings kept (upgrade). With no terminal to answer from
+  # (PI_ATRIUM_TTY names no file) and no --yes, nothing is written or approved.
+  printf '%-16s ' "install-awrite"
+  # aw_home NAME: a home with atrium.env and no atrium.json
+  aw_home() {
+    mkdir -p "$WORK/aw-$1/.pi" "$WORK/aw-$1/shim"
+    ln -sfn "$ROOT/node_modules/.bin/pi" "$WORK/aw-$1/shim/pi"
+    printf "export PI_ATRIUM_PROVIDER=''\nexport PI_ATRIUM_PROJECTS_ROOT='%s'\n" "$PIKIT_TEST_TMP/old-projects" >"$WORK/aw-$1/.pi/atrium.env"
+  }
+  # aw_install NAME LOG ANSWER-FILE [ARGS]: install.sh in that home, answers from that file
+  aw_install() {
+    env -u PI_ATRIUM_CONFIG HOME="$WORK/aw-$1" PATH="$WORK/aw-$1/shim:$PATH" PI_ATRIUM_TTY="$3" \
+      bash ./install.sh --skip-herdr ${4:+"$4"} >"$WORK/$2.log" 2>&1
+  }
+  # aw_has HOME EXPECTED-JSON: allowWrite in its atrium.json is that, and that list is approved
+  aw_has() {
+    HOME="$1" "$NODE_BIN" -e '
+      const fs = require("fs"); const path = require("path"); const crypto = require("crypto"); const os = require("os");
+      const [cfg, approvals, want] = process.argv.slice(1);
+      const list = JSON.parse(fs.readFileSync(cfg, "utf8")).allowWrite;
+      const resolved = list.map((f) => path.resolve(f.startsWith("~/") ? path.join(os.homedir(), f.slice(1)) : f));
+      const fp = crypto.createHash("sha256").update(JSON.stringify(resolved)).digest("hex");
+      process.exit(JSON.stringify(list) === want && JSON.parse(fs.readFileSync(approvals, "utf8"))[`${cfg}#allowWrite`] === fp ? 0 : 1)' \
+      "$1/.pi/atrium.json" "$1/.pi/atrium-state/allow-approvals.json" "$2"
+  }
+  # aw_case NAME ANSWERS EXPECTED-JSON: a new home installed interactively with these answers
+  aw_case() {
+    aw_home "$1"
+    printf '%b' "$2" >"$WORK/aw-$1.answers"
+    aw_install "$1" "aw-$1" "$WORK/aw-$1.answers" && aw_has "$WORK/aw-$1" "$3"
+  }
+  # aw_same NAME LOG ARGS...: install again (no answers given), atrium.json unchanged, no question asked
+  aw_same() {
+    local n="$1" log="$2"
+    shift 2
+    cp "$WORK/aw-$n/.pi/atrium.json" "$WORK/aw-$n.before" \
+      && aw_install "$n" "$log" "$WORK/aw-enter.answers" "$@" \
+      && cmp -s "$WORK/aw-$n/.pi/atrium.json" "$WORK/aw-$n.before" \
+      && grep -q "沿用 .* 的 allowWrite" "$WORK/$log.log" && ! grep -q "用這些預設嗎" "$WORK/$log.log"
+  }
+  AWD='"~/pi-tasks","~/.herdr","~/.pi"'
+  if aw_has "$PIKIT_TEST_HOME" "[$AWD]" && grep -q -- "--yes：免確認寫入的資料夾用預設 ~/pi-tasks、~/.herdr、~/.pi" "$WORK/install.log" \
+    && aw_case enter '\n' "[$AWD]" \
+    && grep -q "預設：~/pi-tasks、~/.herdr、~/.pi" "$WORK/aw-enter.log" \
+    && grep -q "^    .*~/.pi/agent 的全域規則" "$WORK/aw-enter.log" && grep -q "確認紀錄（flow/）、機密檔照舊受保護" "$WORK/aw-enter.log" \
+    && aw_case more '\n~/notes\nrelative\n~/.pi\n' "[$AWD,\"~/notes\"]" \
+    && aw_case none 'n\n' '[]' \
+    && aw_case own 'n\n~/notes\n' '["~/notes"]' \
+    && aw_same own aw-own-again && grep -q "allowWrite（1 個資料夾）" "$WORK/aw-own-again.log" \
+    && aw_same none aw-none-yes --yes && grep -q "allowWrite（0 個資料夾）" "$WORK/aw-none-yes.log" \
+    && aw_home upgrade && echo '{ "backpressure": { "maxAwaiting": 5 }, "allowCommands": ["make"] }' >"$WORK/aw-upgrade/.pi/atrium.json" \
+    && aw_install upgrade aw-upgrade "$WORK/aw-no-such-file" --yes && aw_has "$WORK/aw-upgrade" "[$AWD]" \
+    && "$NODE_BIN" -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+      process.exit(c.backpressure.maxAwaiting === 5 && JSON.stringify(c.allowCommands) === "[\"make\"]" ? 0 : 1)' "$WORK/aw-upgrade/.pi/atrium.json" \
+    && aw_home notty && aw_install notty aw-notty "$WORK/aw-no-such-file" \
+    && grep -q "沒有終端可以回答，沒有設定.*--reconfigure.*--yes" "$WORK/aw-notty.log" && ! grep -q "用這些預設嗎" "$WORK/aw-notty.log" \
+    && "$NODE_BIN" -e 'process.exit(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).allowWrite === undefined ? 0 : 1)' \
+      "$WORK/aw-notty/.pi/atrium.json" \
+    && ! grep -q "allowWrite" "$WORK/aw-notty/.pi/atrium-state/allow-approvals.json"; then
+    echo "ok"
+  else
+    echo "FAILED"
+    cat "$WORK"/aw-*.log >&2 2>/dev/null || true
+    cat "$PIKIT_TEST_HOME/.pi/atrium.json" "$WORK"/aw-*/.pi/atrium.json >&2 2>/dev/null || true
     fail=1
   fi
 

@@ -2,6 +2,7 @@
 // The installer's questions about allowWrite (atrium.json): folders outside the project that the write and edit tools
 // change without asking. install.sh asks; this checks and writes.
 //
+//   defaults                         prints the folders the installer offers, one per line (DEFAULT_FOLDERS)
 //   check <folder>                   exit 0: usable (prints where it resolves, and whether it exists); 1: why not
 //   has <atrium.json>                prints "set N" (the key is there, N folders), "unset" or "unreadable"
 //   write <atrium.json> <state> <folder>...
@@ -16,6 +17,11 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+
+/** What install.sh offers, Enter keeps: the task folders, herdr's worktrees, and all of ~/.pi (pi's global rules and
+ * settings in ~/.pi/agent, atrium.json). pi-atrium's own files, the board, memory and secrets stay protected
+ * (extensions/permission-gate.ts checks them before allowWrite). */
+export const DEFAULT_FOLDERS = ["~/pi-tasks", "~/.herdr", "~/.pi"];
 
 const expandHome = (p) => (p === "~" || p.startsWith("~/") ? join(homedir(), p.slice(1)) : p);
 
@@ -40,7 +46,9 @@ function readConfig(file) {
 }
 
 const [cmd, ...args] = process.argv.slice(2);
-if (cmd === "check") {
+if (cmd === "defaults") {
+	for (const f of DEFAULT_FOLDERS) console.log(f);
+} else if (cmd === "check") {
 	const why = folderProblem(args[0]);
 	if (why) {
 		console.log(why);
@@ -79,6 +87,6 @@ if (cmd === "check") {
 	writeFileSync(approvals, JSON.stringify(all, null, 2), { mode: 0o600 });
 	console.log(`written ${folders.length}`);
 } else {
-	console.error("usage: allow-write-setup.mjs check <folder> | has <atrium.json> | write <atrium.json> <state> <folder>...");
+	console.error("usage: allow-write-setup.mjs defaults | check <folder> | has <atrium.json> | write <atrium.json> <state> <folder>...");
 	process.exit(2);
 }
