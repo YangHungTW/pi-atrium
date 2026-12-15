@@ -6,7 +6,7 @@
  * Checks: run from a requirement's worktree (the board's, on its req/<id> branch), every item of the definition
  * of done answered once, a pass item has evidence, the verdict matches the items, no uncommitted changes to
  * tracked files (the pass is for a commit). Then it records r.acceptance at HEAD, writes .pi-task/VERIFY.md and
- * tells the requirement's owner; when that fails or there is no owner, the dispatcher (kept in the outbox until it runs).
+ * tells the requirement's owner (r.owner, else owner-<project>); when both fail, the outbox (lib/herdr.ts reportToOwnerWith).
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,7 +15,7 @@ import { Type } from "typebox";
 import { appendLedger, clock, getRole, realPath, TASK_DIR } from "./lib/common.ts";
 import { listReqs, writeReq } from "./lib/board-store.ts";
 import { checkoutOf } from "./lib/main-checkout.ts";
-import { reportToDispatcher, reportToDispatcherWith } from "./lib/herdr.ts";
+import { reportToOwnerWith } from "./lib/herdr.ts";
 import { type AcceptanceItem, ownerMessage, recordAcceptance, renderVerifyMd, reportError, type Verdict } from "./lib/acceptance.ts";
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });
@@ -73,9 +73,9 @@ export default function verifyTools(pi: ExtensionAPI) {
 			}
 			appendLedger({ type: "acceptance", project: r.project, id: r.id, verdict: a.verdict, round: a.round, commit: a.commit, failed: a.items.filter((i) => !i.pass).map((i) => i.done) });
 			const msg = ownerMessage(r, a, file);
-			// report-always-back: to the owner; when that send fails, or there is no owner, it is kept in the outbox
-			// for the dispatcher (lib/outbox.ts), which passes it on
-			const sent = r.owner ? reportToDispatcherWith((cmd, args, opts) => pi.exec(cmd, args, opts), msg, r.owner) : reportToDispatcher(pi, msg);
+			// report-always-back: to the owner the board has, else owner-<project> (the owner now, after a hand-over);
+			// when neither takes it, kept in the outbox, sent to owner-<project> again, then the dispatcher (lib/outbox.ts)
+			const sent = reportToOwnerWith((cmd, args, opts) => pi.exec(cmd, args, opts), r, msg);
 			return text(`已記錄驗收：${a.verdict === "pass" ? "通過" : "沒過"}（第 ${a.round} 輪，commit ${a.commit.slice(0, 12)}），寫在 ${file}。${sent}`);
 		},
 	});

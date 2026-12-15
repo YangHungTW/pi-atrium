@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { appendLedger, getRole, STATE_DIR } from "./common.ts";
+import { appendLedger, getRole, ownerOf, STATE_DIR } from "./common.ts";
 import { engineMode } from "./config.ts";
 import { queueReport } from "./outbox.ts";
 
@@ -42,10 +42,10 @@ export function hcSendWith(exec: Exec, to: string | undefined, text: string): st
  * Like hcSend, but when `hc send` fails or there is nobody to send to (its terminal is gone), the message is
  * kept in the outbox, so the dispatcher learns of it within a minute and can hand the work over again.
  */
-export function sendOrKeepWith(exec: Exec, to: string | undefined, text: string): string {
+export function sendOrKeepWith(exec: Exec, to: string | undefined, text: string, forOwner?: { project: string; req: string }): string {
 	const keep = !engineMode() && getRole() !== "solo";
 	const failed = () => {
-		if (keep) queueReport({ ...(to ? { to } : {}), text: `（沒送到${to ? ` ${to}` : "負責人"}，它的終端可能不在了）${text}`, why: "send-failed" });
+		if (keep) queueReport({ ...(to ? { to } : {}), text: `（沒送到${to ? ` ${to}` : "負責人"}，它的終端可能不在了）${text}`, why: "send-failed", ...forOwner });
 	};
 	if (!to) {
 		failed();
@@ -62,6 +62,31 @@ export function sendOrKeepWith(exec: Exec, to: string | undefined, text: string)
 			failed();
 		});
 	return `已通知 ${to}`;
+}
+
+/**
+ * A report for a requirement's owner (verify_report). To the terminal the board has (r.owner); when that send
+ * fails, or there is none, to owner-<project>, the project's owner now (it may have taken over); when that fails
+ * too, kept in the outbox with the project and requirement, which sends it to owner-<project> again before
+ * the dispatcher gets it (lib/outbox.ts redeliverToOwners). Returns what to tell the caller.
+ */
+export function reportToOwnerWith(exec: Exec, r: { project: string; id: string; owner?: string }, text: string): string {
+	const keep = !engineMode() && getRole() !== "solo";
+	const me = process.env.HC_TERMINAL_ID;
+	if (r.owner && r.owner === me) return "";
+	const name = ownerOf(r.project);
+	const tries = [...new Set([r.owner, name])].filter((to): to is string => !!to && to !== me);
+	if (!tries.length) return "";
+	const send = (to: string) =>
+		exec("hc", ["send", to, text], { timeout: 90_000 }).then(
+			(res) => (appendLedger({ type: "report", to, ok: res.code === 0, text: text.slice(0, 200) }), res.code === 0),
+			() => (appendLedger({ type: "report", to, ok: false, text: text.slice(0, 200) }), false),
+		);
+	void (async () => {
+		for (const to of tries) if (await send(to)) return;
+		if (keep) queueReport({ to: r.owner ?? name, text, why: "send-failed", project: r.project, req: r.id });
+	})();
+	return `已回報給 ${tries[0]}${tries.length > 1 ? `（送不到時改送 ${tries[1]}）` : ""}`;
 }
 
 /**

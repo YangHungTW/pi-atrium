@@ -8,10 +8,13 @@
  *
  * takeOutbox renames the file first, then reads it: a report appended meanwhile starts a new file and is
  * taken next time, never lost or taken twice.
+ *
+ * A report meant for a project's owner (project and req set: lib/herdr.ts reportToOwnerWith) is first sent again
+ * to owner-<project>, the owner now (redeliverToOwners); only when that fails too does the dispatcher get it.
  */
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { appendLedger, clock, STATE_DIR } from "./common.ts";
+import { appendLedger, clock, ownerOf, STATE_DIR } from "./common.ts";
 
 export const OUTBOX_FILE = process.env.PI_ATRIUM_OUTBOX ?? join(STATE_DIR, "outbox.jsonl");
 
@@ -24,6 +27,11 @@ export interface OutboxEntry {
 	why: "no-dispatcher" | "send-failed";
 	/** Who wrote it: the sender's herdr terminal, when it runs in herdr. */
 	from?: string;
+	/** Meant for this project's owner (with `req`, the requirement): sent again to owner-<project> first (redeliverToOwners). */
+	project?: string;
+	req?: string;
+	/** Set by redeliverToOwners: sending it again to the project's owner failed too. */
+	redelivery?: "failed";
 }
 
 /** Keep a report for the dispatcher. Never throws: a report that cannot be kept is logged to the ledger. */
@@ -84,6 +92,46 @@ export function takeOutbox(file = OUTBOX_FILE): OutboxEntry[] {
 	return out.sort((a, b) => a.ts.localeCompare(b.ts));
 }
 
+type Exec = (cmd: string, args: string[], opts: { timeout: number }) => Promise<{ code: number }>;
+
+/**
+ * The taken reports meant for a project's owner (project and req set) are sent again, to owner-<project>
+ * (the owner now, whoever took over). Sent: dropped here, in the ledger (report-redelivered). Not sent: kept,
+ * marked, for the dispatcher (outboxMessage), so each is given to it once. Every other report is kept as it is.
+ * One failure for a project is enough for its other reports in this round.
+ */
+export async function redeliverToOwners(entries: OutboxEntry[], exec: Exec): Promise<OutboxEntry[]> {
+	const left: OutboxEntry[] = [];
+	const down = new Set<string>();
+	for (const e of entries) {
+		if (!e.project || !e.req) {
+			left.push(e);
+			continue;
+		}
+		const to = ownerOf(e.project);
+		let ok = false;
+		if (!down.has(to)) {
+			try {
+				ok = (await exec("hc", ["send", to, `（這則稍早沒送到，現在補上）${e.text}`], { timeout: 30_000 })).code === 0;
+			} catch {}
+			appendLedger({ type: "report-redelivered", project: e.project, id: e.req, to, ok, text: e.text.slice(0, 200) });
+		}
+		if (ok) continue;
+		down.add(to);
+		left.push({ ...e, redelivery: "failed" });
+	}
+	return left;
+}
+
+/** One kept report as the dispatcher reads it: one meant for a project's owner says whose it was and where it goes now. */
+function outboxLine(e: OutboxEntry): string {
+	if (!e.project || !e.req) return `- ${e.ts}　${e.text}`;
+	const to = ownerOf(e.project);
+	const failed = e.redelivery === "failed" ? "，自動重送也失敗" : "";
+	const was = e.to ? `（原收件人 ${e.to}）` : "";
+	return `- ${e.ts}　原本要給 ${e.project} 的負責人（需求 ${e.req}）${failed}${was}。請轉給 ${to}（負責人不在就用 owner_dispatch 交給它）：${e.text}`;
+}
+
 /** At most this many kept reports go into one message (the newest); the board has the rest's outcome. */
 export const OUTBOX_SHOWN = 20;
 
@@ -91,7 +139,7 @@ export const OUTBOX_SHOWN = 20;
 export function outboxMessage(entries: OutboxEntry[], max = OUTBOX_SHOWN): string {
 	if (!entries.length) return "";
 	const shown = entries.slice(-max);
-	const lines = shown.map((e) => `- ${e.ts}　${e.text}`);
+	const lines = shown.map(outboxLine);
 	if (entries.length > shown.length) lines.unshift(`- （還有 ${entries.length - shown.length} 則更早的回報沒列出，在 ledger 裡 type 為 report-queued；需要時用 board 看最新狀態）`);
 	return [
 		`<atrium-outbox count="${entries.length}">`,

@@ -317,7 +317,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 結果一律回到總管，負責人沒回報時也一樣：
 
-- **回報送不到時先存起來**：負責人和助理給總管的回報（`req_update` 等）用 `hc send` 送出；總管沒在跑、終端不見了或 `hc send` 失敗時，回報存進 `atrium-state/outbox.jsonl`，總管在跑時每分鐘取一次，用 `<atrium-outbox>` 補給自己再轉告你（`extensions/lib/outbox.ts`）。引擎模式照舊經由 `events.jsonl`，不存。
+- **回報送不到時先存起來**：負責人和助理給總管的回報（`req_update` 等）用 `hc send` 送出；總管沒在跑、終端不見了或 `hc send` 失敗時，回報存進 `atrium-state/outbox.jsonl`，總管在跑時每分鐘取一次，用 `<atrium-outbox>` 補給自己再轉告你（`extensions/lib/outbox.ts`）。引擎模式照舊經由 `events.jsonl`，不存。給專案負責人的回報（驗收結果、等的需求結束了）先送看板記錄的負責人終端，送不到改送 `owner-<專案>`；都送不到才存，存的時候記下專案和需求，總管取出時系統先自動重送給 `owner-<專案>`，還是失敗才交給總管，並寫明原本是給哪個專案、哪個需求的負責人。負責人換人接手後，它一用 `req_update`、`req_define`、`worker_start` 等工具操作需求，看板的 owner 就改成它的終端。
 - **看門狗**：總管每分鐘看一次進行中的需求（`extensions/lib/watchdog.ts`）。負責人的終端不見了、實作中的 worker 終端不見了又沒交 SUMMARY.md，或看板太久沒變化，就用 `<atrium-watchdog>` 告訴總管；卡住的需求只有一種會報：在等另一個需求（`dependency`）、那個需求已經結束，卻還是太久沒動（還在等的時候不報；等你決定或等權限的也不報）。發現之後，總管轉告你並建議下一步（重新 `owner_dispatch`、請負責人 `worker_start`、問負責人）。每個問題只報一次，看板有變化後才會再報；看板本身不會被改。門檻見上表的 `watchdog`。
 
 ### 驗收
@@ -749,6 +749,7 @@ npm run lint:sh    # 需要 shellcheck
 | `rules` | 64 條危險指令會被攔、43 條一般開發指令不會被誤攔；`git push` 的 74 種寫法（`git -C x push`、`xargs git push`、`bash -c "git push"`、`echo git push \| sh`、`git submodule foreach git push`、`git rebase -x 'git push'`、`git -c core.pager="git push" log`、`GIT_EDITOR="git push origin" git commit`…）會跳確認；只是提到 push 的，舊規則命中的（`echo git push`）照舊問，舊規則不命中的 51 條（`git status`、`git stash push`、`git log --grep push`、`git commit -m "fix git push"`…）不問；4 種已知會多問的寫法確實會問；舊規則會問的新規則都會問，沒有例外（365 條語料，含 Leo 三次驗收的所有寫法）；34 種包裝模板 × 50 個程式名的組合，舊規則命中的都會問；確認紀錄 `flow/` 在 `PI_ATRIUM_DATA`、`PI_ATRIUM_FLOW` 和兩者都設定時，用 shell 寫入（`rm`、`mv`、`cp`、`tee`、`>`）會跳確認，讀取不會 |
 | `blocked` | 卡住的原因（`extensions/lib/blocked.ts`）：`decision`、`permission`（附 terminal）、`dependency`（附需求 id）記在看板、顯示在看板和回報、離開 blocked 就清掉；沒有原因的舊看板檔和不認得的原因都當成要你處理；等不存在的需求、等自己、互相等待、等已經結束的需求都拒絕；`/status` 和引擎的 `attention` 只列要你處理的，在等其他需求的另外列在 `onHold`（附等的需求和它的階段），等驗證的數量和 `awaiting` 不算卡住的需求；引擎的 `blocked`、`onHold` 和 `req.status` 的 `reason` 有沒有都通過 schema；等的需求完成時通知負責人一次（負責人自己關的寫在工具結果，送不到存 outbox），被殺掉或取消時通知負責人和總管、等它的需求改列成要你處理 |
 | `watchdog` | 結果一律回到總管：回報送不到（沒有總管、`hc send` 失敗或沒執行）時存進 outbox，送到了、送給自己、引擎模式、solo 不存；outbox 依時間取出、只取一次、上次沒讀完的也取、最多列 20 則；看門狗找出負責人終端不見、worker 終端不見且沒交 SUMMARY.md、看板太久沒變化，剛變化的不報、等使用者或排隊的狀態不報、`hc ls` 失敗時只看卡住；在等另一個需求的需求，那個需求還沒結束時不報、結束後超過門檻沒動才報，等決定或等權限的不報；每個問題只報一次、看板變了或問題消失再出現才再報；`watchdog` 設定的預設、設定檔、環境變數與錯誤 |
+| `owner-handover` | 負責人換人：負責人的工具把看板 owner 改成呼叫者的終端（不在 herdr、不是負責人、無專案任務都不改）；驗收結果先送看板的 owner，送不到改送 `owner-<專案>`，都送不到才存 outbox 並記下專案、需求和原收件人；總管每輪先重送 `owner-<專案>`，成功就不交給總管，失敗只交一次並寫明原本給誰；舊格式項目照舊顯示 |
 | `skills-install` | 開發用 skill 的安裝：沒有的才裝、已經存在而且不是上次裝的那份不碰（包括 symlink 和檔案）、上次裝的沒改過才更新、你改過的保留並從紀錄拿掉；不再附帶的 skill 沒改過才移除；`@WEBWRIGHT_PYTHON@` 只在 .md 裡替換；移除只動紀錄裡、內容沒變的；CLI 參數錯誤回 2 |
 | `test-changes` | 測試被放寬：在臨時 git repo 上，刪掉測試、拿掉斷言、加 skip 的分支會被標出來並寫進 PR 說明；只加測試的不會；沒動到測試的什麼都不說；哪些路徑算測試 |
 | `gate-reuse` | 閘門結果的沿用：同一個 commit、同樣指令、乾淨的工作目錄才沿用；commit 不同、閘門或檢查指令改了、工作目錄有 staged / 未 staged / 未追蹤的變更、髒目錄上通過的結果、另一個 worktree、太舊、上次沒過、`force`、關掉沿用，都會真的跑；沿用不寫證據，ledger 記成 `gate-reuse`；`gate.reuseMinutes` 的設定檔和環境變數 |
