@@ -7,6 +7,7 @@
  *   (extensions/dispatch.ts). The owner has no bash either: read tools, `write` inside .pi-task/ only, and
  *   worker_start / reviewer_start / verifier_start, which start them in the requirement's worktree. Reviewer
  *   and verifier: no edit, `write` inside .pi-task/ only; the verifier records its acceptance with verify_report.
+ *   Worker and reviewer report to the requirement's owner with owner_report (extensions/report.ts).
  * - Worker, reviewer and verifier start only in a requirement's worktree (not a main checkout, on its req/<id> branch,
  *   as the board has it). Anywhere else: nothing they are asked reaches the model, every tool is refused.
  * - Dispatcher and owner: herdr reports (`<hc from=...>`) that arrive while busy are
@@ -50,6 +51,7 @@ const ATRIUM_TOOLS = [
 	"reviewer_start",
 	"verifier_start",
 	"verify_report",
+	"owner_report",
 ];
 
 /** pi's own tools that only read: all the dispatcher has besides the dispatch tools. */
@@ -99,8 +101,8 @@ const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean
 		noWrite: false,
 		readOnly: true,
 	},
-	worker: { kit: ["memory_read", "run_gate"], noEdit: false, noWrite: false },
-	reviewer: { kit: ["memory_read", "run_gate"], noEdit: true, noWrite: false },
+	worker: { kit: ["memory_read", "run_gate", "owner_report"], noEdit: false, noWrite: false },
+	reviewer: { kit: ["memory_read", "run_gate", "owner_report"], noEdit: true, noWrite: false },
 	verifier: { kit: ["memory_read", "run_gate", "verify_report"], noEdit: true, noWrite: false },
 	assistant: { kit: ["task_update"], noEdit: false, noWrite: false },
 	admin: { kit: ["task_update"], noEdit: false, noWrite: false },

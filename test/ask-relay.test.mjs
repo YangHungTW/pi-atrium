@@ -160,7 +160,7 @@ a4.resolve(false);
 await a4.done;
 
 // 7. a slash command of the dispatcher only, and no tool anywhere (R1, R7) ---------------------------------------------
-const TOOLS = "projects_list board req_update req_define req_worktree open_pr req_verify req_kill stage_done req_realign stage_approve owner_dispatch agent_send worker_start reviewer_start verifier_start terminals run_gate impossible memory_read memory_propose metrics bash task_start task_update task_accept verify_report".split(" ");
+const TOOLS = "projects_list board req_update req_define req_worktree open_pr req_verify req_kill stage_done req_realign stage_approve owner_dispatch agent_send worker_start reviewer_start verifier_start terminals run_gate impossible memory_read memory_propose metrics bash task_start task_update task_accept verify_report owner_report".split(" ");
 /** Every extension loaded as pi loads them (extensions/*.ts), in one pi with this environment: what it registered. */
 function registered(env) {
 	const res = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module"], {

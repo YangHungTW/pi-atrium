@@ -34,4 +34,4 @@
 ## 給記憶的建議
 ```
 
-最後用 `hc send` 回報給負責人：一行結論加 REVIEW.md 的絕對路徑。不要開其他 agent。
+最後用 `owner_report`（kind=done）回報給負責人：一行結論加 REVIEW.md 的絕對路徑。有問題要先問負責人也用 `owner_report`（kind=question）。它會送到這個需求現在的負責人（負責人換過人也收得到），不要用 `hc send` 送到任務訊息 `reach` 的地址。不要開其他 agent。
