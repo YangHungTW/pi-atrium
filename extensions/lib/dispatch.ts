@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { ID_RE, type Requirement, readReq, writeReq } from "./board-store.ts";
 import { appendLedger, clock, getRole, ownerOf, projectRoots, STATE_DIR, slug, TASKS_PROJECT, TASKS_ROOT } from "./common.ts";
 import { newId, renderTaskMd, taskRequirement } from "./task-brief.ts";
+import { type HcExec, type HcResult, sendOrStart, StartError } from "./restart.ts";
 
 export class DispatchError extends Error {
 	readonly kind: "usage" | "not_found" | "io";
@@ -182,30 +183,38 @@ export function projectPath(project: string): string | undefined {
  * engine mode on its command line: hc's server, not this process, is its parent.
  */
 async function tellOrStart(name: string, cwd: string, launcher: string, message: string): Promise<OwnerError | undefined> {
-	const sent = await hc(["send", name, message]);
-	if (sent.ok) return undefined;
 	const env = Object.entries(process.env)
 		.filter(([k, v]) => v !== undefined && (k.startsWith("PI_ATRIUM_") || k === "HOME") && k !== "PI_ATRIUM_ENGINE" && k !== "PI_ATRIUM_ROLE")
 		.map(([k, v]) => `${k}=${v}`)
 		.sort();
-	const run = await hc(["run", "--json", "--bg", "--outlive-parent", "--no-parent", "--name", name, "--cwd", cwd, "--", "env", "PI_ATRIUM_ENGINE=1", ...env, join(BIN, launcher), message]);
-	return run.ok ? undefined : run.error;
+	const run = (m: string) => ["run", "--json", "--bg", "--outlive-parent", "--no-parent", "--name", name, "--cwd", cwd, "--", "env", "PI_ATRIUM_ENGINE=1", ...env, join(BIN, launcher), m];
+	try {
+		await sendOrStart(hc, { name, cwd, message, run, first: "send" });
+		return undefined;
+	} catch (e) {
+		if (!(e instanceof StartError) || !e.result) throw e;
+		return ownerError(e.result);
+	}
 }
 
-/** One hc command; its error as hc reports it ({"error":{"kind","message"}} on stderr). */
-function hc(args: string[]): Promise<{ ok: true } | { ok: false; error: OwnerError }> {
-	return new Promise((done) =>
-		execFile("hc", args, { timeout: 60_000 }, (e, _stdout, stderr) => {
-			if (!e) return done({ ok: true });
-			const code = (e as NodeJS.ErrnoException).code;
-			if (code === "ENOENT") return done({ ok: false, error: { kind: "unavailable", message: "找不到 hc（herdr-core）", retryable: true } });
-			if (e.killed) return done({ ok: false, error: { kind: "unavailable", message: "hc 沒有回應", retryable: true } });
-			let reported: { kind?: string; message?: string } | undefined;
-			try {
-				reported = (JSON.parse(String(stderr).trim().split("\n").at(-1) ?? "") as { error?: { kind?: string; message?: string } }).error;
-			} catch {}
-			const kind = reported?.kind ?? "spawn_failed";
-			done({ ok: false, error: { kind, message: reported?.message ?? (String(stderr).trim() || e.message), retryable: !FINAL.has(kind) } });
+/** hc's error as it reports it ({"error":{"kind","message"}} on stderr); not there or not answering: unavailable. */
+function ownerError(r: HcResult): OwnerError {
+	let reported: { kind?: string; message?: string } | undefined;
+	try {
+		reported = (JSON.parse(r.stderr.trim().split("\n").at(-1) ?? "") as { error?: { kind?: string; message?: string } }).error;
+	} catch {}
+	const kind = reported?.kind ?? "spawn_failed";
+	return { kind, message: reported?.message ?? (r.stderr.trim() || r.error || ""), retryable: !FINAL.has(kind) };
+}
+
+/** One hc command, as pi.exec reports it; hc not there or not answering: code 127 and hc's error shape (unavailable) on stderr. */
+const hc: HcExec = (args, timeout = 60_000) =>
+	new Promise((done) =>
+		execFile("hc", args, { timeout }, (e, stdout, stderr) => {
+			if (!e) return done({ code: 0, stdout: String(stdout), stderr: String(stderr) });
+			const gone = (message: string) => done({ code: 127, stdout: "", stderr: JSON.stringify({ error: { kind: "unavailable", message } }), killed: !!e.killed });
+			if ((e as NodeJS.ErrnoException).code === "ENOENT") return gone("找不到 hc（herdr-core）");
+			if (e.killed) return gone("hc 沒有回應");
+			done({ code: typeof e.code === "number" ? e.code : 1, stdout: String(stdout), stderr: String(stderr), error: e.message });
 		}),
 	);
-}

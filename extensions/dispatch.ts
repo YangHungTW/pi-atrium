@@ -16,12 +16,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { basename, join } from "node:path";
-import { agentName, appendLedger, clock, getRole, officePrefix, ownerOf, realPath, slug, TASK_DIR } from "./lib/common.ts";
+import { agentName, appendLedger, clock, getRole, officePrefix, ownerOf, slug, TASK_DIR } from "./lib/common.ts";
 import { readReq, writeReq } from "./lib/board-store.ts";
 import { loadProject } from "./lib/project.ts";
 import { projectPath } from "./lib/dispatch.ts";
 import { checkoutOf } from "./lib/main-checkout.ts";
 import { testChangesIn, testNote } from "./lib/test-changes.ts";
+import { type Agent, hcError, sendOrStart, StartError, unreachable } from "./lib/restart.ts";
 
 /** Why a dispatch did not happen. */
 export type DispatchFailure = "not_in_herdr" | "unknown_project" | "name_conflict" | "start_failed";
@@ -37,21 +38,16 @@ class Failed extends Error {
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });
 
-/** hc's own error ({"error":{"kind","message"}} on stderr), or what it printed. */
-function hcError(r: { stdout: string; stderr: string }): { kind?: string; message: string } {
-	const out = r.stderr.trim() || r.stdout.trim();
-	try {
-		const e = (JSON.parse(out.split("\n").at(-1) ?? "") as { error?: { kind?: string; message?: string } }).error;
-		if (e) return { kind: e.kind, message: e.message ?? out };
-	} catch {}
-	return { message: out };
-}
-
 export default function dispatchTools(pi: ExtensionAPI) {
 	const hc = (args: string[], timeout = 60_000) => pi.exec("hc", args, { timeout });
-	/** hc missing or its server not answering: herdr is not running here. */
-	const unreachable = (r: { code: number; stderr: string; killed: boolean }) => r.killed || /ENOENT/.test(r.stderr) || r.code === 127;
 	const notInHerdr = (detail: string) => new Failed("not_in_herdr", `herdr 沒有在跑，或總管不在 herdr 裡（${detail}）。請使用者在 Herdr App 開分頁執行 pi-dispatcher。`);
+
+	/** sendOrStart (lib/restart.ts), its failures as this file's: the dispatcher is told not to do the work itself. */
+	const reach = (a: Agent) =>
+		sendOrStart(hc, a).catch((e) => {
+			if (!(e instanceof StartError)) throw e;
+			throw e.kind === "not_in_herdr" ? notInHerdr(e.message) : new Failed(e.kind, e.message);
+		});
 
 	pi.registerTool({
 		name: "owner_dispatch",
@@ -72,33 +68,17 @@ export default function dispatchTools(pi: ExtensionAPI) {
 				if (!path) throw new Failed("unknown_project", `找不到專案 ${p.project}（專案根目錄底下的 git repo）。用 projects_list 看有哪些專案；不屬於任何專案的事用 task_start。`);
 				if (!process.env.HC_TERMINAL_ID) throw notInHerdr("沒有 HC_TERMINAL_ID");
 				const name = ownerOf(project);
-				const got = await hc(["get", name], 30_000);
-				if (got.code === 0) {
-					let cwd: string | undefined;
-					try {
-						cwd = (JSON.parse(got.stdout) as { cwd?: string }).cwd;
-					} catch {}
-					if (!cwd || realPath(cwd) !== realPath(path)) {
-						throw new Failed("name_conflict", `herdr 裡已經有 ${name}，但它在 ${cwd ?? "（不明）"}，不是 ${path}。請使用者確認那是什麼，再決定要不要關掉它。`);
-					}
-					const sent = await hc(["send", name, request]);
-					if (sent.code !== 0) {
-						if (unreachable(sent)) throw notInHerdr(hcError(sent).message);
-						throw new Failed("start_failed", `送不到 ${name}：${hcError(sent).message}`);
-					}
-					record(true, { to: name, action: "sent" });
-					return text(`已把需求送給 ${project} 的負責人 ${name}（它已經在跑）。`);
-				}
-				const err = hcError(got);
-				if (unreachable(got) || err.kind !== "not_found") throw notInHerdr(err.message);
-				const run = await hc(["run", "--bg", "--outlive-parent", "--name", name, "--cwd", path, "pi-owner", request]);
-				if (run.code !== 0) {
-					const e = hcError(run);
-					if (unreachable(run)) throw notInHerdr(e.message);
-					if (/conflict|exists|taken|duplicate/i.test(`${e.kind ?? ""} ${e.message}`)) throw new Failed("name_conflict", `${name} 這個名稱已經被用了：${e.message}`);
-					throw new Failed("start_failed", `啟動 ${name} 失敗：${e.message}`);
-				}
-				record(true, { to: name, action: "started" });
+				const got = await reach({
+					name,
+					cwd: path,
+					message: request,
+					send: request,
+					run: (m) => ["run", "--bg", "--outlive-parent", "--name", name, "--cwd", path, "pi-owner", m],
+					taken: true,
+					elsewhere: "請使用者確認那是什麼，再決定要不要關掉它。",
+				});
+				record(true, { to: name, action: got.action });
+				if (got.action === "sent") return text(`已把需求送給 ${project} 的負責人 ${name}（它已經在跑）。`);
 				return text(`已在 ${path} 啟動 ${project} 的負責人 ${name}，需求已交給它。它會經由 <hc from="…"> 回報。`);
 			} catch (e) {
 				if (e instanceof Failed) record(false, { error: e.message.split("\n")[0] });
@@ -166,25 +146,11 @@ export default function dispatchTools(pi: ExtensionAPI) {
 		const record = (ok: boolean, extra: Record<string, unknown>) => appendLedger({ type: "dispatch", by: getRole(), project, id, to: name, ok, ...extra });
 		try {
 			if (!process.env.HC_TERMINAL_ID) throw notInHerdr("沒有 HC_TERMINAL_ID");
-			const got = await hc(["get", name], 30_000);
-			if (got.code === 0) {
-				let at: string | undefined;
-				try {
-					at = (JSON.parse(got.stdout) as { cwd?: string }).cwd;
-				} catch {}
-				if (!at || realPath(at) !== realPath(r.worktree)) throw new Failed("name_conflict", `herdr 裡已經有 ${name}，但它在 ${at ?? "（不明）"}，不是 ${r.worktree}。`);
-				const sent = await hc(["send", name, brief?.trim() || task]);
-				if (sent.code !== 0) throw unreachable(sent) ? notInHerdr(hcError(sent).message) : new Failed("start_failed", `送不到 ${name}：${hcError(sent).message}`);
-				record(true, { action: "sent", cwd: r.worktree });
-				if (kind === "verifier") markVerifyStarted(project, id);
-				return text(`${name} 已經在 ${r.worktree} 跑，已把訊息送給它。`);
-			}
-			const err = hcError(got);
-			if (unreachable(got) || err.kind !== "not_found") throw notInHerdr(err.message);
-			const run = await hc(["run", "--bg", "--name", name, "--cwd", r.worktree, `pi-${kind}`, task]);
-			if (run.code !== 0) throw unreachable(run) ? notInHerdr(hcError(run).message) : new Failed("start_failed", `啟動 ${name} 失敗：${hcError(run).message}`);
-			record(true, { action: "started", cwd: r.worktree });
+			const at = r.worktree;
+			const got = await reach({ name, cwd: at, message: task, send: brief?.trim() || task, run: (m) => ["run", "--bg", "--name", name, "--cwd", at, `pi-${kind}`, m] });
+			record(true, { action: got.action, cwd: r.worktree });
 			if (kind === "verifier") markVerifyStarted(project, id);
+			if (got.action === "sent") return text(`${name} 已經在 ${r.worktree} 跑，已把訊息送給它。`);
 			return text(`已在需求的 worktree ${r.worktree}（${r.branch}）啟動 ${name}。它會經由 <hc from="…"> 回報。`);
 		} catch (e) {
 			if (e instanceof Failed) record(false, { error: e.message.split("\n")[0] });
