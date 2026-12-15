@@ -57,6 +57,8 @@ export interface PrInfo {
 	lines: number;
 	files: number;
 	commit?: string;
+	/** When it was seen merged (ISO): it no longer waits on the person. */
+	merged?: string;
 }
 
 /** The contract: what done means and how to check it. Written before any code. */

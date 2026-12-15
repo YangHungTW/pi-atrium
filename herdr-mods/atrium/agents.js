@@ -1,0 +1,237 @@
+// Agents in the left sidebar (part "agents"), grouped the way pi-atrium works: the dispatcher, then each project with
+// its owner and, under each requirement, the agents working on it (實作, 審查, 驗收); everything else under 「其他」.
+// pi-atrium names its terminals by role (owner-<project>, w-/r-/v-<requirement>), and `pi-atrium status` gives the
+// requirements' titles. A click goes to the agent's terminal. The accent marks only what needs you.
+
+import { div } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { agents, checking, exec, home, panes, props, readTextFile, run, settings, spaces, terminals, watchFolder, window } from "herdr";
+import { agentTree, dispatcherAddress, groupAgents } from "./lib.js";
+import { groupRule } from "./ui.js";
+
+const WORD = { blocked: "需要你", working: "工作中", done: "完成", idle: "" };
+
+export function initAgents(v, cx) {
+	v.reqs = [];
+	v.dispatcher = null;
+	v.folded = new Set(JSON.parse(localStorage.getItem("atrium.agents.folded") ?? "[]"));
+	if (checking()) return;
+	const state = props()?.state ?? `${home()}/.pi/atrium-state`;
+	const load = async (cx) => {
+		try {
+			const r = await exec(props()?.command ?? `${home()}/.local/bin/pi-atrium`, ["status"], { timeout: 20_000 });
+			if (r.code === 0) v.reqs = JSON.parse(r.stdout).requirements ?? [];
+		} catch {
+			// keep the last list: the names alone still group the owners
+		}
+		v.dispatcher = dispatcherAddress(await readTextFile(`${state}/dispatcher.json`).catch(() => null), terminals());
+		cx.notify();
+	};
+	cx.spawn(async (cx) => {
+		await load(cx);
+		for (;;) {
+			try {
+				await watchFolder(state);
+			} catch {
+				return;
+			}
+			await load(cx);
+		}
+	});
+	cx.timer.every(30_000, (cx) => {
+		if (window()?.visible !== false) cx.spawn(load);
+	});
+}
+
+function goTo(address) {
+	const pane = panes().find((p) => p.terminal === address);
+	if (!pane) return run("terminal.peek", { terminal: address });
+	const space = spaces().find((s) => s.tabs.some((x) => x.id === pane.tab));
+	if (space && !space.active) run("space.select", { id: space.id });
+	run("tab.select", { id: pane.tab });
+	run("pane.focus", { terminal: address });
+}
+
+function toggle(v, key, cx) {
+	if (v.folded.has(key)) v.folded.delete(key);
+	else v.folded.add(key);
+	localStorage.setItem("atrium.agents.folded", JSON.stringify([...v.folded]));
+	cx.notify();
+}
+
+/**
+ * The tree's guide drawn as lines that meet across rows: each level of the guide ("│  ", "├─ ", "└─ ", "   ")
+ * is a 20 px column with a vertical line (full height, or down to the middle for the last child) and, at the
+ * row's own level, a short line across to the label.
+ */
+function guideEl(t, guide) {
+	const color = `${/^#[0-9a-f]{6}$/i.test(t.foreground ?? "") ? t.foreground : "#888888"}40`;
+	const cols = [];
+	for (let i = 0; i < guide.length; i += 3) {
+		const part = guide.slice(i, i + 3);
+		const col = div().w(20).h_full().flex_none().relative();
+		if (part.startsWith("│")) cols.push(col.child(div().absolute().left(7).top_0().bottom_0().w(1).bg(color)));
+		else if (part.startsWith("├")) cols.push(col.child(div().absolute().left(7).top_0().bottom_0().w(1).bg(color)).child(div().absolute().left(7).top(11).w(8).h(1).bg(color)));
+		else if (part.startsWith("└")) cols.push(col.child(div().absolute().left(7).top_0().h(12).w(1).bg(color)).child(div().absolute().left(7).top(11).w(8).h(1).bg(color)));
+		else cols.push(col);
+	}
+	return h_flex().h_full().flex_none().children(cols);
+}
+
+/** Every agent's name in one color (the dispatcher too), so an agent reads as an agent; projects and requirements are
+ * the plain structure around them. Whether it needs you is the status word's job. */
+const agentColor = (t) => t.ansi6 ?? t.foreground;
+
+const STATUS_RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
+
+/** The status word on the right: the accent only for what needs you. */
+function statusWord(t, status) {
+	const word = WORD[status] ?? "";
+	if (!word) return null;
+	return div()
+		.flex_none()
+		.text_size(10.5)
+		.text_color(status === "blocked" ? t.accent : status === "working" ? t.working : t.dim)
+		.child(word);
+}
+
+/**
+ * One tree row. The guide lines are drawn in the terminal font so they meet; a branch has its chevron and folds on
+ * a click; an agent goes to its terminal. The weight tells the levels apart: the project is the strongest line,
+ * a requirement is quieter, a role is a leaf.
+ */
+function treeRow(t, v, r, mono, others) {
+	const a = r.agent;
+	const branch = Boolean(r.key);
+	const top = branch && !r.open ? r.members?.reduce((m, x) => ((STATUS_RANK[x?.status] ?? 0) > (STATUS_RANK[m] ?? 0) ? x.status : m), undefined) : undefined;
+	const label =
+		r.label ??
+		(a.pane_name || others.names.get(a.address) || [a.program?.name ?? a.app, a.title || a.tab_name].filter(Boolean).join(" · "));
+	const color =
+		r.kind === "project" || r.kind === "others"
+			? t.foreground
+			: r.kind === "req"
+				? r.done
+					? t.dim
+					: t.muted
+				: agentColor(t);
+	// on the right: an agent's status; a folded branch says what is inside (需要你, else how many)
+	const right = branch
+		? top === "blocked"
+			? statusWord(t, "blocked")
+			: !r.open
+				? div().flex_none().text_size(10.5).text_color(t.dim).child(String(r.members?.length ?? 0))
+				: null
+		: statusWord(t, a?.status);
+	return h_flex()
+		.id(`tr-${r.key ?? a.address}-${r.guide.length}`)
+		.h(r.kind === "project" || r.kind === "others" ? 28 : 24)
+		.when(r.guide.length > 0, (el) => el.items_stretch())
+		.pl(10)
+		.pr(12)
+		.items_center()
+		.flex_none()
+		.cursor_pointer()
+		.when(Boolean(a?.focused), (el) => el.bg(t.selected))
+		.hover((s) => s.bg(t.hover))
+		.on_click((_e, cx) => (branch ? toggle(v, r.key, cx) : goTo(a.address)))
+		.when(r.guide.length > 0, (el) => el.child(guideEl(t, r.guide)))
+		.when(branch, (el) =>
+			el.child(
+				div()
+					.w(14)
+					.flex_none()
+					.text_size(9)
+					.text_color(t.dim)
+					.child(r.open ? "▼" : "▶"),
+			),
+		)
+		.child(
+			div()
+				.flex_1()
+				.min_w(0)
+				.truncate()
+				.text_size(r.kind === "project" || r.kind === "others" ? 12.5 : 12)
+				.text_color(color)
+				.when(r.kind === "project" || r.kind === "others", (el) => el.font_semibold())
+				.child(r.done ? `${label}（已結束）` : label),
+		)
+		.when(Boolean(right), (el) => el.child(right));
+}
+
+export function renderAgents(v, t, cx) {
+	// agents() has the terminals shown in panes; pi-atrium's owners and workers run in the background, as live
+	// core terminals (Herdr's own list nests them under the dispatcher as helpers): both count here
+	const shown = agents();
+	const core = terminals().filter((x) => x.state === "live");
+	const names = new Map(core.map((x) => [x.address, x.name ?? null]));
+	const inPanes = new Set(shown.map((a) => a.address));
+	const word = (s) => (s === "error" ? "blocked" : s === "done" ? "idle" : s);
+	const live = [...shown, ...core.filter((x) => !inPanes.has(x.address)).map((x) => ({ address: x.address, status: word(x.status), title: x.name, background: true }))];
+	const g = groupAgents({ agents: live, names, reqs: v.reqs, dispatcher: v.dispatcher, office: props()?.office ?? "" });
+	// 「其他」: agents only, not every shell that happens to be open
+	g.others = g.others.filter((a) => !a.background);
+	const count = live.length - core.filter((x) => !inPanes.has(x.address)).length + g.projects.reduce((n, p) => n + (p.owner?.background ? 1 : 0) + p.reqs.reduce((m, r) => m + r.members.filter((x) => x.agent.background).length, 0), 0);
+	const needs = live.filter((a) => a.status === "blocked").length;
+	const mono = settings()?.font_family ?? "JetBrains Mono";
+	const rows = agentTree(g, v.folded);
+	const body = [];
+	for (const r of rows) {
+		if (r.kind === "dispatcher") {
+			// the dispatcher: alone on top, the one everything goes through
+			const d = r.agent;
+			body.push(
+				h_flex()
+					.id("tr-dispatcher")
+					.h(38)
+					.pl(12)
+					.pr(12)
+					.gap(8)
+					.items_center()
+					.flex_none()
+					.cursor_pointer()
+					.when(Boolean(d.focused), (el) => el.bg(t.selected))
+					.hover((s) => s.bg(t.hover))
+					.on_click(() => goTo(d.address))
+					.child(div().text_size(13.5).font_semibold().text_color(agentColor(t)).child("總管"))
+					.child(div().text_size(11).text_color(t.dim).child("派工、回報都經過這裡"))
+					.child(div().flex_1())
+					.when(Boolean(statusWord(t, d.status)), (el) => el.child(statusWord(t, d.status))),
+			);
+			body.push(div().px(12).pb(6).flex_none().child(groupRule(t)));
+			continue;
+		}
+		if ((r.kind === "project" || r.kind === "others") && body.length) body.push(div().h(6).flex_none());
+		body.push(treeRow(t, v, r, mono, { names }));
+	}
+	if (!g.dispatcher) {
+		body.unshift(div().px(12).pb(6).flex_none().child(groupRule(t)));
+		body.unshift(h_flex().h(38).pl(12).items_center().flex_none().text_size(12).text_color(t.dim).child("總管沒在跑"));
+	}
+	return v_flex()
+		.id("atrium-agents")
+		.size_full()
+		.child(
+			h_flex()
+				.h(30)
+				.px(12)
+				.gap(8)
+				.items_center()
+				.flex_none()
+				.text_size(11.5)
+				.font_medium()
+				.text_color(t.dim)
+				.child(div().child("Agents"))
+				.child(div().opacity(0.8).child(String(count)))
+				.when(needs > 0, (el) => el.child(div().text_color(t.accent).child(`${needs} 個需要你`))),
+		)
+		.child(
+			div()
+				.id("atrium-agents-scroll")
+				.flex_1()
+				.min_h(0)
+				.overflow_y_scrollbar()
+				.pb(10)
+				.child(v_flex().children(body.length ? body : [div().px(12).text_size(12).text_color(t.dim).child("沒有在跑的 agent")])),
+		);
+}

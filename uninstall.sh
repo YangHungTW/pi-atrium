@@ -59,13 +59,23 @@ for t in pi-owner pi-worker pi-worker-fast pi-reviewer pi-verifier pi-assistant 
     [ -f "$f.bak" ] && mv "$f.bak" "$f"
   fi
 done
-# the Herdr App layout: only the copy install.sh put there (same as the state folder's or this checkout's); a .bak of yours
-# comes back. atrium.json's herdr.layout goes back to null only when it is "pi-atrium".
-layout_dest="$HERDR_APP_DIR/layouts/pi-atrium.json"
-if [ -f "$layout_dest" ] && { cmp -s "$layout_dest" "$STATE_DIR/herdr-layout-installed.json" || cmp -s "$layout_dest" "$SRC/herdr-layouts/pi-atrium.json"; }; then
-  rm -f "$layout_dest" "$STATE_DIR/herdr-layout-installed.json"
-  [ -f "$layout_dest.bak" ] && mv "$layout_dest.bak" "$layout_dest"
-  echo "已移除 Herdr App layout：${layout_dest}"
+# the Herdr App layout and atrium mod: only the copies install.sh put there (same as the state folder's or this checkout's,
+# the layout apart from the dispatcher pin, the mod apart from the files Herdr writes); a .bak of yours comes back.
+# atrium.json's herdr.layout goes back to null only when it is "pi-atrium".
+same="$SRC/scripts/herdr-app.mjs"
+if command -v node >/dev/null && [ -f "$same" ]; then
+  layout_dest="$HERDR_APP_DIR/layouts/pi-atrium.json"
+  if [ -f "$layout_dest" ] && { node "$same" same-layout "$layout_dest" "$STATE_DIR/herdr-layout-installed.json" || node "$same" same-layout "$layout_dest" "$SRC/herdr-layouts/pi-atrium.json"; }; then
+    rm -f "$layout_dest" "$STATE_DIR/herdr-layout-installed.json"
+    [ -f "$layout_dest.bak" ] && mv "$layout_dest.bak" "$layout_dest"
+    echo "已移除 Herdr App layout：${layout_dest}"
+  fi
+  mod_dest="$HERDR_APP_DIR/mods/atrium"
+  if [ -d "$mod_dest" ] && { node "$same" same-mod "$mod_dest" "$STATE_DIR/herdr-mod-installed/atrium" || node "$same" same-mod "$mod_dest" "$SRC/herdr-mods/atrium"; }; then
+    rm -rf "$mod_dest" "$STATE_DIR/herdr-mod-installed"
+    [ -d "$mod_dest.bak" ] && mv "$mod_dest.bak" "$mod_dest"
+    echo "已移除 Herdr App mod：${mod_dest}"
+  fi
 fi
 if [ -f "$ATRIUM_CONFIG" ] && command -v node >/dev/null; then
   CONFIG="$ATRIUM_CONFIG" node -e '

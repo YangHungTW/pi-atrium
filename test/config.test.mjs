@@ -102,6 +102,16 @@ for (const bad of ["rm -rf dist", [""], ["  "], [1], ["a\nb"], { a: 1 }]) {
 }
 check("allowCommands has no environment variable (file only)", !Object.keys(ENV_VARS).includes("allowCommands") && !Object.values(ENV_VARS).some((v) => /ALLOW_COMMANDS/.test(v)));
 
+// allowWrite: folders the write and edit tools change without the outside-the-project ask (file only)
+check("no file: allowWrite is an empty list", show(none.config.allowWrite) === "[]", show(none.config));
+const writeFile = loadConfig(withFile({ allowWrite: ["~/notes", "/srv/shared/"] }));
+check("allowWrite read from the file, ~ expanded, resolved", !writeFile.error && show(writeFile.config.allowWrite) === show([`${HOME}/notes`, "/srv/shared"]), show(writeFile));
+for (const bad of ["~/notes", ["notes"], [""], [1], ["/"], ["~"], ["~/"], [HOME], ["/srv/.."]]) {
+	const r = loadConfig(withFile({ allowWrite: bad, backpressure: { maxAwaiting: 4 } }));
+	check(`allowWrite ${show(bad)}: an error, and the whole file is left out`, r.error?.includes("allowWrite") && show(r.config.allowWrite) === "[]" && r.config.backpressure.maxAwaiting === null, show(r));
+}
+check("allowWrite has no environment variable (file only)", !Object.keys(ENV_VARS).includes("allowWrite") && !Object.values(ENV_VARS).some((v) => /ALLOW_WRITE/.test(v)));
+
 // 4. mistakes are reported, never silently ignored ------------------------------------------
 const unknownTop = loadConfig(withFile({ backpressure: { maxAwaiting: 5 }, maxAwaiting: 3 }));
 check(

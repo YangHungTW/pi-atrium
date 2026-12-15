@@ -107,6 +107,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | 全域規則 | `~/.pi/agent/AGENTS.md`（已存在就不覆蓋） |
 | 開發用 skill | `~/.agents/skills/<名稱>/`（已存在就不覆蓋），紀錄在 `~/.pi/atrium-state/skills-installed.json` |
 | webwright 的瀏覽器（選裝） | `~/.pi/webwright/` |
+| Herdr App 的 layout 和 atrium mod（有 Herdr App 時） | `~/.config/herdr-app/layouts/pi-atrium.json`、`~/.config/herdr-app/mods/atrium/`，紀錄在 `~/.pi/atrium-state/herdr-layout-installed.json`、`herdr-mod-installed/` |
 | 成本與操作紀錄 | `~/.pi/ledger/YYYY-MM.jsonl` |
 | 看板事件（給 `pi-atrium events`） | `~/.pi/atrium-state/events.jsonl`（每行有流水號 `seq`） |
 
@@ -133,7 +134,8 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
   "confirm": { "gateCmdsWithPlan": true, "autoStagingPr": true, "doubleConfirm": "prod" },
   "shellEnv": { "allow": [] },
   "sandbox": { "hubPorts": [], "denyRead": [] },
-  "allowCommands": ["rm -rf node_modules", "RAILS_ENV=test bin/rails db:reset"]
+  "allowCommands": ["rm -rf node_modules", "RAILS_ENV=test bin/rails db:reset"],
+  "allowWrite": ["~/notes"]
 }
 ```
 
@@ -156,6 +158,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | `sandbox.hubPorts` | `[]` | 引擎模式的沙箱另外擋的 TCP 埠（任何位址），例如 atrium 的 hub 不在 4800 時的埠。4800 一直都擋。見〈引擎模式的沙箱〉 | `PI_ATRIUM_SANDBOX_HUB_PORTS`（`:`、逗號或空白分隔） |
 | `sandbox.denyRead` | `[]` | 引擎模式的沙箱另外不給讀的資料夾，例如 atrium 的 hub 資料夾；工作資料夾在裡面時照常可用。內建的黑名單一直都在 | `PI_ATRIUM_SANDBOX_DENY_READ`（`:` 分隔） |
 | `allowCommands` | `[]`（安裝程式會在沒有這個欄位時加入預設清單） | 所有專案共用的免確認指令，見〈全域免確認清單〉 | 沒有（只能寫在設定檔） |
+| `allowWrite` | `[]` | 免確認寫入的資料夾：agent 用 write、edit 改這些資料夾裡的檔案時，不再問「寫到目前專案以外的位置」，見〈免確認寫入的資料夾〉；`install.sh` 第一次會問 | 沒有（只能寫在設定檔） |
 
 - 優先順序：有設定的環境變數（包含 `atrium.env` export 的）> `atrium.json` > 預設。環境變數是空字串時當作沒設。
 - 路徑要用 `/` 或 `~/` 開頭。
@@ -220,20 +223,27 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 在 `atrium.json` 設 `"herdr": { "layout": "<名稱>" }`（或 `PI_ATRIUM_HERDR_LAYOUT`，優先於設定檔），總管每次啟動時就會把 Herdr App 切到那個 layout。切換失敗（App 沒開、沒有這個 layout）只會顯示提醒，不影響工作；之後你在 App 裡怎麼換都可以。
 
-**附帶的 `pi-atrium` layout**（`herdr-layouts/pi-atrium.json`）：以 Herdr App 內建的 main 為底，
+**附帶的 `pi-atrium` layout**（`herdr-layouts/pi-atrium.json`）加上 `atrium` mod（`herdr-mods/atrium/`）：
 
-- 左側：spaces 區塊（每個需求的 worktree 一個 space）和 agents 列表（看得出哪個 agent 在等權限確認）
-- 上方：分頁列；中間：主 pane 顯示目前的分頁，總管的分頁開著就一直看得到
-- 右側：files／changes 面板，預設展開
-- 跟 main 的差別：右側面板預設展開，沒有「Pane gaps」選項（間距固定不留）
+- 左側：spaces（每個需求的 worktree 一個 space）和 agents 列表，跟 Herdr 內建的一樣。
+- 左側欄的 **Agents** 是一棵樹（像 NERDTree）：最上面是總管，自己一列、下面一條線；接著每個專案是一個分支，底下是負責人和每個需求（用看板上的標題，字比專案淡），需求底下是在做它的 agent（實作、審查、驗收）；不是 pi-atrium 的 agent 在「其他」。樹的線連到每一列，專案和需求都可以收起來（收起時右邊寫裡面有幾個 agent，有需要你的就寫「需要你」）。所有 agent（包括總管）的名字都是同一個顏色，專案和需求是一般文字，一眼就分得出哪些是 agent；狀態用字寫在右邊，需要你的用強調色；點 agent 就到那個終端。
+- 右側面板預設是 **Atrium**，另外兩個分頁是 Changes 和 Files。**Changes** 列出目前終端所在 repo 變更的檔案；點檔案，差異會開在主畫面，兩邊都標行號，再點別的檔案就換成那個檔案的差異。開在哪裡可以在 Settings > Look 的「Diff 開在哪」選：蓋在終端上（預設：開在終端旁邊再放大成整個分頁，按「關閉」回到終端）、終端旁邊，或全螢幕（蓋住整個視窗，Esc 關掉）。在差異裡點一行，再點另一行選一段，下面會出現問 agent 的欄位：選要問哪個 agent（預設是你點 Changes 前所在的終端），打問題按 Enter，選的那幾行（最多 200 行）和檔案位置會跟著問題用 `hc send` 送過去。原本 Herdr 的 Changes 面板有 commit 欄位，這裡沒有：commit 照舊在終端裡做。Atrium 讀 `pi-atrium status`，列出：
+  - 等你處理的事，最急的在最上面：卡在權限確認的 agent（含完整指令）、等你回答的確認、等你驗證的 PR、卡住、過期的實驗。
+  - 進行中的需求，依專案分組，寫出階段和第幾關。
+  - 在等其他需求的需求。
+  - 它只負責指給你看，不會替你按：點「到那個終端」跳到等你的 agent，點「開 PR」用瀏覽器開，點需求跳到負責人的終端。核准照舊在原本的確認視窗、總管或 GitHub。
+- Dock 圖示上的數字是等你處理的件數。
+- **總管固定在畫面下方**：切到 worktree 的 space 或別的分頁時，總管的終端還在下面，可以直接打字。你看的分頁本來就有總管時會自動收起，免得同一個終端出現兩次。Atrium 上方的「收起總管／釘選總管」可以關掉這個功能。
+- 狀態資料夾一有變化（看板、確認、總管重開）就重新讀一次，另外每 30 秒讀一次（視窗看不到時不讀）。Atrium 只在 `~/.local/bin/pi-atrium`、`~/.pi/atrium-state` 找資料。每個 office 各有一份資料（`PI_ATRIUM_DATA`）時，要在 layout 的 `atrium` 區塊加 `props` 的 `command`、`state`，指到那個 office。
+- 總管換了終端時，mod 會改寫 layout 檔裡 `dispatcher-pin` 那一行，只改那一行，其他不動。安裝和移除比對 layout 時會跳過這一行，所以這份 layout 仍然算是 pi-atrium 裝的。
 
 `install.sh` 看到 Herdr App（有 `~/.config/herdr-app`，或有 `herdr-app` 指令；`HERDR_APP_HOME`、`XDG_CONFIG_HOME` 照 Herdr App 的規則）時：
 
-- 把它裝到 `~/.config/herdr-app/layouts/pi-atrium.json`，你其他的 layout 不動。同名檔是你自己的（不是 pi-atrium 裝的那份）時，先備份成 `pi-atrium.json.bak` 並警告（已經有不同的 `.bak` 時改存 `.bak.<時間>`，不覆蓋）；重跑時直接更新自己裝的那份。
+- 把 layout 裝到 `~/.config/herdr-app/layouts/pi-atrium.json`，把 mod 裝到 `~/.config/herdr-app/mods/atrium/`，你其他的 layout 和 mod 不動。同名的檔案或資料夾是你自己的（不是 pi-atrium 裝的那份）時，先備份成 `.bak` 並警告（已經有不同的 `.bak` 時改存 `.bak.<時間>`，不覆蓋）；重跑時直接更新自己裝的那份。Herdr 自己寫進 mod 資料夾的 `jsconfig.json`、`*.d.ts` 不算你改的。
 - 把 `atrium.json` 的 `herdr.layout` 設成 `"pi-atrium"`，已經有的設定檔也一樣（印出原本的值，方便改回去）。
 - 沒有 Herdr App，或加了 `--skip-herdr`，就不裝也不設定。
 
-不想每次啟動都切換：把 `herdr.layout` 改回 `null`（重跑 `install.sh` 會再設回 `"pi-atrium"`），或在 `atrium.env` 設 `PI_ATRIUM_HERDR_LAYOUT=<其他 layout>`。`uninstall.sh` 會移除它裝的 `pi-atrium.json`（你改過的或你自己的不刪，`.bak` 會放回去），`herdr.layout` 是 `"pi-atrium"` 時改回 `null`。這個 layout 畫面對不對只能親眼確認：`herdr-app do layout.switch --name pi-atrium`。
+不想每次啟動都切換：把 `herdr.layout` 改回 `null`（重跑 `install.sh` 會再設回 `"pi-atrium"`），或在 `atrium.env` 設 `PI_ATRIUM_HERDR_LAYOUT=<其他 layout>`。`uninstall.sh` 會移除它裝的 layout 和 mod（你改過的或你自己的不刪，`.bak` 會放回去），`herdr.layout` 是 `"pi-atrium"` 時改回 `null`。畫面對不對只能親眼確認：`herdr-app do layout.switch --name pi-atrium`；mod 能不能載入用 `herdr-app check ~/.config/herdr-app/mods/atrium` 檢查。
 
 **開發一定在需求的 worktree**：負責人用 `req_worktree` 建 `req/<id>` 的 worktree，`worker_start` 讓 worker 在那裡改、commit，`reviewer_start` 讓 reviewer 檢查。總管和負責人都沒有 bash；任何角色寫主 checkout 都會被 permission-gate 擋下（負責人自己的 `.pi-task/` 除外；bash 指令裡只是讀主 checkout 的檔案不算，例如 `cat <主 checkout>/.pi-task/req/<id>/REQ.md; git status; ls`，同一行有 `git -C <主 checkout> …`、`cd <主 checkout>`、`cp`、導向進去的照擋）；worker 和 reviewer 不在需求的 worktree 就不啟動。`req_worktree` 會在專案的 repo 裝 pre-commit hook（`.git/hooks/pre-commit`），在主 checkout 的 main、master 或預設分支上 commit 會被拒絕：
 
@@ -334,6 +344,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - `"verify": { "app": { "start": "bin/dev", "url": "http://localhost:3000" } }`：驗收員要怎麼啟動服務、開哪個網址。只開 `localhost` 或這裡設的網址。
 - 驗收員的模型是 `PI_VERIFY_MODEL`，沒設就依序用 `PI_REVIEW_MODEL`、`PI_OWNER_MODEL`。
 - **測試被放寬會標出來**：被要求「讓檢查通過」的 agent，也可以靠刪測試、拿掉斷言、加 skip 讓它通過，閘門和驗收員看到的一樣是綠的。所以分支相對 base 刪掉測試檔、斷言變少或新加 skip / only 時，派驗收員和 reviewer 的任務訊息會寫「⚠ 測試可能被放寬」，要它們先看那部分；PR 說明多一段「測試變更」；這樣的分支開 staging PR 也一定跳確認視窗（`confirm.autoStagingPr` 不適用）。只是從 diff 數出來的提示，不是判定。worker 的規則也寫明不准這樣做。reviewer 先從 diff 自己判斷，最後才讀 worker 的 SUMMARY.md，當成要查證的說法。
+- **自動偵測 merge**：總管每一輪看門狗也看停在 merge 關卡（`wait`）的需求，用專案的 PR 平台（預設 `gh`）查它的 PR（`extensions/lib/merge-watch.ts`）。PR 已經 merge：關卡由總管完成，PR 記上 `merged`，不再算「等你驗證」；後面沒有關卡了，需求就直接標記完成，等它的需求會被通知可以繼續，負責人收到訊息去移除 worktree 和分支；後面還有關卡（例如 merge 後的 `hook`），就通知負責人接著做。PR 被關掉沒有 merge，告訴總管一次，由你決定。總管不會為了這件事問你任何東西：專案寫的流程或 PR 外掛還沒核准、需求的流程在建立後改過（要 `req_realign`）、需求卡住（`blocked`）、查不到 PR 狀態（記在 ledger 的 `merge-watch-error`），都先不動，照舊由負責人處理。同一個需求最多每 5 分鐘查一次（`PI_ATRIUM_MERGE_CHECK_MS`，毫秒）。
 - 看門狗也看驗收員：需求在驗收中、驗收員的終端不見了、而且還沒回報，就跟總管說（`verifier-gone`）。
 
 ### 專案設定
@@ -387,7 +398,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | `hook` | 負責人 | `stage_done` 由 pi-atrium 在 worktree 執行 `run`；環境變數有 `PI_ATRIUM_PROJECT`、`PI_ATRIUM_REQ`、`PI_ATRIUM_TITLE`、`PI_ATRIUM_BRANCH`、`PI_ATRIUM_STAGE`、`PI_ATRIUM_PRS`（JSON） |
 | `pr` | 負責人 | `open_pr`（env=name）。最後一個 PR 每次都要你核准 push；之前的 PR 在計畫已核准時直接開（〈確認次數〉）；`maxLines` / `maxFiles` 可以覆蓋專案上限 |
 | `verify` | 你 | 跟總管說驗證通過，`req_verify` 記下；只有下一個 PR 是最後一個 PR 時才再跳確認視窗 |
-| `wait` | 負責人 | `stage_done` 檢查 PR 是否 merge（目前只支援 `"for": "merged"`） |
+| `wait` | 負責人（或總管自動） | `stage_done` 檢查 PR 是否 merge（目前只支援 `"for": "merged"`）；總管也會自己查，見下面的「自動偵測 merge」 |
 
 - 關卡一定依序完成；`id` 可以省略，會自動產生。
 - **流程在需求建立之後改了**（改了 `environments` 或 `flow`）：進行中的需求記著它建立時的流程，不會自己換。`req_update`、`stage_done`、`open_pr`、`stage_approve`、`req_verify`、`board` 會說明需求記錄的流程和專案現在的流程哪裡不同；除了 `req_update` 照常記下狀態，其他都先停下來。負責人用 `req_realign` 把需求移到現在的流程，不用殺掉重建：已完成、新流程也有的關卡（`id` 和類型都相同）保留，連同紀錄；需求指到新流程第一個還沒完成的關卡；計畫的核准保留。你的關卡（`approve`、`verify`）不會因為搬移而算完成。新流程拿掉的環境如果還有開著的 PR，或你已經驗證過，會拒絕並說明原因。搬移記在需求的歷程和 `ledger/`（`flow-realign`），總管會告訴你。寫在設定裡的 `flow` 一樣要你先核准才會用。
@@ -577,6 +588,20 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 - 只能寫在設定檔，沒有環境變數。
 - 用到時 ledger 記 `decision: "auto-allowed"`、`by: "global-allow"`、`file`（設定檔的完整路徑）和 `entry`。
 
+**免確認寫入的資料夾**：pi 本身沒有權限系統，所以也沒有資料夾白名單；寫到專案外要不要問，是確認閘決定的。在 `atrium.json` 加 `allowWrite`，列出的資料夾就像 `/tmp` 一樣，write 和 edit 不再問：
+
+```json
+{ "allowWrite": ["~/notes", "~/pi-tasks"] }
+```
+
+- `install.sh` 會問：互動安裝、而且 `atrium.json` 還沒有 `allowWrite` 時，一行輸入一個資料夾，直接按 Enter 結束（`/` 開頭或 `~/` 開頭；相對路徑、`/`、整個家目錄、檔案會被略過並說明原因；還不存在的資料夾可以先列）。在安裝時輸入就等於核准，之後 pi 不會再問這份清單。什麼都不輸入會寫入空清單，下次安裝不再問；要改就編輯 `atrium.json`，或 `./install.sh --reconfigure` 重新問一次。`--yes` 不問、不改。
+- 只跳過「寫到目前專案以外的位置」這一個確認。在它之前的檢查照舊：pi-atrium 本體、看板、記憶、確認紀錄直接擋下；機密檔（`.env`、金鑰…）照樣問；需求的主 checkout 照樣擋。
+- 看的是真正的位置：資料夾裡有連到別處的連結，寫進連結裡照樣問。`~/notes-old` 不算在 `~/notes` 裡。
+- 跟全域免確認清單一樣，清單第一次用到、或改過之後，會列出整份清單問你一次（記在 `atrium-state/allow-approvals.json`）。沒有互動介面、還沒核准時照舊擋下。
+- 不能是 `/` 或整個家目錄：那等於關掉這個確認。只能寫在設定檔，沒有環境變數；所有角色共用。
+- 只管 write 和 edit。bash 指令是看指令內容（上面的規則和 `allowCommands`），不看資料夾，所以不受影響；引擎模式的沙箱也不會因此多開放寫入。
+- 用到時 ledger 記 `decision: "auto-allowed"`、`by: "allow-write"` 和 `folder`。
+
 預設清單（`extensions/lib/default-allow-commands.json`）只放刪了會自己再產生的東西，和寫死 `RAILS_ENV=test` 的測試資料庫指令，每一條都沒有 `*`：
 
 | 指令 | 為什麼可以不問 |
@@ -730,7 +755,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
-npm test           # 閘門，1977 項：provenflow 104 項，加上 test/run.sh 的 1873 項（權限規則 577 項：rules 295、routine 199、engine-guard 36、shell-env 47；設定檔 85 項；引擎介面 216 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 865 項）
+npm test           # 閘門，2106 項：provenflow 104 項，加上 test/run.sh 的 2002 項（權限規則 577 項：rules 295、routine 199、engine-guard 36、shell-env 47；設定檔 97 項；引擎介面 216 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 982 項，其中 Herdr App 的 layout 和 mod 32 項、免確認寫入的資料夾 24 項、自動偵測 merge 24 項）
 npm run test:slow  # 慢的測試，62 項：install-elsewhere 62 項（從 git clone 重新安裝一次）；不在閘門裡，每份計畫的檢查者都必須跑
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
@@ -748,6 +773,7 @@ npm run lint:sh    # 需要 shellcheck
 | --- | --- |
 | `rules` | 64 條危險指令會被攔、43 條一般開發指令不會被誤攔；`git push` 的 74 種寫法（`git -C x push`、`xargs git push`、`bash -c "git push"`、`echo git push \| sh`、`git submodule foreach git push`、`git rebase -x 'git push'`、`git -c core.pager="git push" log`、`GIT_EDITOR="git push origin" git commit`…）會跳確認；只是提到 push 的，舊規則命中的（`echo git push`）照舊問，舊規則不命中的 51 條（`git status`、`git stash push`、`git log --grep push`、`git commit -m "fix git push"`…）不問；4 種已知會多問的寫法確實會問；舊規則會問的新規則都會問，沒有例外（365 條語料，含 Leo 三次驗收的所有寫法）；34 種包裝模板 × 50 個程式名的組合，舊規則命中的都會問；確認紀錄 `flow/` 在 `PI_ATRIUM_DATA`、`PI_ATRIUM_FLOW` 和兩者都設定時，用 shell 寫入（`rm`、`mv`、`cp`、`tee`、`>`）會跳確認，讀取不會 |
 | `blocked` | 卡住的原因（`extensions/lib/blocked.ts`）：`decision`、`permission`（附 terminal）、`dependency`（附需求 id）記在看板、顯示在看板和回報、離開 blocked 就清掉；沒有原因的舊看板檔和不認得的原因都當成要你處理；等不存在的需求、等自己、互相等待、等已經結束的需求都拒絕；`/status` 和引擎的 `attention` 只列要你處理的，在等其他需求的另外列在 `onHold`（附等的需求和它的階段），等驗證的數量和 `awaiting` 不算卡住的需求；引擎的 `blocked`、`onHold` 和 `req.status` 的 `reason` 有沒有都通過 schema；等的需求完成時通知負責人一次（負責人自己關的寫在工具結果，送不到存 outbox），被殺掉或取消時通知負責人和總管、等它的需求改列成要你處理 |
+| `merge-watch` | 只看停在 merge 關卡、沒卡住的需求，也只查那個關卡的 PR；PR 還開著什麼都不動；merge 了：關卡由總管完成、PR 記上 `merged`、不再列在等你驗證、歷史和 ledger 有紀錄、總管收到、負責人被通知收尾、完成後不再查；等它的需求被釋放；後面還有關卡時只完成這一關並通知負責人；PR 被關掉沒 merge 只告訴總管一次；查不到狀態、流程沒核准（連平台都不問）、流程在建立後改過、卡住的需求都不動；同一個需求在間隔內只查一次 |
 | `watchdog` | 結果一律回到總管：回報送不到（沒有總管、`hc send` 失敗或沒執行）時存進 outbox，送到了、送給自己、引擎模式、solo 不存；outbox 依時間取出、只取一次、上次沒讀完的也取、最多列 20 則；看門狗找出負責人終端不見、worker 終端不見且沒交 SUMMARY.md、看板太久沒變化，剛變化的不報、等使用者或排隊的狀態不報、`hc ls` 失敗時只看卡住；在等另一個需求的需求，那個需求還沒結束時不報、結束後超過門檻沒動才報，等決定或等權限的不報；每個問題只報一次、看板變了或問題消失再出現才再報；`watchdog` 設定的預設、設定檔、環境變數與錯誤 |
 | `owner-handover` | 負責人換人：負責人的工具把看板 owner 改成呼叫者的終端（不在 herdr、不是負責人、無專案任務都不改）；驗收結果先送看板的 owner，送不到改送 `owner-<專案>`，都送不到才存 outbox 並記下專案、需求和原收件人；總管每輪先重送 `owner-<專案>`，成功就不交給總管，失敗只交一次並寫明原本給誰；舊格式項目照舊顯示 |
 | `skills-install` | 開發用 skill 的安裝：沒有的才裝、已經存在而且不是上次裝的那份不碰（包括 symlink 和檔案）、上次裝的沒改過才更新、你改過的保留並從紀錄拿掉；不再附帶的 skill 沒改過才移除；`@WEBWRIGHT_PYTHON@` 只在 .md 裡替換；移除只動紀錄裡、內容沒變的；CLI 參數錯誤回 2 |
