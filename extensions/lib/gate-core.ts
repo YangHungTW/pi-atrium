@@ -1,5 +1,5 @@
 /**
- * Gate core, shared by the `run_gate` tool and `open_pr` (which re-runs the gate before pushing).
+ * Gate core, shared by the `run_gate` tool, `open_pr` and the gate stage (each needs a pass at the commit it is at).
  *
  * Two layers of checks, run in order:
  *   1. the project gate: `gate.commands` from the project settings (tests, lint)
@@ -16,14 +16,23 @@
  * The confirm goes through provenflow (lib/ask-bridge.ts confirmVia, kind approve_gate_cmds): the ask
  * declares gate-cmds-with-plan, and a run with the plan's hash is answered under it by the core. When
  * that answer cannot be recorded, the person is asked as before.
+ *
+ * A result is evidence of one commit and one set of commands. A requirement's evidence keeps both (the commit,
+ * the two hashes of planHashes, and that the tree was clean before and after the run), and a later run for
+ * that requirement uses it instead of running again only when nothing it is evidence of has changed
+ * (reusable): the owner's, the verifier's, the reviewer's and open_pr's run at one commit are then one run.
+ * Reuse writes no evidence and is in the ledger as "gate-reuse", never as "gate-run". gate.reuseMinutes
+ * (atrium.json) limits its age, null turns it off; run_gate force=true runs whatever is recorded.
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Subject } from "../../packages/provenflow/src/types.ts";
+import type { Evidence } from "../../packages/provenflow/src/flow/requirement.ts";
 import { confirmVia, NO_UI } from "./ask-bridge.ts";
-import { appendLedger, QUICK_CMD_MS, STATE_DIR } from "./common.ts";
+import { readReq } from "./board-store.ts";
+import { appendLedger, clock, QUICK_CMD_MS, realPath, STATE_DIR } from "./common.ts";
 import { config } from "./config.ts";
 import { autoApproved, type PlanApproval, POLICY, SITE_POLICIES } from "./confirm-policy.ts";
 import { type GateConfig, type LoadedProject, loadProject } from "./project.ts";
@@ -122,6 +131,13 @@ export interface GateResult {
 	commit: string;
 	/** Number of requirement checks that ran and passed / that exist. */
 	reqChecks?: { passed: number; total: number };
+	/** What the result is of: the hashes of the gate commands and of the requirement's checks (planHashes). */
+	gateHash?: string;
+	checksHash?: string;
+	/** The tree was clean (nothing staged, unstaged or untracked) at `commit` before and after the run. */
+	clean?: boolean;
+	/** Set when nothing ran: this is the requirement's recorded result of `at`, for this same commit and commands. */
+	reused?: { at: string };
 }
 
 /** Requirement-level checks: from the requirement's definition of done. */
@@ -130,6 +146,42 @@ export interface RequirementChecks {
 	commands: string[];
 	/** The requirement's plan approval (r.plan), with the hashes approved with it. */
 	plan?: PlanApproval;
+	/** Run even when the requirement's recorded result could be used again. */
+	force?: boolean;
+}
+
+/** What a result would be evidence of, now. */
+export interface GateSubject {
+	commit: string;
+	dir: string;
+	gateHash?: string;
+	checksHash?: string;
+	/** how many check commands the requirement has */
+	checks: number;
+	/** the tree is clean now */
+	clean: boolean;
+}
+
+/**
+ * Whether recorded evidence may stand in for a run of `now`: every one of these, else undefined (run).
+ * Same commit, same folder, same gate commands and same check commands; the tree clean now and at the
+ * recorded run; that run passed in full (the gate and every check); not older than `maxMinutes` (null: off).
+ */
+export function reusable(ev: Evidence | undefined, now: GateSubject, maxMinutes: number | null, at: Date = clock()): Evidence | undefined {
+	if (!ev || maxMinutes === null || !now.commit || !now.gateHash) return undefined;
+	if (ev.commit !== now.commit || realPath(ev.dir) !== realPath(now.dir)) return undefined;
+	if (ev.gateHash !== now.gateHash || ev.checksHash !== now.checksHash) return undefined;
+	if (!now.clean || ev.clean !== true) return undefined;
+	const checksPassed = now.checks === 0 ? ev.reqChecks === undefined : ev.reqChecks?.passed === now.checks && ev.reqChecks.total === now.checks;
+	if (ev.gate !== true || !checksPassed) return undefined;
+	const age = at.getTime() - Date.parse(ev.at);
+	return age >= 0 && age <= maxMinutes * 60_000 ? ev : undefined;
+}
+
+/** Nothing staged, unstaged or untracked (ignored files aside) in the checkout. */
+async function treeClean(pi: ExtensionAPI, dir: string): Promise<boolean> {
+	const st = await pi.exec("git", ["-C", dir, "status", "--porcelain", "--untracked-files=all"], { timeout: QUICK_CMD_MS });
+	return st.code === 0 && st.stdout.trim() === "";
 }
 
 async function runList(
@@ -183,6 +235,19 @@ export async function runGate(
 		};
 	}
 	const subject = req ? reqSubject(req.key) : undefined;
+	const hashes = planHashes(project, req?.commands ?? []);
+	const cleanBefore = commit !== "" && (await treeClean(pi, dir));
+	const now: GateSubject = { commit, dir, gateHash: hashes.gate, checksHash: hashes.checks, checks: req?.commands.length ?? 0, clean: cleanBefore };
+	// the requirement's recorded result, when it is of exactly this (reusable): nothing runs, nothing is recorded
+	const recorded = subject?.project && subject.req && !req?.force ? reusable(readReq(subject.project, subject.req)?.evidence, now, config().gate.reuseMinutes) : undefined;
+	if (recorded) {
+		appendLedger({ type: "gate-reuse", dir, commit, from: recorded.at, req: req!.key, reqChecks: recorded.reqChecks ?? null });
+		const report =
+			`全部通過（${dir} @ ${commit.slice(0, 8)}）：沿用 ${recorded.at} 在同一個 commit ${commit.slice(0, 12)} 跑過的結果，這次沒有重跑。\n` +
+			`條件都成立才沿用：commit、閘門指令、需求檢查指令都相同，工作目錄乾淨（沒有未 commit 或未追蹤的檔案），那次閘門和每一條檢查都通過，而且不超過 ${config().gate.reuseMinutes} 分鐘。\n` +
+			`這是這個 commit 的真實結果。懷疑 git 以外的東西變了（相依套件、被忽略的檔案、外部服務）才需要重跑：run_gate 加 force=true。`;
+		return { pass: true, gatePass: true, report, steps: [], commit, ...(recorded.reqChecks ? { reqChecks: recorded.reqChecks } : {}), gateHash: hashes.gate, checksHash: hashes.checks, clean: true, reused: { at: recorded.at } };
+	}
 	const ok = await approved(project.gateFile, cfg, ctx, "閘門", req?.plan && { hash: req.plan.gate, req: req.key }, subject);
 	if (ok !== true) return { pass: false, gatePass: false, report: ok, steps: [], commit };
 
@@ -216,5 +281,8 @@ export async function runGate(
 	const pass = gatePass && reqPass;
 	lines[0] = `${pass ? "全部通過" : "沒有通過"}（${dir}${commit ? ` @ ${commit.slice(0, 8)}` : ""}）`;
 	appendLedger({ type: "gate-run", dir, pass, commit, reqChecks: reqChecks ?? null, failed: steps.find((s) => s.code !== 0)?.command ?? null });
-	return { pass, gatePass, report: lines.join("\n"), steps, commit, reqChecks };
+	// what ran is evidence of `commit` only if the tree was that commit's, untouched, from start to end
+	const after = await pi.exec("git", ["-C", dir, "rev-parse", "HEAD"], { timeout: QUICK_CMD_MS });
+	const clean = cleanBefore && after.code === 0 && after.stdout.trim() === commit && (await treeClean(pi, dir));
+	return { pass, gatePass, report: lines.join("\n"), steps, commit, reqChecks, gateHash: hashes.gate, checksHash: hashes.checks, clean };
 }

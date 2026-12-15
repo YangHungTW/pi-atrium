@@ -7,10 +7,14 @@
  * never a main checkout), a hit of one of four rules is read again, with the command split into its simple
  * commands (rules.ts simpleCommands):
  *
- *   rm-recursive    "rm-in-worktree"     every rm -r is plain rm (or git rm -r), and each of its targets is a relative path
+ *   rm-recursive    "rm-in-worktree"     every rm -r is plain rm (or git rm -r), and each of its targets is a path
  *                                        that really stays inside the worktree (symlinks followed): not the
- *                                        worktree itself, not .git or .pi-task, no .., ~, $ or a glob in its
- *                                        first part
+ *                                        worktree itself, not .git, not .pi-task (a folder inside .pi-task is
+ *                                        scratch: fine), no .., ~, $ or a glob in its first part
+ *                   "rm-in-tmp"          the same, with a target written as an absolute path that really is at
+ *                                        least one level below /tmp or $TMPDIR (/tmp/x, never /tmp itself)
+ *                   "rm-in-worktree"     also: the rule's words are only the text a search program looks for
+ *                                        (grep 'rm -rf' uninstall.sh), in a line that runs no text as a command
  *   db-destructive  "test-db"            every db: task runs with RAILS_ENV=test (or RACK_ENV=test), with no
  *                                        other RAILS_ENV, RACK_ENV or DATABASE_URL beside it; SQL
  *                                        (DROP TABLE, TRUNCATE TABLE) still asks
@@ -23,13 +27,17 @@
  * Each read only takes asks away from what it can show is that routine step: a command with cd / pushd in
  * it, a match it cannot pin to one simple command, or anything else it does not recognise is asked as before.
  * Every other rule (git push, production, sudo, the engine's, protected config…) is never excused here.
+ *
+ * One reading is not about the worktree: envListing(), for `env` and `printenv` where the bash tool's
+ * environment is the listed one (lib/shell-env.ts). permission-gate.ts checks that before using it.
  * No pi imports: plain node.
  */
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isWithin, realPath } from "./common.ts";
 import { checkoutOf } from "./main-checkout.ts";
-import { BASH_RULES, programAt, simpleCommands } from "./rules.ts";
+import { BASH_RULES, ENV_LISTING, programAt, SECRET_FILES, simpleCommands } from "./rules.ts";
 
 /** Why a hit was not asked: the ledger's `reason`. */
 export const ROUTINE = {
@@ -39,6 +47,10 @@ export const ROUTINE = {
 	secrets: "compose-env-file",
 } as const;
 export type RoutineRule = keyof typeof ROUTINE;
+/** rm-recursive's other reason: a target is a scratch folder under /tmp or $TMPDIR. */
+export const RM_IN_TMP = "rm-in-tmp";
+/** secrets' other reason, outside a worktree too (envListing). */
+export const ENV_LISTING_REASON = "env-listing";
 
 export interface WorktreeContext {
 	/** Where the command runs. */
@@ -108,34 +120,56 @@ function matching(id: string, command: string): string[][] | undefined {
 	return hits.length ? hits : undefined;
 }
 
-// ---- rm -r inside the worktree --------------------------------------------------------------------
+// ---- rm -r inside the worktree, or of a scratch folder under /tmp ----------------------------------
 
-/** Whether one target of rm -r stays inside the worktree, and is not the worktree, .git or .pi-task. */
-function insideWorktree(target: string, ctx: WorktreeContext): boolean {
-	if (!target || isAbsolute(target) || /^[~-]/.test(target) || /[$`\\]/.test(target)) return false;
+/** The scratch roots, symlinks followed (/tmp is /private/tmp on macOS): never one that holds the home folder or the worktree. */
+function scratchRoots(ctx: WorktreeContext): string[] {
+	const tmp = process.env.TMPDIR;
+	return ["/tmp", ...(tmp && isAbsolute(tmp) ? [tmp] : [])]
+		.map((d) => realPath(d))
+		.filter((d) => d !== "/" && !isWithin(realPath(homedir()), d) && !isWithin(ctx.top, d));
+}
+
+/**
+ * Where one target of rm -r is, when deleting it is routine: "worktree" (inside it, and not the worktree,
+ * .git or .pi-task themselves), "tmp" (an absolute path at least one level below a scratch root); else undefined.
+ */
+function routineTarget(target: string, ctx: WorktreeContext): "worktree" | "tmp" | undefined {
+	if (!target || /^[~-]/.test(target) || /[$`\\]/.test(target)) return undefined;
 	const parts = target.split("/").filter((p) => p !== "" && p !== ".");
-	if (!parts.length || parts.includes("..")) return false;
-	if (/[*?[\]{}]/.test(parts[0]!)) return false; // rm -rf *, rm -rf {a,..}: too wide to call routine
+	if (!parts.length || parts.includes("..")) return undefined;
+	if (/[*?[\]{}]/.test(parts[0]!)) return undefined; // rm -rf *, rm -rf {a,..}, /*: too wide to call routine
 	// a glob later on: the folder before it is what must be inside
 	const fixed: string[] = [];
 	for (const p of parts) {
 		if (/[*?[\]{}]/.test(p)) break;
 		fixed.push(p);
 	}
-	const real = realPath(resolve(ctx.cwd, ...fixed));
-	if (real === ctx.top || !isWithin(real, ctx.top)) return false;
-	const first = real.slice(ctx.top.length + 1).split("/")[0];
-	return first !== ".git" && first !== ".pi-task";
+	const absolute = isAbsolute(target);
+	const real = realPath(absolute ? join("/", ...fixed) : resolve(ctx.cwd, ...fixed));
+	// letter case ignored (macOS): .GIT is .git, and /TMP/WT is a worktree in /tmp/wt
+	const low = real.toLowerCase();
+	const top = ctx.top.toLowerCase();
+	if (isWithin(low, top)) {
+		if (!isWithin(real, ctx.top)) return undefined; // the same only in another letter case: not pinned down
+		const inside = low === top ? [] : low.slice(top.length + 1).split("/");
+		// .pi-task/x is scratch (and .pi-task/tmp/*); .pi-task itself and .pi-task/* are the task's own files
+		const ok = inside.length > 0 && inside[0] !== ".git" && (inside[0] !== ".pi-task" || inside.length > 1);
+		return ok ? "worktree" : undefined;
+	}
+	if (!absolute || isWithin(top, low)) return undefined;
+	return scratchRoots(ctx).some((root) => real !== root && isWithin(real, root)) ? "tmp" : undefined;
 }
 
-function rmInWorktree(words: string[], ctx: WorktreeContext): boolean {
+/** Whether this rm -r is routine, and where its targets are ("tmp" when any is under a scratch root). */
+function rmRoutine(words: string[], ctx: WorktreeContext): "worktree" | "tmp" | undefined {
 	const i = programAt(words);
-	if (words.slice(0, i).some((w) => !ASSIGNMENT.test(w))) return false; // env -C dir rm…, xargs rm…
+	if (words.slice(0, i).some((w) => !ASSIGNMENT.test(w))) return undefined; // env -C dir rm…, xargs rm…
 	const program = words[i] ?? "";
 	let from: number;
 	if (["rm", "/bin/rm", "/usr/bin/rm"].includes(program)) from = i + 1;
 	else if (program === "git" && words[i + 1] === "rm") from = i + 2; // git rm -r: tracked files only, git has them
-	else return false;
+	else return undefined;
 	const targets: string[] = [];
 	let options = true;
 	for (const w of words.slice(from)) {
@@ -143,7 +177,38 @@ function rmInWorktree(words: string[], ctx: WorktreeContext): boolean {
 		else if (options && w.startsWith("-")) continue;
 		else targets.push(w);
 	}
-	return targets.length > 0 && targets.every((t) => insideWorktree(t, ctx));
+	const where = targets.map((t) => routineTarget(t, ctx));
+	if (!where.length || where.includes(undefined)) return undefined;
+	return where.includes("tmp") ? "tmp" : "worktree";
+}
+
+/** Programs that look for text: the rule's words among their arguments are a pattern, not a command. */
+const SEARCHES = new Set(["grep", "egrep", "fgrep", "rg", "ag", "ack"]);
+/** Programs that run text as a command, or a command built from their input or arguments. */
+const RUNS_TEXT = new Set([
+	"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "busybox", "eval", "exec", "source", ".", "xargs", "parallel", "find", "watch",
+	"sudo", "doas", "su", "ssh", "nice", "timeout", "nohup", "script", "awk", "perl", "python", "python3", "ruby", "node", "osascript", "make",
+]);
+/** A redirect that writes no file: 2>/dev/null, 2>&1. */
+const NO_FILE_REDIRECT = /^\d*>(\/dev\/null|&\d+)$/;
+
+/**
+ * Whether the rule's words in this simple command are only what a search program looks for: grep, rg… run
+ * as they are (nothing in front), with no option that runs a command (rg --pre, ack --pager) and no redirect
+ * into a file.
+ */
+function searchText(words: string[]): boolean {
+	if (programAt(words) !== 0 || !SEARCHES.has(words[0]!)) return false;
+	return !words.some((w, k) => k > 0 && (/^--(pre|pager|hostname-bin)/.test(w) || (/[<>]/.test(w) && !NO_FILE_REDIRECT.test(w))));
+}
+
+/** Whether nothing in the line runs text as a command: no shell, eval, xargs, source…, no program from a variable, no $( ), backtick or <( ). */
+function runsNoText(command: string, all: string[][]): boolean {
+	if (/[`]|\$\(|[<>]\(/.test(command)) return false;
+	return !all.some((words) => {
+		const program = words[programAt(words)] ?? "";
+		return program.includes("$") || RUNS_TEXT.has(base(program)) || words.slice(0, programAt(words)).some((w) => RUNS_TEXT.has(base(w)));
+	});
 }
 
 // ---- db: tasks against the test database ------------------------------------------------------------
@@ -244,7 +309,7 @@ function composeEnvFile(words: string[]): boolean {
 // ---- the reading ---------------------------------------------------------------------------------
 
 /**
- * Why this hit of `ruleId` is routine in the worktree (ROUTINE's names), or undefined: ask as before.
+ * Why this hit of `ruleId` is routine in the worktree (ROUTINE's names, or RM_IN_TMP), or undefined: ask as before.
  * Only the four rules in ROUTINE can be routine.
  */
 export function routineReason(ruleId: string, command: string, ctx: WorktreeContext): string | undefined {
@@ -254,13 +319,37 @@ export function routineReason(ruleId: string, command: string, ctx: WorktreeCont
 	const hits = matching(ruleId, command);
 	if (!hits) return undefined;
 	const rule = ruleId as RoutineRule;
+	if (rule === "rm-recursive") {
+		const inert = runsNoText(command, all);
+		const where = hits.map((w) => (inert && searchText(w) ? "worktree" : rmRoutine(w, ctx)));
+		if (where.includes(undefined)) return undefined;
+		return where.includes("tmp") ? RM_IN_TMP : ROUTINE[rule];
+	}
 	const ok =
-		rule === "rm-recursive"
-			? hits.every((w) => rmInWorktree(w, ctx))
-			: rule === "db-destructive"
+		rule === "db-destructive"
 				? hits.every((w) => testScoped(w, false))
 				: rule === "exfiltration"
 					? hits.every((w) => curlToLocal(w, ctx))
 					: hits.every((w) => composeEnvFile(w));
 	return ok ? ROUTINE[rule] : undefined;
+}
+
+// ---- env, printenv: listing the bash tool's environment --------------------------------------------
+
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** The word as a label for a value (echo printenv=$?): text, no command. */
+const LABEL = /^printenv=[\w$?]*$/;
+
+/**
+ * Whether the secrets rule hit this command only for listing the environment of the bash tool itself: a
+ * bare `env` at the start of the line (the rule's own shape), or `printenv` run as it is with nothing but
+ * variable names after it. No secret file named, no here-document (its lines go to another program), no
+ * $( ) or backtick, and printenv anywhere else (docker … printenv, a variable, echo printenv | sh) is not it.
+ * The caller makes sure the bash tool's environment is the listed one (lib/shell-env.ts).
+ */
+export function envListing(command: string): boolean {
+	if (!ENV_LISTING.test(command) || SECRET_FILES.test(command) || /<<|[`]|\$\(|[<>]\(/.test(command)) return false;
+	return simpleCommands(command).every(
+		(words) => !words.some((w) => /printenv/i.test(w) && !LABEL.test(w)) || (words[0] === "printenv" && words.slice(1).every((w) => ENV_NAME.test(w))),
+	);
 }

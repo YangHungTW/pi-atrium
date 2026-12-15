@@ -16,6 +16,15 @@ export function flowStoreDir(): string {
 }
 
 /**
+ * What counts as a shell write for protected-config and protected-data: a write program, or a redirect. Not a
+ * redirect to /dev/null or to a file descriptor (2>/dev/null, >>/dev/null, 2>&1, >&-): those write no file.
+ * Anything else after > (a path, a variable, /dev/null with more after it) is a write, as before.
+ */
+const WRITE = String.raw`(>(?!>?\s*\/dev\/null(?=[\s;|&)\`]|$)|&(\d+|-)(?=[\s;|&)\`]|$))|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)`;
+/** pi-atrium's, pi's and herdr's settings and data under the home folder (protected-config). */
+const CONFIG_PATH = String.raw`(\.pi\/(memory|atrium|atrium-state|atrium-plugins|atrium\.env|atrium\.json|atrium-credentials\.env|kit|kit-state|kit\.env|board|agent|impossible\.json)|herdr-core\/|herdr-app\/)`;
+
+/**
  * Shell writes into one office's data root (PI_ATRIUM_DATA) and into the flow store are asked, like
  * those into ~/.pi. The flow store needs its own entry only where neither covers it (PI_ATRIUM_FLOW
  * elsewhere): under ~/.pi it is protected-config's.
@@ -26,12 +35,11 @@ function dataRules(): BashRule[] {
 	const dirs = [...(data ? [data] : []), ...((data && isWithin(flow, data)) || isWithin(flow, join(homedir(), ".pi")) ? [] : [flow])];
 	if (!dirs.length) return [];
 	const dir = `(${dirs.map((d) => d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`;
-	const write = String.raw`(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)`;
 	return [
 		{
 			id: "protected-data",
 			label: "用 shell 改這個 office 的 pi-atrium 資料（PI_ATRIUM_DATA）或確認紀錄（flow/）",
-			pattern: new RegExp(`${dir}(\\/|\\s|$)[^|;&]*${write}|${write}[^|;&]*${dir}(\\/|\\s|$)`),
+			pattern: new RegExp(`${dir}(\\/|\\s|$)[^|;&]*${WRITE}|${WRITE}[^|;&]*${dir}(\\/|\\s|$)`),
 		},
 	];
 }
@@ -246,6 +254,15 @@ function engineAuthPattern(): RegExp {
  */
 const ENGINE_GIT_CONFIG = /pushurl|pushinsteadof|\bGIT_CONFIG(_[A-Z0-9_]+)?\b/i;
 
+/** The secrets rule's two parts: files and commands that hold or show a secret, and listing the environment. */
+export const SECRET_FILES =
+	/(^|[\s'"=/<>])\.env(?!\.(example|sample|template|dist)\b)(\.[\w.-]+)?(\s|$|['"])|\.aws\/(credentials|config|sso)|\.ssh\/|\.netrc\b|\.docker\/config\.json|\.config\/gh\/|\.pi\/agent\/auth\.json|\.pi\/(atrium|kit|atrium-credentials)\.env|\bmaster\.key\b|config\/credentials\/[\w.-]+\.key\b|\.(pem|p12|pfx)\b|\bid_(rsa|ed25519|ecdsa)\b|\bsecurity\s+find-(generic|internet)-password\b|\bcredentials:(show|edit)\b/;
+/**
+ * printenv, and a bare `env` at the start of the line. Asked like the rest of the secrets rule, except where
+ * the bash tool's environment is the listed one and nothing else (permission-gate.ts, routine.ts envListing).
+ */
+export const ENV_LISTING = /\bprintenv\b|^\s*env\s*($|\|)/;
+
 export const BASH_RULES: BashRule[] = [
 	{ id: "engine-write", label: "執行引擎介面的寫入指令（decide、answer、dispatch、report、engine pair）", pattern: { test: isEngineWrite }, severity: "deny" },
 	{ id: "engine-auth", label: "讀寫引擎的 token 雜湊檔（engine-auth）", pattern: engineAuthPattern(), severity: "deny" },
@@ -273,8 +290,7 @@ export const BASH_RULES: BashRule[] = [
 	{
 		id: "secrets",
 		label: "讀寫機密檔（.env、金鑰、雲端憑證）",
-		pattern:
-			/(^|[\s'"=/<>])\.env(?!\.(example|sample|template|dist)\b)(\.[\w.-]+)?(\s|$|['"])|\.aws\/(credentials|config|sso)|\.ssh\/|\.netrc\b|\.docker\/config\.json|\.config\/gh\/|\.pi\/agent\/auth\.json|\.pi\/(atrium|kit|atrium-credentials)\.env|\bmaster\.key\b|config\/credentials\/[\w.-]+\.key\b|\.(pem|p12|pfx)\b|\bid_(rsa|ed25519|ecdsa)\b|\bsecurity\s+find-(generic|internet)-password\b|\bcredentials:(show|edit)\b|\bprintenv\b|^\s*env\s*($|\|)/,
+		pattern: new RegExp(`${SECRET_FILES.source}|${ENV_LISTING.source}`),
 	},
 	{
 		id: "cloud-cli",
@@ -305,8 +321,7 @@ export const BASH_RULES: BashRule[] = [
 	{
 		id: "protected-config",
 		label: "用 shell 改 pi-atrium、pi 設定、專案記憶或 herdr 設定",
-		pattern:
-			/(\.pi\/(memory|atrium|atrium-state|atrium-plugins|atrium\.env|atrium\.json|atrium-credentials\.env|kit|kit-state|kit\.env|board|agent|impossible\.json)|herdr-core\/|herdr-app\/)[^|;&]*(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)|(>|\btee\b|\bmv\b|\bcp\b|\brm\b|\bln\b|\bchmod\b|\bsed\s+-i\b|\bperl\s+-[a-z]*i)[^|;&]*(\.pi\/(memory|atrium|atrium-state|atrium-plugins|atrium\.env|atrium\.json|atrium-credentials\.env|kit|kit-state|kit\.env|board|agent|impossible\.json)|herdr-core\/|herdr-app\/)|\bpi\s+(install|remove|uninstall|update|config)\b/,
+		pattern: new RegExp(String.raw`${CONFIG_PATH}[^|;&]*${WRITE}|${WRITE}[^|;&]*${CONFIG_PATH}|\bpi\s+(install|remove|uninstall|update|config)\b`),
 	},
 	...dataRules(),
 ];

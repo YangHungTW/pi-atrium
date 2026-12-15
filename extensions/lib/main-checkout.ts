@@ -3,7 +3,8 @@
  *
  * - mainCheckouts(): the main checkouts the agents must not write (each project in the projects roots, and
  *   the one the current folder belongs to). permission-gate.ts blocks write / edit into them, and bash
- *   commands that name one and write. Matching a bash string cannot catch every way of writing, so:
+ *   commands that name one and write (a path that a command only reads does not count: cat <it>/REQ.md;
+ *   git status). Matching a bash string cannot catch every way of writing, so:
  * - the pre-commit hook (installMainGuard, from req_worktree) refuses a commit on the main checkout's
  *   default branch; PI_ATRIUM_ALLOW_MAIN_COMMIT=1 lets the person commit there on purpose;
  * - checkoutOf(): where a folder is (main checkout or a linked worktree, which branch), for worker and
@@ -14,6 +15,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isReallyWithin, projectRoots, realPath } from "./common.ts";
+import { programAt, simpleCommands } from "./rules.ts";
 
 /** The hook's marker: a pre-commit hook with it is ours. */
 export const HOOK_MARK = "# pi-atrium: no commits on the main checkout's default branch";
@@ -104,9 +106,83 @@ function pathWords(command: string): string[] {
 	return words.filter((w) => w.includes("/") || w === "." || w === ".." || w === "~");
 }
 
+/** Programs that only read the files they are given: no option of theirs writes a file or runs a command. */
+const READERS = new Set(["cat", "head", "tail", "ls", "wc", "grep", "egrep", "fgrep", "stat", "nl", "diff", "cmp"]);
+/** Redirects that write no file (2>/dev/null, 2>&1): taken out before looking for < and >. */
+const NO_FILE_REDIRECT = /\d*>>?\s*\/dev\/null(?=[\s;|&]|$)|\d*>&\d+(?=[\s;|&]|$)/g;
+
+/**
+ * A command line as its pipelines (split at ; && || and newlines), each as its stages (split at |), in the
+ * text as written. undefined when the line has anything this cannot split for sure: $, a backtick, a
+ * backslash, ( ) { }, a here-document, a lone & or an open quote.
+ */
+function pipelines(line: string): string[][] | undefined {
+	const out: string[][] = [];
+	let stages: string[] = [];
+	let stage = "";
+	let quote: "'" | '"' | null = null;
+	const endStage = () => {
+		if (stage.trim()) stages.push(stage);
+		stage = "";
+	};
+	const endPipeline = () => {
+		endStage();
+		if (stages.length) out.push(stages);
+		stages = [];
+	};
+	for (let i = 0; i < line.length; i++) {
+		const c = line[i]!;
+		const next = line[i + 1];
+		if (quote === "'") {
+			if (c === "'") quote = null;
+		} else if ("$`\\".includes(c)) return undefined;
+		else if (quote === '"') {
+			if (c === '"') quote = null;
+		} else if (c === "'" || c === '"') quote = c;
+		else if ("(){}".includes(c) || (c === "<" && next === "<")) return undefined;
+		else if (c === ";" || c === "\n" || (c === "&" && next === "&") || (c === "|" && next === "|")) {
+			endPipeline();
+			if (c === next) i++;
+			continue;
+		} else if (c === "|") {
+			if (next === "&") return undefined;
+			endStage();
+			continue;
+		} else if (c === "&" && line[i - 1] !== ">" && next !== ">") return undefined;
+		stage += c;
+	}
+	if (quote) return undefined;
+	endPipeline();
+	return out;
+}
+
+/** What can change which program a name runs (alias cat=…, export PATH=…, source lib.sh): a line with one is not split. */
+const REDEFINES = /(^|[\s;&|])(alias|function|export|declare|typeset|hash|enable|shopt|setopt|trap|source|\.|eval|exec|builtin)(\s|$)|\bPATH=/;
+
+/** Whether one stage only reads: a READERS program run as it is (nothing in front), with no redirect to or from a file. */
+function onlyReads(stage: string): boolean {
+	const commands = simpleCommands(stage.replace(NO_FILE_REDIRECT, " ")); // (simpleCommands splits at the & of 2>&1)
+	const words = commands[0];
+	if (commands.length !== 1 || !words || programAt(words) !== 0 || !READERS.has(words[0]!)) return false;
+	return !/[<>]/.test(stage.replace(NO_FILE_REDIRECT, " "));
+}
+
+/**
+ * The command without the pipelines that only read (cat <main checkout>/.pi-task/req/x/REQ.md; cat a | head):
+ * a path there is read, not written, whatever the rest of the line does. A pipeline with any other program in
+ * it stays whole (cat a | tee b, cat a | sh). The whole command, as before, when it cannot be split for sure,
+ * the split differs from rules.ts simpleCommands, or the line may change what a program's name runs.
+ */
+function withoutReads(command: string): string {
+	const all = REDEFINES.test(command) ? undefined : pipelines(command);
+	if (!all || all.flat().length !== simpleCommands(command.replace(NO_FILE_REDIRECT, " ")).length) return command;
+	return all.filter((stages) => !stages.every(onlyReads)).map((stages) => stages.join(" | ")).join(" ; ");
+}
+
 /**
  * The main checkout a bash command writes into, as far as its text shows: a word that is (or resolves to,
- * through symlinks and in any letter case) a path in a main checkout, in a command that writes. Or the
+ * through symlinks and in any letter case) a path in a main checkout, in a simple command that writes or
+ * runs something (reading a file there is not a write: withoutReads), or a redirect's target. Or the
  * folder it runs in, when that is a main checkout and the command writes. Not every way: a path built at
  * run time ($(…), variables, globs) is not seen. That is why the pre-commit hook is there as well.
  */
@@ -114,7 +190,7 @@ export function bashWritesMain(command: string, cwd: string, mains = mainCheckou
 	if (!WRITES.test(command)) return undefined;
 	const home = process.env.HOME ?? "";
 	const here = checkoutOf(cwd);
-	for (const w of pathWords(command)) {
+	for (const w of pathWords(withoutReads(command))) {
 		const abs = w === "~" || w.startsWith("~/") ? join(home, w.slice(1)) : isAbsolute(w) ? w : resolve(cwd, w);
 		const hit = inMainCheckout(abs, cwd, mains, here);
 		if (hit) return hit;

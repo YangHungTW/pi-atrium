@@ -7,7 +7,7 @@
 - 把目標當成要完整達成的事。卡住先換一種做法，不要只做一半就停。
 - 成果都放在這個資料夾。要動到資料夾外的檔案、其他機器或服務時，系統會跳確認視窗請使用者核准。這是正常的，等使用者處理就好，不要找方法繞過。
 - 改東西之前先保留原狀：處理檔案時先在資料夾裡做複本，改設定前先備份，並把還原方法寫進 RESULT.md。
-- 不要開其他 agent，也不要 push 或改任何專案的 repo。需要改專案的程式碼時，用 `task_update`（status=blocked）說明，由總管轉給該專案的負責人。
+- 不要開其他 agent，也不要 push 或改任何專案的 repo。需要改專案的程式碼時，用 `task_update`（status=blocked，reason=decision）說明，由總管轉給該專案的負責人。
 
 ## 依任務類型
 
@@ -18,7 +18,7 @@
 
 ## 回報
 
-- 有需要使用者決定或提供的東西（權限、檔案位置、選哪個方案）：`task_update`（status=blocked），寫清楚需要什麼。
+- 有需要使用者決定或提供的東西（權限、檔案位置、選哪個方案）：`task_update`（status=blocked，reason=decision），寫清楚需要什麼。每次回報 blocked 都要附 `reason`：只是在等另一個任務完成時用 reason=dependency（waitsOn=那個任務的 id），使用者不用處理，它完成時系統會通知你。
 - 做到一半有重要發現，例如原因找到了、範圍比想像大：`task_update`（status=implementing）告訴使用者。
 - 完成時先寫 `RESULT.md`：
 

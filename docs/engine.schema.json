@@ -137,7 +137,28 @@
             { "type": "null" }
           ]
         },
-        "rework": { "type": "integer", "minimum": 0 }
+        "rework": { "type": "integer", "minimum": 0 },
+        "blocked": {
+          "$ref": "#/$defs/blockedOn",
+          "description": "optional: only while status is blocked (engines before blocked reasons never give it: then treat a blocked requirement as needing the person's decision). Why it is blocked"
+        }
+      }
+    },
+    "blockedOn": {
+      "type": "object",
+      "required": ["reason", "needsPerson"],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "description": "decision (the person must decide something; also when the board keeps no reason), permission (an agent waits at a permission dialog: terminal), dependency (it waits for another requirement of the same project: waitsOn). Other values may appear: treat them as needing the person"
+        },
+        "needsPerson": {
+          "type": "boolean",
+          "description": "false only for a dependency whose requirement is on the board and neither killed nor cancelled: nothing for the person to do"
+        },
+        "terminal": { "type": "string", "description": "permission: the herdr terminal (agent name) waiting at the dialog" },
+        "waitsOn": { "$ref": "#/$defs/id", "description": "dependency: the id of the requirement it waits for (same project)" },
+        "waitsOnStatus": { "$ref": "#/$defs/status", "description": "dependency: the status of waitsOn now; absent when it is not on the board" }
       }
     },
     "historyEntry": {
@@ -181,8 +202,8 @@
           }
         },
         "confirmKind": {
-          "description": "kind question: what is being confirmed (provenflow Ask.kind). Other values may appear: show question.title.",
-          "anyOf": [{ "enum": ["approve_plan", "approve_gate_cmds", "accept", "merge", "kill", "open_pr", "verify_env", "approve_stage", "approve_flow", "run_hook", "choice", "free_text"] }, { "type": "string" }]
+          "description": "kind question: what is being confirmed (provenflow Ask.kind). permission: an agent's permission-gate dialog, waiting in that agent's own terminal (title: the rule's label, the agent and its terminal; question.detail: first line who asks, role, terminal, rule id and folder, then the whole command or path). Other values may appear: show question.title.",
+          "anyOf": [{ "enum": ["approve_plan", "approve_gate_cmds", "accept", "merge", "kill", "open_pr", "verify_env", "approve_stage", "approve_flow", "run_hook", "permission", "choice", "free_text"] }, { "type": "string" }]
         },
         "question": {
           "type": "object",
@@ -392,7 +413,7 @@
             "properties": {
               "kind": {
                 "type": "string",
-                "description": "verify, question, overdue_experiment, accept, approve, plan_review, blocked (more may be added). blocked also lists the answers by the person with no source (detail: 來源不明的回答：…)"
+                "description": "verify, question, overdue_experiment, accept, approve, plan_review, blocked (more may be added). blocked lists blocked requirements that need the person (not those that only wait for another requirement: onHold) and the answers by the person with no source (detail: 來源不明的回答：…)"
               },
               "items": {
                 "type": "array",
@@ -408,6 +429,23 @@
                   }
                 }
               }
+            }
+          }
+        },
+        "onHold": {
+          "description": "optional: only when there are any (engines before blocked reasons never give it). Blocked requirements that only wait for another requirement (blocked.reason dependency, needsPerson false): nothing for the person to do, so they are not in attention",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["project", "id", "title", "detail", "waitsOn", "waitsOnStatus"],
+            "properties": {
+              "project": { "$ref": "#/$defs/project" },
+              "id": { "$ref": "#/$defs/id" },
+              "title": { "type": "string" },
+              "detail": { "type": "string" },
+              "waitsOn": { "$ref": "#/$defs/id" },
+              "waitsOnStatus": { "$ref": "#/$defs/status" }
             }
           }
         },
@@ -465,7 +503,10 @@
             "properties": {
               "from": { "oneOf": [{ "$ref": "#/$defs/status" }, { "type": "null" }] },
               "to": { "$ref": "#/$defs/status" },
-              "note": { "type": "string" }
+              "note": { "type": "string" },
+              "reason": { "type": "string", "description": "optional, only when to is blocked and the requirement keeps a reason: decision, permission, dependency (as requirement.blocked.reason)" },
+              "terminal": { "type": "string", "description": "optional, reason permission: the terminal waiting at the dialog" },
+              "waitsOn": { "$ref": "#/$defs/id", "description": "optional, reason dependency: the requirement it waits for (same project)" }
             }
           }
         },

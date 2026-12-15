@@ -10,7 +10,11 @@
  *                no .pi-task/SUMMARY.md since the last board change
  *   verifier-gone  it is verifying, the owner runs, verifier_start gave the verifier the requirement at least
  *                watchdog.goneMinutes ago, its terminal (v-<id>) is gone and no acceptance came after that
- *   stalled      it is being worked on and its board has not changed for watchdog.stallMinutes
+ *   stalled      it is being worked on and its board has not changed for watchdog.stallMinutes; or it is
+ *                blocked only because it waits for another requirement (blocked.reason dependency), that one
+ *                is closed, and nothing moved for watchdog.stallMinutes since. While that one is open the
+ *                wait is expected and nothing is reported; blocked for a decision or a permission never is
+ *                (it waits on the person)
  * A gone terminal counts only watchdog.goneMinutes after the last board change, so a worker that is
  * just being started is not reported. Nothing on the board changes: the dispatcher tells the person
  * and suggests the next step (owner_dispatch, or asking the owner to run worker_start again).
@@ -22,7 +26,7 @@
 import { readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { agentName, appendLedger, clock, ownerOf, STATE_DIR, TASK_DIR } from "./common.ts";
-import { type Requirement, STATUS_LABEL } from "./board-store.ts";
+import { isOpen, type Requirement, STATUS_LABEL } from "./board-store.ts";
 
 export const WATCHDOG_FILE = process.env.PI_ATRIUM_WATCHDOG ?? join(STATE_DIR, "watchdog.json");
 
@@ -77,6 +81,21 @@ export function workerFinished(r: Requirement): boolean {
 }
 
 /**
+ * A requirement blocked on another one (same project) that is closed, with nothing moved since for
+ * stallMinutes: its owner was told (lib/blocked.ts) and did not take it up, or never got the message.
+ */
+function dependencyStall(r: Requirement, reqs: Requirement[], now: Date, opts: WatchOptions): Finding | undefined {
+	if (r.type === "task" || r.status !== "blocked" || r.blocked?.reason !== "dependency" || opts.stallMinutes === null) return undefined;
+	const dep = reqs.find((x) => x.project === r.project && x.id === r.blocked!.waitsOn);
+	if (!dep || isOpen(dep)) return undefined;
+	const since = (now.getTime() - Math.max(Date.parse(r.updated), Date.parse(dep.updated))) / 60_000;
+	if (!Number.isFinite(since) || since < opts.stallMinutes) return undefined;
+	const next = dep.status === "done" ? "可以問問負責人要不要繼續" : "要請使用者決定怎麼處理";
+	const text = `[${r.project}] ${r.id}「${r.title}」：在等的 ${dep.id} ${STATUS_LABEL[dep.status]}已經 ${duration(since)}，但它還停在「卡住」沒有動。${next}。`;
+	return { key: keyOf("stalled", r), kind: "stalled", project: r.project, id: r.id, updated: r.updated, text };
+}
+
+/**
  * What is wrong now, for every open requirement. `terminals`: undefined when `hc ls` could not tell
  * (not in herdr): then only stalls are looked for.
  */
@@ -91,6 +110,8 @@ export function findProblems(
 	const addresses = new Set((terminals ?? []).map((t) => t.address).filter(Boolean));
 	const out: Finding[] = [];
 	for (const r of reqs) {
+		const held = dependencyStall(r, reqs, now, opts);
+		if (held) out.push(held);
 		if (r.type === "task" || !(WORKING as readonly string[]).includes(r.status)) continue;
 		const since = (now.getTime() - Date.parse(r.updated)) / 60_000;
 		if (!Number.isFinite(since)) continue;

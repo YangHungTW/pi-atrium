@@ -16,9 +16,11 @@ import {
 	type AttentionKind,
 	attention as attentionAt,
 	type EngineRequirement,
+	type OnHoldItem,
+	onHold as onHoldAt,
 	toEngineRequirement as toEngineRequirementWith,
 } from "../../packages/provenflow/src/flow/view.ts";
-import { openAsks, placeOf, type QuestionItem, questionItem, unsourcedAnswers } from "./ask-view.ts";
+import { openAsks, PERMISSION, permissionText, placeOf, type QuestionItem, questionItem, unsourcedAnswers } from "./ask-view.ts";
 import { awaitingPrs, type AwaitingPr, daysUntil, isOpen, type Requirement, readReq } from "./board-store.ts";
 import { clock, QUICK_CMD_MS } from "./common.ts";
 import { config } from "./config.ts";
@@ -57,6 +59,8 @@ export interface EngineStatus {
 	/** count: items.length, the PRs and the questions; limit: the backpressure limit, which counts the PRs only. */
 	awaiting: { count: number; limit: number | null; items: (AwaitingPr | QuestionItem)[] };
 	attention: EngineAttention[];
+	/** Blocked only because they wait for another requirement: nothing for the person to do (not in attention). Absent when there are none. */
+	onHold?: OnHoldItem[];
 	requirements: EngineRequirement[];
 }
 
@@ -89,12 +93,14 @@ export function engineInfo() {
  */
 export function engineStatus(reqs: Requirement[], { all = false, eventsSeq = lastSeq() } = {}): EngineStatus {
 	const items = [...awaitingPrs(reqs), ...asksNow().map(questionItem)];
+	const held = onHoldAt(reqs, say);
 	return {
 		protocol: PROTOCOL,
 		generatedAt: clock().toISOString(),
 		eventsSeq,
 		awaiting: { count: items.length, limit: config().backpressure.maxAwaiting, items },
 		attention: attention(reqs),
+		...(held.length ? { onHold: held } : {}),
 		requirements: (all ? reqs : reqs.filter(isOpen)).map(toEngineRequirement),
 	};
 }
@@ -112,7 +118,9 @@ export function engineReq(project: string, id: string) {
 
 /**
  * What waits for the person, most urgent first: verification is the bottleneck, then the questions (open
- * asks). Only kinds with items. blocked also lists the answers by the person with no source (ask-view.ts).
+ * asks). Only kinds with items. blocked lists what needs the person (a decision, a permission, an unknown reason,
+ * a dependency that will never come), not what only waits for another requirement (status.onHold); it also
+ * lists the answers by the person with no source (ask-view.ts).
  */
 export function attention(reqs: Requirement[]): EngineAttention[] {
 	const now = clock();
@@ -158,14 +166,32 @@ const ATTENTION_LABEL: Record<EngineAttentionKind, string> = {
 	blocked: "卡住，需要你決定",
 };
 
-/** The first line is always the number of PRs waiting for verification, 0 included (the questions are listed below it). */
-export function renderAttention(s: Pick<EngineStatus, "awaiting" | "attention">): string {
-	const lines = s.attention.map(({ kind, items }) => {
+const ON_HOLD_LABEL = "在等其他需求，不需要你處理";
+
+/**
+ * The first line is always the number of PRs waiting for verification, 0 included (the questions are listed below it).
+ * The open permission asks come right after it, before everything else, each with its whole detail (agent,
+ * terminal, rule, command): an agent stands still until the person answers in that terminal. They are left
+ * out of the questions below.
+ * After what waits for the person, its own group: requirements that only wait for another one (onHold).
+ */
+export function renderAttention(s: Pick<EngineStatus, "awaiting" | "attention" | "onHold">): string {
+	const perms = s.awaiting.items.filter((i): i is QuestionItem => i.kind === "question" && i.confirmKind === PERMISSION);
+	const isPerm = (i: AttentionItem) => perms.some((p) => p.project === i.project && p.id === i.id && p.title === i.title);
+	const groups = s.attention.map((g) => (g.kind === "question" ? { ...g, items: g.items.filter((i) => !isPerm(i)) } : g)).filter((g) => g.items.length);
+	const lines = groups.map(({ kind, items }) => {
 		// tasks waiting for acceptance have no project worth showing
 		const line = (i: AttentionItem) => `${kind === "accept" ? "" : `[${i.project}] `}${i.id}　${i.title}${i.detail ? `：${i.detail}` : ""}`;
 		return `■ ${ATTENTION_LABEL[kind]}（${items.length}）\n${items.map((i) => `  • ${line(i)}`).join("\n")}`;
 	});
-	return `等你驗證：${s.awaiting.items.filter((i) => i.kind === "verify").length}\n${lines.length ? lines.join("\n") : "目前沒有在等你的事。"}`;
+	if (perms.length) {
+		const each = perms.map((p) => `  • ${permissionText({ ...p, ...(p.question.detail !== undefined ? { detail: p.question.detail } : {}) })}`);
+		lines.unshift(`■ 等你核准的權限，請到該終端按同意或拒絕（${perms.length}）\n${each.join("\n")}`);
+	}
+	const held = s.onHold?.length
+		? `\n■ ${ON_HOLD_LABEL}（${s.onHold.length}）\n${s.onHold.map((i) => `  • [${i.project}] ${i.id}　${i.title}：${i.detail}`).join("\n")}`
+		: "";
+	return `等你驗證：${s.awaiting.items.filter((i) => i.kind === "verify").length}\n${lines.length ? lines.join("\n") : "目前沒有在等你的事。"}${held}`;
 }
 
 // --- events ---------------------------------------------------------------------------
@@ -192,7 +218,12 @@ export function toEngineEvent(e: StoredEvent): EngineEvent {
  * requirements without a flow snapshot get the flow of the project's settings.
  */
 export function toEngineRequirement(r: Requirement): EngineRequirement {
-	return toEngineRequirementWith(r, () => projectFlowSync(r.projectPath)?.map((s) => ({ id: s.id, kind: s.type, name: stageName(s) })), say);
+	return toEngineRequirementWith(
+		r,
+		() => projectFlowSync(r.projectPath)?.map((s) => ({ id: s.id, kind: s.type, name: stageName(s) })),
+		say,
+		(id) => readReq(r.project, id),
+	);
 }
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");

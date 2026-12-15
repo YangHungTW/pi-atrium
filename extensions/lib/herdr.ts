@@ -38,6 +38,33 @@ export function hcSendWith(exec: Exec, to: string | undefined, text: string): st
 }
 
 /**
+ * A message for an owner or an assistant that must not be lost (lib/blocked.ts: what it waited for is over).
+ * Like hcSend, but when `hc send` fails or there is nobody to send to (its terminal is gone), the message is
+ * kept in the outbox, so the dispatcher learns of it within a minute and can hand the work over again.
+ */
+export function sendOrKeepWith(exec: Exec, to: string | undefined, text: string): string {
+	const keep = !engineMode() && getRole() !== "solo";
+	const failed = () => {
+		if (keep) queueReport({ ...(to ? { to } : {}), text: `（沒送到${to ? ` ${to}` : "負責人"}，它的終端可能不在了）${text}`, why: "send-failed" });
+	};
+	if (!to) {
+		failed();
+		return "";
+	}
+	if (to === process.env.HC_TERMINAL_ID) return "";
+	void exec("hc", ["send", to, text], { timeout: 90_000 })
+		.then((r) => {
+			appendLedger({ type: "report", to, ok: r.code === 0, text: text.slice(0, 200) });
+			if (r.code !== 0) failed();
+		})
+		.catch(() => {
+			appendLedger({ type: "report", to, ok: false, text: text.slice(0, 200) });
+			failed();
+		});
+	return `已通知 ${to}`;
+}
+
+/**
  * A report for the dispatcher (the person's window). Like hcSend, but never dropped: when no dispatcher is
  * known, or `hc send` fails, the report is kept in the outbox (lib/outbox.ts) and the dispatcher takes it within a
  * minute of running. Returns what to tell the caller.

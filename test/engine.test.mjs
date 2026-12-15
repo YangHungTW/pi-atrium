@@ -278,6 +278,33 @@ check(
 const verify = st.json?.attention.find((a) => a.kind === "verify");
 check("status: verify items carry env and url", verify?.items.find((i) => i.id === "cart-two-prs")?.detail === "staging https://github.com/acme/shop/pull/1、prod https://github.com/acme/shop/pull/2", show(verify));
 check("status: open requirements only", st.json?.requirements.length === 6 && st.json.requirements.every((r) => r.open), show(st.json?.requirements.map((r) => r.id)));
+// blocked reasons (test/blocked.test.mjs has the rest): the new fields are there, optional, and checked by the schema
+const stuckOne = st.json?.requirements.find((r) => r.id === "stuck-one");
+check(
+	"status: a blocked requirement with no reason on file is a decision that needs the person, labelled as before; the others have no blocked field, and there is no onHold",
+	show(stuckOne?.blocked) === show({ reason: "decision", needsPerson: true }) && stuckOne.statusLabel === "卡住，需要你決定" &&
+		st.json.requirements.filter((r) => r.id !== "stuck-one").every((r) => !("blocked" in r)) && !("onHold" in st.json),
+	show([stuckOne?.blocked, st.json?.onHold]),
+);
+{
+	const { blocked: _b, ...old } = stuckOne ?? {};
+	const held = { project: "shop", id: "part-two", title: "t", detail: "等 part-one（實作中）", waitsOn: "part-one", waitsOnStatus: "implementing" };
+	const { onHold: _h, ...oldStatus } = st.json ?? {};
+	const ev = { protocol: 1, seq: 1, ts: day(1), type: "req.status", project: "shop", id: "part-two", from: "implementing", to: "blocked", note: "n" };
+	check(
+		"schema: blocked, onHold and the req.status reason are optional (an output without them is valid), and wrong ones are refused (both checkers)",
+		[valid, (v, d) => (tbValid(v, d) ? [] : ["invalid"])].every(
+			(ok) =>
+				ok(old, "requirement").length === 0 && ok(oldStatus, "statusOutput").length === 0 && ok(ev, "event").length === 0 &&
+				ok({ ...old, blocked: { reason: "dependency", needsPerson: false, waitsOn: "part-one", waitsOnStatus: "implementing" } }, "requirement").length === 0 &&
+				ok({ ...old, blocked: { reason: "permission", needsPerson: true, terminal: "w-part-two" } }, "requirement").length === 0 &&
+				ok({ ...oldStatus, onHold: [held] }, "statusOutput").length === 0 && ok({ ...ev, reason: "dependency", waitsOn: "part-one" }, "event").length === 0 &&
+				ok({ ...old, blocked: { reason: "dependency" } }, "requirement").length > 0 && ok({ ...old, blocked: { reason: 1, needsPerson: true } }, "requirement").length > 0 &&
+				ok({ ...old, blocked: { reason: "dependency", needsPerson: false, waitsOnStatus: "waiting" } }, "requirement").length > 0 &&
+				ok({ ...oldStatus, onHold: [{ ...held, waitsOnStatus: undefined }] }, "statusOutput").length > 0 && ok({ ...ev, reason: 3 }, "event").length > 0 && ok({ ...ev, waitsOn: "X" }, "event").length > 0,
+		),
+	);
+}
 const stAll = cli("status", "--all");
 check("status --all: closed ones in requirements, not in awaiting", stAll.json?.requirements.length === 8 && stAll.json.awaiting.count === 3 && valid(stAll.json, "statusOutput").length === 0, show(stAll.json?.awaiting));
 

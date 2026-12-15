@@ -339,6 +339,7 @@ check(
 );
 
 // every confirm above is in the flow store once asked and once answered, none left waiting
+// (the gates': 3, not one per PR: the qa and prod PRs are at the staging PR's commit, their gate result is the recorded one)
 const all = flowEvents();
 const askedIds = all.filter((e) => e.type === "confirm.asked").map((e) => e.id);
 const answeredIds = all.filter((e) => e.type === "confirm.answered").map((e) => e.id);
@@ -346,7 +347,7 @@ const kindsAsked = all.filter((e) => e.type === "confirm.asked").map((e) => e.ki
 check(
 	"the flow store: every ask answered exactly once, none left open (14 of board's, plus the flows' and the gates')",
 	kindsAsked.filter((k) => !ON_THE_WAY.includes(k)).length === 14 && kindsAsked.filter((k) => k === "approve_flow").length === 3 &&
-		kindsAsked.filter((k) => k === "approve_gate_cmds").length === 6 && show([...askedIds].sort()) === show([...answeredIds].sort()) && Object.keys(JSON.parse(readFileSync(`${FLOW}/state.json`, "utf8")).state.asks).length === 0,
+		kindsAsked.filter((k) => k === "approve_gate_cmds").length === 3 && show([...askedIds].sort()) === show([...answeredIds].sort()) && Object.keys(JSON.parse(readFileSync(`${FLOW}/state.json`, "utf8")).state.asks).length === 0,
 	show({ askedIds, answeredIds }),
 );
 

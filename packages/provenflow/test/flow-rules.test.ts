@@ -10,20 +10,24 @@ import {
 	awaitingChanged,
 	awaitingPrs,
 	blockedBy,
+	blockedOn,
 	completeStage,
 	currentStage,
 	defaultFlow,
 	engineStages,
 	eventLine,
 	eventLines,
+	flowDrift,
 	FLOW_MESSAGE_CODES,
 	type FlowMessage,
 	lastSeqIn,
 	MAX_LINE,
+	onHold,
 	overdueExperiment,
 	parseFlow,
 	pointTo,
 	readEventLines,
+	realignFlow,
 	type Requirement,
 	reqEvents,
 	type Say,
@@ -144,6 +148,82 @@ test("currentStage, completeStage (the host gives the time), pointTo and blocked
 	assert.equal(blockedBy(r, stages, stages[2]!), undefined);
 });
 
+test("flowDrift and realignFlow: a requirement follows its project's flow after the flow changed", () => {
+	const PROD = defaultFlow([{ name: "prod", base: "main" }]);
+	const ids = (r: Requirement) => r.flow?.map((s) => s.id);
+	const flowOf = (raw: unknown): Stage[] => {
+		const p = parseFlow(raw);
+		assert.ok("stages" in p);
+		return p.stages;
+	};
+	const LONG = flowOf([{ type: "approve", id: "plan" }, { type: "implement" }, { type: "gate" }, { type: "pr", base: "staging" }, { type: "verify", env: "staging" }, { type: "pr", name: "prod", base: "main" }, { type: "wait", for: "merged", pr: "prod" }]);
+	const SHORT = flowOf([{ type: "approve", id: "plan" }, { type: "implement" }, { type: "pr", name: "prod", base: "main" }, { type: "wait", for: "merged", pr: "prod" }]);
+
+	// never pointed, or on the same flow: no drift, and realigning is a no-op that touches nothing
+	assert.equal(flowDrift(req(), PROD), undefined);
+	const same = req();
+	pointTo(same, DEFAULT, say);
+	const before = JSON.stringify(same);
+	assert.equal(flowDrift(same, DEFAULT), undefined);
+	assert.deepEqual(realignFlow(same, DEFAULT, say), { changed: false, kept: [], dropped: [], next: DEFAULT[0] });
+	assert.equal(JSON.stringify(same), before);
+
+	// the incident: created on the default flow, then the project turned out to have prod only; nothing done yet
+	const r = req({ status: "planning" });
+	pointTo(r, DEFAULT, say);
+	assert.deepEqual(flowDrift(r, PROD), {
+		was: [{ id: "staging-pr", kind: "pr" }, { id: "staging-verify", kind: "verify" }, { id: "prod-pr", kind: "pr" }, { id: "prod-merged", kind: "wait" }],
+		now: [{ id: "prod-pr", kind: "pr" }, { id: "prod-merged", kind: "wait" }],
+	});
+	const moved = realignFlow(r, PROD, say);
+	assert.ok(!("refused" in moved) && moved.changed && moved.next?.id === "prod-pr");
+	assert.equal(r.stage?.id, "prod-pr");
+	assert.deepEqual(ids(r), ["prod-pr", "prod-merged"]);
+	assert.equal(flowDrift(r, PROD), undefined);
+	assert.equal(r.history.length, 1); // the host records the move; the core leaves the rest alone
+
+	// after the plan was approved: the stage stays done with its record, and what the host keeps
+	// beside it (pi-atrium's plan approval) is not touched
+	const planned = { ...req(), plan: { at: AT, via: "confirm" } };
+	pointTo(planned, LONG, say);
+	completeStage(planned, LONG, LONG[0]!, "dispatcher", AT, say, "approved");
+	assert.deepEqual(realignFlow(planned, SHORT, say), { changed: true, kept: ["plan"], dropped: [], next: SHORT[1] });
+	assert.deepEqual(planned.stages, { plan: { at: AT, by: "dispatcher", note: "approved" } });
+	assert.deepEqual(planned.plan, { at: AT, via: "confirm" });
+
+	// after implement is done: kept; a done stage the new flow has not (gate) no longer counts
+	const built = req();
+	pointTo(built, LONG, say);
+	for (const s of LONG.slice(0, 3)) completeStage(built, LONG, s, "owner", AT, say);
+	assert.deepEqual(realignFlow(built, SHORT, say), { changed: true, kept: ["plan", "implement"], dropped: ["gate"], next: SHORT[2] });
+	assert.deepEqual(Object.keys(built.stages ?? {}), ["plan", "implement"]);
+
+	// an open staging PR, and a recorded verification, for an environment the new flow has no PR for: refused
+	const inPr = req({ prs: { staging: pr(1) } });
+	pointTo(inPr, DEFAULT, say);
+	const untouched = JSON.stringify(inPr);
+	assert.deepEqual(realignFlow(inPr, PROD, say), { refused: [{ code: "realign.open_pr", env: "staging", url: pr(1).url }] });
+	assert.equal(JSON.stringify(inPr), untouched);
+	inPr.verified.staging = AT;
+	assert.deepEqual(realignFlow(inPr, PROD, say, ["staging"]), { refused: [{ code: "realign.verified", env: "staging" }] });
+	// the host found that PR merged or closed, and nothing was verified there: it may be left behind
+	delete inPr.verified.staging;
+	const left = realignFlow(inPr, PROD, say, ["staging"]);
+	assert.ok(!("refused" in left) && left.next?.id === "prod-pr");
+
+	// a person's stage is never done by the move: the same id as another type, or done under a flow not recorded
+	const swapped = req();
+	const OWNER_FIRST = flowOf([{ type: "implement", id: "step" }, { type: "pr", base: "main" }]);
+	const PERSON_FIRST = flowOf([{ type: "approve", id: "step" }, { type: "pr", base: "main" }]);
+	pointTo(swapped, OWNER_FIRST, say);
+	completeStage(swapped, OWNER_FIRST, OWNER_FIRST[0]!, "owner", AT, say);
+	assert.deepEqual(realignFlow(swapped, PERSON_FIRST, say), { changed: true, kept: [], dropped: ["step"], next: PERSON_FIRST[0] });
+	const old = req({ stage: { id: "gone", name: "x", type: "gate", who: "owner" }, stages: { step: { at: AT, by: "owner" } } });
+	assert.deepEqual(flowDrift(old, PERSON_FIRST)?.was, [{ id: "gone", kind: "gate" }]);
+	const kept = realignFlow(old, PERSON_FIRST, say);
+	assert.ok(!("refused" in kept) && kept.dropped.join() === "step" && kept.next?.id === "step");
+});
+
 test("reqEvents: order and fields; awaiting.changed only when given", () => {
 	const before = req();
 	const after = req({ status: "in_pr", prs: { staging: pr(1) }, stage: { id: "staging-verify", name: "你驗證 staging", type: "verify", who: "person" } });
@@ -177,6 +257,42 @@ test("attention and overdue experiments use the host's day count, never its cloc
 		{ kind: "overdue_experiment", items: [{ project: "shop", id: "exp", title: "購物車", detail: '{"code":"attention.overdue","days":9,"metric":"點擊率"}' }] },
 		{ kind: "blocked", items: [{ project: "shop", id: "stuck", title: "購物車", detail: "開始" }] },
 	]);
+});
+
+test("blocked: the reason decides whether the person has anything to do", () => {
+	const stuck = (blocked?: Requirement["blocked"], id = "stuck") => req({ id, status: "blocked", ...(blocked ? { blocked } : {}) });
+	const board = [req({ id: "open-one" }), req({ id: "done-one", status: "done" }), req({ id: "killed-one", status: "killed" }), req({ id: "other", project: "blog" })];
+	const find = (id: string) => board.find((x) => x.project === "shop" && x.id === id);
+	assert.equal(blockedOn(req(), find), undefined);
+	assert.deepEqual(blockedOn(stuck(), find), { reason: "decision", needsPerson: true });
+	assert.deepEqual(blockedOn(stuck({ reason: "permission", terminal: "w-1" }), find), { reason: "permission", needsPerson: true, terminal: "w-1" });
+	assert.deepEqual(blockedOn(stuck({ reason: "later-version", waitsOn: "open-one" }), find), { reason: "later-version", needsPerson: true });
+	const dep = (waitsOn: string) => blockedOn(stuck({ reason: "dependency", waitsOn }), find);
+	assert.deepEqual(dep("open-one"), { reason: "dependency", needsPerson: false, waitsOn: "open-one", waitsOnStatus: "implementing" });
+	assert.deepEqual(dep("done-one"), { reason: "dependency", needsPerson: false, waitsOn: "done-one", waitsOnStatus: "done" });
+	assert.deepEqual(dep("killed-one"), { reason: "dependency", needsPerson: true, waitsOn: "killed-one", waitsOnStatus: "killed" });
+	assert.deepEqual(dep("other"), { reason: "dependency", needsPerson: true, waitsOn: "other" }); // another project's: not found
+	assert.deepEqual(dep("stuck"), { reason: "dependency", needsPerson: true, waitsOn: "stuck" }); // itself
+	assert.deepEqual(blockedOn(stuck({ reason: "dependency" }), find), { reason: "dependency", needsPerson: true });
+
+	// attention keeps what needs the person; onHold takes the rest, with the other requirement's status
+	const reqs = [...board, stuck(undefined, "plain"), stuck({ reason: "dependency", waitsOn: "open-one" }, "waits"), stuck({ reason: "dependency", waitsOn: "killed-one" }, "orphan")];
+	const blocked = attention(reqs, () => 1, say).find((a) => a.kind === "blocked")!;
+	assert.deepEqual(blocked.items.map((i) => i.id), ["plain", "orphan"]);
+	assert.equal(blocked.items[0]!.detail, "開始"); // a plain decision: the note as it is
+	assert.equal(JSON.parse(blocked.items[1]!.detail).code, "attention.blocked");
+	assert.deepEqual(onHold(reqs, say).map((i) => [i.id, i.waitsOn, i.waitsOnStatus]), [["waits", "open-one", "implementing"]]);
+	const view = toEngineRequirement(reqs.at(-2)!, () => undefined, say, find);
+	assert.deepEqual([view.blocked, JSON.parse(view.statusLabel).code], [{ reason: "dependency", needsPerson: false, waitsOn: "open-one", waitsOnStatus: "implementing" }, "status.blocked"]);
+	assert.ok(!("blocked" in toEngineRequirement(req(), () => undefined, say))); // only while blocked
+	assert.equal(toEngineRequirement(stuck(), () => undefined, say).statusLabel, '{"code":"status","status":"blocked"}'); // no reason: the label as before
+
+	// req.status carries the reason; a change of reason while blocked is an event, the told mark is not
+	const waits = reqs.at(-2)!;
+	assert.deepEqual(reqEvents(req({ id: "waits" }), waits), [{ type: "req.status", project: "shop", id: "waits", from: "implementing", to: "blocked", note: "開始", reason: "dependency", waitsOn: "open-one" }]);
+	assert.deepEqual(reqEvents(req({ id: "plain" }), stuck(undefined, "plain")), [{ type: "req.status", project: "shop", id: "plain", from: "implementing", to: "blocked", note: "開始" }]);
+	assert.deepEqual(reqEvents(waits, { ...waits, blocked: { ...waits.blocked!, told: "done" } }), []);
+	assert.deepEqual(reqEvents(waits, { ...waits, blocked: { reason: "decision" } }).map((e) => [e.from, e.to, e.reason]), [["blocked", "blocked", "decision"]]);
 });
 
 test("engine view: stages from the snapshot, else the project (asked only then); index null in its two cases", () => {

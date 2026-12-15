@@ -6,16 +6,18 @@
  * Tools
  *   projects_list  (dispatcher)  git repos under PI_ATRIUM_PROJECTS_ROOT, with a short description
  *   board          (everyone)    list requirements across projects
- *   req_update     (owner)       create a requirement / change its status; reports to the dispatcher
+ *   req_update     (owner)       create a requirement / change its status (blocked: with the reason, lib/blocked.ts);
+ *                                reports to the dispatcher
  *   req_define     (owner)       the contract: goal, guardrails, definition of done, checks, real constraints
  *   req_worktree   (owner)       the requirement's worktree, in herdr's worktree folder
+ *   req_realign    (owner)       move a requirement onto the project's flow after the flow changed
  *   open_pr        (owner)       backpressure (only if you set a limit) + size check + gate & checks + your approval
  *                                (not asked for a PR before the last, prod, one once the plan is approved: confirm.autoStagingPr),
  *                                then push and open the PR; tells you how many PRs now wait for you
  *   req_verify     (dispatcher)  you confirm an environment was verified; unlocks the next environment's PR
  *   req_kill       (dispatcher)  you decide to kill a requirement or experiment
  * Command
- *   /status                      what needs you first, then the rest of the board
+ *   /status                      what needs you first (open permission asks at the top), then the rest of the board
  *
  * Verification, deciding and killing are the bottlenecks once building is cheap, so the board is
  * built around them: every requirement has a written definition of done and checks, PRs carry
@@ -54,12 +56,15 @@ import {
 	STATUSES,
 	recordEvidence,
 	type Status,
+	statusText,
 	writeReq,
 } from "./lib/board-store.ts";
+import { blockFor, REASON_HELP, releaseWaiters } from "./lib/blocked.ts";
 import { config, engineMode } from "./lib/config.ts";
 import { checkoutOf, installMainGuard } from "./lib/main-checkout.ts";
 import type { ConfirmKind } from "../packages/provenflow/src/types.ts";
 import { confirmVia, markSourcesSince, withdrawOrphanAsks } from "./lib/ask-bridge.ts";
+import { permissionNotice } from "./lib/ask-view.ts";
 import { autoApproved, isPlanStage, isProdPr, POLICY, type PolicyName, planWanted, SITE_POLICIES, secondConfirm } from "./lib/confirm-policy.ts";
 import { engineStatus, renderAttention as renderEngineAttention } from "./lib/engine.ts";
 import { hostGit } from "./lib/engine-git.ts";
@@ -71,6 +76,7 @@ import { applyKill, killConfirm, recordKillDecision } from "./lib/kill.ts";
 import { acceptanceRequired, DEFAULT_VERIFY, footerSection, notAccepted } from "./lib/acceptance.ts";
 import { testChangesIn, testFooter, testNote, testsWeakened } from "./lib/test-changes.ts";
 import { approveFlow, blockedBy, completeStage, isStageDone, pointTo, renderFlow, type Stage, stageName, WHO } from "./lib/flow.ts";
+import { flowMismatch, realign } from "./lib/flow.ts";
 import { type LoadedProject, loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
 import { callProvider, type ProviderSetting, resolveProvider } from "./lib/providers.ts";
 import { BASH_RULES } from "./lib/rules.ts";
@@ -113,6 +119,19 @@ export default function board(pi: ExtensionAPI) {
 			if (ok !== true) return { error: ok };
 		}
 		return { project, stages: project.config.flow };
+	}
+
+	/** Open requirements whose recorded flow is no longer their project's, as lines under the board. */
+	async function staleFlows(reqs: Requirement[]): Promise<string> {
+		const out: string[] = [];
+		for (const r of reqs) {
+			if (!isOpen(r) || r.type === "task" || !(r.flow || r.stage)) continue;
+			const dir = r.worktree && existsSync(r.worktree) ? r.worktree : r.projectPath;
+			const project = existsSync(dir) ? await loadProject(exec, dir) : undefined;
+			const off = project && !project.error ? flowMismatch(r, project.config.flow) : undefined;
+			if (off) out.push(off);
+		}
+		return out.length ? `\n\n${out.join("\n\n")}` : "";
 	}
 
 	/** The PR's state (OPEN, MERGED, CLOSED); undefined when it cannot be checked. */
@@ -165,13 +184,19 @@ export default function board(pi: ExtensionAPI) {
 		return { name: slug(basename(main)), path: main };
 	}
 
-	/** The dispatcher's round: kept reports and the watch's findings, each as a message to its own session. */
+	/** The dispatcher's round: open permission asks, kept reports and the watch's findings, each as a message to its own session. */
 	let watchTimer: ReturnType<typeof setInterval> | undefined;
 	let watching = false;
+	/** The permission asks this dispatcher was told of (lib/ask-view.ts permissionNotice): each once. */
+	const toldAsks = new Set<string>();
 	async function watchRound(): Promise<void> {
 		if (watching) return;
 		watching = true;
 		try {
+			// an agent waiting on a permission dialog in its own terminal: say who, where and what (asks of dead agents go first)
+			await withdrawOrphanAsks().catch((e) => appendLedger({ type: "flow-ask-error", command: "orphans", error: (e as Error).message }));
+			const asking = permissionNotice(toldAsks);
+			if (asking) pi.sendMessage({ customType: "atrium-permission", content: asking, display: true }, { triggerTurn: true, deliverAs: "followUp" });
 			const kept = outboxMessage(takeOutbox());
 			if (kept) pi.sendMessage({ customType: "atrium-outbox", content: kept, display: true }, { triggerTurn: true, deliverAs: "followUp" });
 			const found = await watchOnce(listReqs(), exec, config().watchdog);
@@ -262,7 +287,7 @@ export default function board(pi: ExtensionAPI) {
 		name: "board",
 		label: "Board",
 		description:
-			"List requirements across projects with their stage, PR links and verification evidence. view=attention lists only what waits for the person (plans to approve, blocked work, PRs to verify, experiments past their kill date) — start with that.",
+			"List requirements across projects with their stage, PR links and verification evidence. view=attention lists only what waits for the person (plans to approve, blocked work, PRs to verify, experiments past their kill date) — start with that. Its last group, requirements that only wait for another requirement, needs nothing from the person.",
 		parameters: Type.Object({
 			project: Type.Optional(Type.String({ description: "Project name (as in projects_list)" })),
 			view: Type.Optional(Type.String({ description: "attention (what waits for the person), open (default) or all" })),
@@ -271,7 +296,7 @@ export default function board(pi: ExtensionAPI) {
 			const all = listReqs(params.project);
 			if (params.view === "attention") return text(renderAttention(all));
 			const reqs = params.view === "all" ? all : all.filter(isOpen);
-			return { content: [{ type: "text", text: renderBoard(reqs) }], details: { count: reqs.length } };
+			return { content: [{ type: "text", text: renderBoard(reqs) + (await staleFlows(reqs)) }], details: { count: reqs.length } };
 		},
 	});
 
@@ -280,13 +305,16 @@ export default function board(pi: ExtensionAPI) {
 		name: "req_update",
 		label: "Requirement update",
 		description:
-			"Create a requirement in this project or move it to a new status, with a one-line note. Every call is reported to the dispatcher, so call it at every stage change, when blocked, and when you need a decision. Statuses: queued (accepted, waiting for a free slot), planning, plan_review (needs req_define first; wait for the person's approval), implementing, verifying, in_pr (open_pr sets this), blocked, done (only after the last environment's PR is merged), cancelled (duplicate / no longer needed). Killing is the person's decision: ask for it with status=blocked; the dispatcher records it with req_kill.",
+			"Create a requirement in this project or move it to a new status, with a one-line note. Every call is reported to the dispatcher, so call it at every stage change, when blocked, and when you need a decision. Statuses: queued (accepted, waiting for a free slot), planning, plan_review (needs req_define first; wait for the person's approval), implementing, verifying, in_pr (open_pr sets this), blocked (always with reason: decision, permission or dependency, see reason), done (only after the last environment's PR is merged), cancelled (duplicate / no longer needed). Killing is the person's decision: ask for it with status=blocked, reason=decision; the dispatcher records it with req_kill.",
 		parameters: Type.Object({
 			id: Type.String({ description: "Requirement id, lowercase, e.g. 20261204-coupon-expiry" }),
 			status: Type.String({ description: `One of: ${STATUSES.join(", ")}` }),
 			note: Type.String({ description: "One or two lines for the person: what happened, what is needed" }),
 			title: Type.Optional(Type.String({ description: "Required when creating the requirement" })),
 			worktree: Type.Optional(Type.String({ description: "The requirement's worktree path, once created" })),
+			reason: Type.Optional(Type.String({ description: `With status=blocked, why. ${REASON_HELP}` })),
+			terminal: Type.Optional(Type.String({ description: "reason=permission: the terminal (agent name, e.g. w-<id>) waiting at the permission dialog" })),
+			waitsOn: Type.Optional(Type.String({ description: "reason=dependency: the id of the requirement of this project it waits for" })),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (role !== "owner" && role !== "solo") return text("只有專案負責人能更新需求。");
@@ -321,6 +349,16 @@ export default function board(pi: ExtensionAPI) {
 				if ("error" in f) return text(f.error);
 				pointTo(r, f.stages);
 				flowNote = `\n這個需求的流程：\n${renderFlow(f.stages, r)}`;
+				// a new requirement in a project with no settings file: the flow above is an assumption, say so
+				if (!r.history.length && !f.project.file) {
+					flowNote += `\n⚠ 這個專案還沒有設定檔（${join(proj.path, ".pi-task", "project.json")}），上面是假設的預設流程（staging → prod）。請先跟使用者確定專案設定（environments 或 flow、gate、branchFrom）再繼續；之後才改設定，要用 req_realign 把需求移到新流程。`;
+				}
+			} else if (status !== "done") {
+				// the status is still recorded (blocked, a report...), but never without saying the flow moved
+				const dir = r.worktree && existsSync(r.worktree) ? r.worktree : proj.path;
+				const now = await loadProject(exec, dir);
+				const off = now.error ? undefined : flowMismatch(r, now.config.flow);
+				if (off) flowNote = `\n${off}`;
 			}
 			if ((status === "plan_review" || status === "implementing") && !r.spec) {
 				return text("還沒有完成定義。請先用 req_define 寫下目標、護欄、驗收條件和檢查方式。");
@@ -329,6 +367,8 @@ export default function board(pi: ExtensionAPI) {
 			if (status === "done") {
 				const f = await flowFor(r.worktree ?? proj.path, ctx);
 				if ("error" in f) return text(f.error);
+				const off = flowMismatch(r, f.stages);
+				if (off) return text(`還不能標記完成。${off}`);
 				// acceptance (lib/acceptance.ts): open_pr asks for it; a flow with no PR asks here
 				if (r.spec && !f.stages.some((s) => s.type === "pr")) {
 					const required = acceptanceRequired((await loadProject(exec, r.projectPath ?? proj.path)).config.verify);
@@ -353,6 +393,10 @@ export default function board(pi: ExtensionAPI) {
 					return text(`還不能標記完成，還有這些關卡：\n${left.map((s) => `- ${s.type === "pr" ? `${s.name} 的 PR 還沒開` : stageName(s)}`).join("\n")}`);
 				}
 			}
+			// why it is blocked (lib/blocked.ts); writeReq drops it once the requirement moves on
+			const why = status === "blocked" ? blockFor(r, params) : undefined;
+			if (why && "error" in why) return text(why.error);
+			if (why) r.blocked = why.blocked;
 			if (params.title) r.title = params.title;
 			if (params.worktree) r.worktree = absPath(ctx.cwd, params.worktree);
 			// work going back after a PR was opened, or after done, is the slop signal
@@ -373,8 +417,10 @@ export default function board(pi: ExtensionAPI) {
 			}
 			writeReq(r);
 			appendLedger({ type: "req", project: r.project, id: r.id, status: r.status });
-			const sent = reportToDispatcher(pi, `[${r.project}] ${r.id}「${r.title}」：${STATUS_LABEL[r.status]}。${params.note}${cmds}`);
-			return text(`已更新 ${r.project}/${r.id} → ${STATUS_LABEL[r.status]}。${sent}${flowNote}`);
+			const sent = reportToDispatcher(pi, `[${r.project}] ${r.id}「${r.title}」：${statusText(r)}。${params.note}${cmds}`);
+			// requirements that waited on this one (lib/blocked.ts): their owner is this one
+			const freed = releaseWaiters(r, role, exec, true);
+			return text(`已更新 ${r.project}/${r.id} → ${statusText(r)}。${sent}${flowNote}${freed ? `\n${freed}` : ""}`);
 		},
 	});
 
@@ -470,6 +516,8 @@ export default function board(pi: ExtensionAPI) {
 
 			const f = await flowFor(proj.path, ctx);
 			if ("error" in f) return text(f.error);
+			const off = flowMismatch(r, f.stages);
+			if (off) return text(off);
 			const project = f.project;
 			const impl = f.stages.find((s) => s.type === "implement");
 			const wait = impl && blockedBy(r, f.stages, impl);
@@ -561,6 +609,8 @@ export default function board(pi: ExtensionAPI) {
 			const wt = r.worktree;
 			const f = await flowFor(wt, ctx);
 			if ("error" in f) return text(f.error);
+			const off = flowMismatch(r, f.stages);
+			if (off) return text(off);
 			const project = f.project;
 			const envs = project.config.environments;
 			const stage = f.stages.find((s) => s.type === "pr" && s.name === params.env);
@@ -689,6 +739,8 @@ export default function board(pi: ExtensionAPI) {
 			if (!r.prs[params.env]) return text(`${params.env} 的 PR 還沒開，不能標記驗證通過。`);
 			const f = await flowFor(r.worktree ?? r.projectPath, ctx);
 			if ("error" in f) return text(f.error);
+			const off = flowMismatch(r, f.stages);
+			if (off) return text(off);
 			const stage = f.stages.find((s) => s.type === "verify" && s.env === params.env);
 			if (!stage) return text(`這個專案的流程裡沒有「驗證 ${params.env}」這個關卡，不需要記錄。`);
 			if (isStageDone(r, stage)) return text(`${params.env} 已經記錄過驗證通過。`);
@@ -752,7 +804,8 @@ export default function board(pi: ExtensionAPI) {
 			recordKillDecision(r, params.reason, ok);
 			if (!ok) return text("使用者沒有確認殺掉。");
 			const sent = applyKill(r, params.reason, role, (to, msg) => hcSend(pi, to, msg));
-			return text(`已殺掉 ${r.project}/${r.id}。${sent}`);
+			const freed = releaseWaiters(r, role, exec);
+			return text(`已殺掉 ${r.project}/${r.id}。${sent}${freed ? `\n${freed}` : ""}`);
 		},
 	});
 
@@ -774,6 +827,8 @@ export default function board(pi: ExtensionAPI) {
 			if (!isOpen(r)) return text(`這個需求已經${STATUS_LABEL[r.status]}。`);
 			const f = await flowFor(r.worktree ?? proj.path, ctx);
 			if ("error" in f) return text(f.error);
+			const off = flowMismatch(r, f.stages);
+			if (off) return text(off);
 			const stage = f.stages.find((s) => !isStageDone(r, s));
 			if (!stage) return text("所有關卡都完成了，請用 req_update 標記完成。");
 			const flow = `\n流程：\n${renderFlow(f.stages, r)}`;
@@ -842,6 +897,53 @@ export default function board(pi: ExtensionAPI) {
 		},
 	});
 
+	// req_realign ------------------------------------------------------------------
+	pi.registerTool({
+		name: "req_realign",
+		label: "Realign flow",
+		description:
+			"Move an open requirement onto the project's flow as it is now, after the project settings (environments or flow) changed under it; the other tools say so when that happened. Stages already completed that the new flow also has (same id and type) stay completed, and the requirement is pointed at the first stage of the new flow that is not done; nothing of the person's (approve, verify) is completed by it. Refused when an environment the new flow drops has an open PR or a recorded verification. Reported to the dispatcher. Does nothing when the requirement already matches.",
+		parameters: Type.Object({
+			id: Type.String({ description: "Requirement id" }),
+			note: Type.Optional(Type.String({ description: "One line for the person: why the project's flow changed" })),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			if (role !== "owner" && role !== "solo") return text("只有專案負責人能把需求移到新流程。");
+			const proj = await currentProject(ctx.cwd);
+			const r = readReq(proj.name, params.id);
+			if (!r) return text(`找不到需求 ${proj.name}/${params.id}，請先用 req_update 建立。`);
+			if (r.type === "task") return text("無專案任務沒有流程。");
+			if (!isOpen(r)) return text(`這個需求已經${STATUS_LABEL[r.status]}。`);
+			// a written flow is used only once the person approved it (flowFor), here as everywhere
+			const f = await flowFor(r.worktree && existsSync(r.worktree) ? r.worktree : proj.path, ctx);
+			if ("error" in f) return text(f.error);
+			if (!flowMismatch(r, f.stages)) return text(`${r.project}/${r.id} 已經在專案現在的流程上，沒有變動。\n${renderFlow(f.stages, r)}`);
+			// a PR for an environment the new flow drops: only one that is merged or closed may be left behind
+			const envs = f.stages.filter((s) => s.type === "pr").map((s) => s.name);
+			const settled: string[] = [];
+			for (const [env, pr] of Object.entries(r.prs)) {
+				if (envs.includes(env)) continue;
+				const st = await prState(r.worktree ?? proj.path, f.project.config.provider, pr.url, ctx);
+				if (!("error" in st) && (st.state === "MERGED" || st.state === "CLOSED")) settled.push(env);
+			}
+			const was = { stage: r.stage?.id ?? null, flow: (r.flow ?? []).map((s) => s.id) };
+			const moved = realign(r, f.stages, settled);
+			if ("error" in moved) return text(moved.error);
+			const now = clock().toISOString();
+			const to = f.stages.map((s) => s.id);
+			const summary = `流程改為 ${to.join(" → ")}（原本 ${was.flow.join(" → ") || was.stage || "沒有記錄"}）；保留已完成的關卡：${moved.kept.join("、") || "無"}${
+				moved.dropped.length ? `；新流程沒有、不再計入的：${moved.dropped.join("、")}` : ""
+			}；現在的關卡：${moved.next ? stageName(moved.next) : "全部完成"}`;
+			r.updated = now;
+			r.history.push({ ts: now, status: r.status, note: `${summary}${params.note?.trim() ? `。${params.note.trim()}` : ""}`, by: role });
+			writeReq(r);
+			appendLedger({ type: "flow-realign", project: r.project, id: r.id, from: was, to, kept: moved.kept, dropped: moved.dropped, stage: moved.next?.id ?? null });
+			const waits = moved.next && WHO[moved.next.type] === "person" ? "（等你）" : "";
+			const sent = reportToDispatcher(pi, `[${r.project}] ${r.id}「${r.title}」：專案流程改了，需求已移到新流程。${summary}${waits}。${params.note?.trim() ?? ""}`);
+			return text(`已把 ${r.project}/${r.id} 移到專案現在的流程。${sent}\n${renderFlow(f.stages, r)}`);
+		},
+	});
+
 	// stage_approve ----------------------------------------------------------------
 	pi.registerTool({
 		name: "stage_approve",
@@ -859,6 +961,8 @@ export default function board(pi: ExtensionAPI) {
 			if (!isOpen(r)) return text(`這個需求已經${STATUS_LABEL[r.status]}。`);
 			const f = await flowFor(r.worktree ?? r.projectPath, ctx);
 			if ("error" in f) return text(f.error);
+			const off = flowMismatch(r, f.stages);
+			if (off) return text(off);
 			const stage = f.stages.find((s) => !isStageDone(r, s));
 			if (!stage) return text("所有關卡都已經完成。");
 			if (stage.type === "verify") return text(`目前的關卡是驗證 ${stage.env}，請用 req_verify。`);

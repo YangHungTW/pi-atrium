@@ -29,15 +29,18 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	blockedBy as blockedByCore,
 	completeStage as completeStageAt,
+	flowDrift,
 	flowFingerprint,
 	isStageDone,
 	parseFlow as parseFlowCore,
 	pointTo as pointToCore,
+	type Realigned,
+	realignFlow as realignFlowCore,
 	type Stage,
 	stageName as stageNameCore,
 	WHO,
 } from "../../packages/provenflow/src/flow/stages.ts";
-import type { Requirement as CoreRequirement } from "../../packages/provenflow/src/flow/requirement.ts";
+import { type Requirement as CoreRequirement, isOpen } from "../../packages/provenflow/src/flow/requirement.ts";
 import { confirmVia, NO_UI } from "./ask-bridge.ts";
 import type { Requirement } from "./board-store.ts";
 import { appendLedger, clock, STATE_DIR } from "./common.ts";
@@ -91,6 +94,40 @@ export function blockedBy(r: CoreRequirement, stages: Stage[], target: Stage): s
 /** Mark a stage done now and move the requirement's pointer to the next one. */
 export function completeStage(r: Requirement, stages: Stage[], s: Stage, by: string, note?: string): Stage | undefined {
 	return completeStageAt(r, stages, s, by, clock().toISOString(), say, note);
+}
+
+// --- a project's flow changed under a requirement ---------------------------------
+
+/**
+ * Set when an open requirement's recorded flow is no longer the project's (the settings changed since it
+ * last moved): what it is on, what the project's flow is now, and how to move it (req_realign). The tools
+ * that act on the flow stop on it, so nothing runs on a flow the requirement was not on.
+ */
+export function flowMismatch(r: CoreRequirement, stages: Stage[]): string | undefined {
+	const d = r.type !== "task" && isOpen(r) ? flowDrift(r, stages) : undefined;
+	if (!d) return undefined;
+	const ids = (f: { id: string }[]) => f.map((s) => s.id).join(" → ") || "（沒有關卡）";
+	return (
+		`⚠ 這個需求（${r.project}/${r.id}）記錄的流程，跟專案現在的流程不一樣（專案設定在它建立之後改過）。\n` +
+		`需求目前在：${r.stage ? `${r.stage.name}（${r.stage.id}）` : "所有關卡都完成"}，它記錄的流程：${ids(d.was)}\n` +
+		`專案現在的流程：${ids(d.now)}\n` +
+		`要改走現在的流程，請負責人呼叫 req_realign（id=${r.id}）：已完成、新流程也有的關卡會保留，總管會收到通知。在那之前，流程相關的工具不會動這個需求。`
+	);
+}
+
+/**
+ * Move the requirement onto the project's flow as it is now (the core's realignFlow, with the words).
+ * `settledPrs`: environments whose PR was found merged or closed. Refused: why, in words; nothing changed.
+ */
+export function realign(r: CoreRequirement, stages: Stage[], settledPrs: readonly string[]): Realigned | { error: string } {
+	const res = realignFlowCore(r, stages, say, settledPrs);
+	if (!("refused" in res)) return res;
+	const why = res.refused.map((x) =>
+		x.code === "realign.open_pr"
+			? `- ${x.env} 的 PR 還開著（${x.url}），但新流程沒有 ${x.env} 這個環境。先 merge 或關掉它，或把這個環境留在流程裡。`
+			: `- 使用者已經驗證過 ${x.env}，但新流程沒有 ${x.env} 這個環境。把這個環境留在流程裡，或請使用者決定（req_update status=blocked）。`,
+	);
+	return { error: `不能改走現在的流程，需求沒有變動：\n${why.join("\n")}` };
 }
 
 // --- approval of written flows ----------------------------------------------------

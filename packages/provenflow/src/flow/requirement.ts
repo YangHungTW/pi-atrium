@@ -19,6 +19,37 @@ export const STATUSES = [
 export type Status = (typeof STATUSES)[number];
 export const CLOSED: readonly Status[] = ["done", "killed", "cancelled"];
 
+/**
+ * Why a requirement is `blocked`: the person must decide something; an agent waits at a permission dialog;
+ * it only waits for another requirement (nothing for the person to do).
+ */
+export const BLOCK_REASONS = ["decision", "permission", "dependency"] as const;
+export type BlockReason = (typeof BLOCK_REASONS)[number];
+
+/** Kept on a requirement while it is `blocked`. Older board files have none: read as a decision. */
+export interface Blocked {
+	/** One of BLOCK_REASONS; a board file may hold one this version does not know (then it waits on the person). */
+	reason: string;
+	/** permission: the terminal (agent name) waiting at the dialog. */
+	terminal?: string;
+	/** dependency: the id of the requirement it waits for, in the same project. */
+	waitsOn?: string;
+	/** dependency: the closed status of `waitsOn` its owner was told of (so it is told once). */
+	told?: Status;
+}
+
+/** A blocked requirement as it is shown: its reason, and whether the person has anything to do. */
+export interface BlockedOn {
+	/** "decision" when the board file has none; an unknown one is kept as written. */
+	reason: string;
+	/** false only for a dependency on a requirement that is on the board and neither killed nor cancelled. */
+	needsPerson: boolean;
+	terminal?: string;
+	waitsOn?: string;
+	/** The status of `waitsOn` now; absent when it is not on the board. */
+	waitsOnStatus?: Status;
+}
+
 export interface PrInfo {
 	url: string;
 	base: string;
@@ -49,6 +80,14 @@ export interface Evidence {
 	dir: string;
 	gate: boolean;
 	reqChecks?: { passed: number; total: number };
+	/**
+	 * What it is evidence of besides the commit: digests of the gate commands and of the requirement's check
+	 * commands that ran (the host's hashes, the same ones a plan approval keeps), and whether the tree was
+	 * clean, at `commit`, before and after the run. Absent on evidence recorded before these were kept.
+	 */
+	gateHash?: string;
+	checksHash?: string;
+	clean?: boolean;
 }
 
 /** A PR environment: its name and the branch its PR goes to. */
@@ -75,6 +114,8 @@ export interface Requirement {
 	prs: Record<string, PrInfo>;
 	verified: Record<string, string>;
 	killed?: { at: string; reason: string };
+	/** Why it is blocked; only while status is "blocked". */
+	blocked?: Blocked;
 	/** The flow stage it is at (absent: before flows, or not started). */
 	stage?: { id: string; name: string; type: string; who: "person" | "owner" };
 	/** The flow it goes through, as of the last time it moved (pointTo); absent: before that. */
@@ -90,3 +131,29 @@ export interface Requirement {
 export const ID_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
 
 export const isOpen = (r: Requirement) => !CLOSED.includes(r.status);
+
+/**
+ * What a blocked requirement waits on (undefined when it is not blocked). `find` looks a requirement of the
+ * same project up by id. Everything waits on the person except a dependency that can still come, or has
+ * come (done: its owner continues): a missing reason, an unknown one, a dependency that was killed,
+ * cancelled or is not on the board all need the person.
+ */
+export function blockedOn(r: Requirement, find: (id: string) => Requirement | undefined): BlockedOn | undefined {
+	if (r.status !== "blocked") return undefined;
+	const b = r.blocked;
+	if (!b || typeof b.reason !== "string" || !b.reason) return { reason: "decision", needsPerson: true };
+	const out: BlockedOn = { reason: b.reason, needsPerson: true };
+	if (b.reason === "permission" && b.terminal) out.terminal = b.terminal;
+	if (b.reason === "dependency" && b.waitsOn) {
+		out.waitsOn = b.waitsOn;
+		const dep = b.waitsOn === r.id ? undefined : find(b.waitsOn);
+		if (dep) {
+			out.waitsOnStatus = dep.status;
+			out.needsPerson = dep.status === "killed" || dep.status === "cancelled";
+		}
+	}
+	return out;
+}
+
+/** `find` for blockedOn over a list of requirements (any projects). */
+export const finderIn = (reqs: Requirement[], project: string) => (id: string) => reqs.find((x) => x.project === project && x.id === id);

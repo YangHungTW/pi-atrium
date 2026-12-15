@@ -38,7 +38,7 @@ writeFileSync(`${HOME}/.pi/board/repo/t1.json`, JSON.stringify({ project: "repo"
 	const wf = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 	wf.setResponses([
 		fauxAssistantMessage(fauxToolCall("bash", { command: "sudo -n true 2>/dev/null; echo ran-after-approve" })),
-		fauxAssistantMessage(fauxToolCall("bash", { command: "rm -rf /tmp/pk-should-stay" })),
+		fauxAssistantMessage(fauxToolCall("bash", { command: "rm -rf ../pk-should-stay" })),
 		fauxAssistantMessage("end"),
 	]);
 	const wl = new DefaultResourceLoader({ cwd: WT, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(wf.provider)] });
