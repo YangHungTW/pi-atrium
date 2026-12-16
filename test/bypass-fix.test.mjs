@@ -71,7 +71,7 @@ const bypasses = [
 	// IFS, and an option from a variable, $( ) or a backtick: what rm gets is not in the text
 	"rm$IFS-rf$IFS~", "rm${IFS}-rf${IFS}~", "/bin/rm$IFS-rf$IFS~", "o=-rf; rm $o ~", 'rm "$o" ~', "rm $(echo -rf) ~", "rm `echo -rf` ~",
 	// the plain match spans two commands (asked on origin/main): the reading must not let the line through
-	`rm${NL}-rf x; rm tmp/cache -rf`, `rm${NL}-rf x; rm --rec tmp/cache`, `echo rm${NL}-r; rm tmp/cache -r`,
+	`rm${NL}-rf x; rm tmp/cache -rf`, `rm${NL}-rf x; rm --rec tmp/cache`, `echo rm${NL}-r; rm tmp/cache -r`, `rm${NL}-rf x; rm .pi-task/tmp/x -rf`,
 ];
 const daily = [
 	"npm test", "git status", "ls -la", "grep -rn foo src", "rm -rf tmp/cache", "rm -rf .pi-task/tmp/x", "rm -rf /tmp/rv-home", "rm -rf tmp/cache/*", "rm -rf .pi-task/tmp/*", "git rm -r --cached log",
@@ -93,6 +93,8 @@ for (const c of all.filter((c) => gate(now, c).level > gate(before, c).level)) c
 // 2. every bypass asks or is blocked now, in a requirement's worktree
 for (const c of bypasses) check(`asks or blocks in the worktree: ${show(c)}`, gate(now, c).level >= 1, show(gate(now, c)));
 check("rm -r: what bash runs as rm -r hits the rule", ['"rm" -rf ~', "{rm,-rf,~}", "rm ~ -rf", "$'\\x72m' -rf ~", "rm -i -r ~"].every((c) => now.isRmRecursive(c)), "");
+const spans = [`rm${NL}-rf x; rm tmp/cache -rf`, `rm${NL}-rf x; rm --rec tmp/cache`, `echo rm${NL}-r; rm tmp/cache -r`, `rm${NL}-rf x; rm .pi-task/tmp/x -rf`];
+check("rm -r matched across two commands asks rm-recursive, as on origin/main", spans.every((c) => show(gate(now, c)) === show({ level: 1, rules: ["rm-recursive"] }) && show(gate(before, c)) === show(gate(now, c))), show(spans.map((c) => [gate(before, c), gate(now, c)])));
 check("rm -r: IFS, or an option rm gets from a variable, $( ) or a backtick, hits the rule", ["rm$IFS-rf$IFS~", "rm${IFS}-rf${IFS}~", "o=-rf; rm $o ~", "rm $(echo -rf) ~", "rm `echo -rf` ~", "rm $f"].every((c) => now.isRmRecursive(c)) && !now.isRmRecursive("rm f") && !now.isRmRecursive("rm -- $f"), "");
 check("unsure: $IFS", now.unsure("rm$IFS-rf") && now.unsure("a ${IFS} b") && !now.unsure("echo IFSX"), "");
 check("git push and the engine's writes under a comment's quote are found", now.isGitPush(`grep foo f #'${NL}"git" push${NL}#'`) && now.isEngineWrite(`grep foo f #'${NL}"pi-atrium" decide x${NL}#'`), "");
