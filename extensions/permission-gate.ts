@@ -24,7 +24,8 @@
  *   app on localhost or a compose service, docker's --env-file .env. Nothing else: every other rule, and
  *   anything those readings do not recognise, asks as before.
  * - Misreadings the person approved to stop asking: ssh only as text or inside a file name (rules.ts hc-remote), and
- *   ls / stat / test -e on a secret file (lib/relax.ts). Never on a line that is hard to read (rules.ts hardToRead).
+ *   ls / stat / test -e on a secret file (lib/relax.ts; only with shell-env's bash tool, envWhitelisted). Never on a
+ *   line that is hard to read (rules.ts hardToRead).
  * - `env` and `printenv` list the bash tool's own environment, which holds only the listed variables
  *   (shell-env.ts): not asked, in any role, as long as the bash tool of this session is shell-env's
  *   (envWhitelisted). With any other bash tool they ask as the rest of the secrets rule does.
@@ -102,7 +103,7 @@ async function passesWithoutAsking(pi: ExtensionAPI, ctx: ExtensionContext, hits
 	const reasons: string[] = [];
 	const rest: BashRule[] = [];
 	for (const h of hits) {
-		const why = (wt && routineReason(h.id, command, wt)) || relaxReason(h.id, command) || (h.id === "secrets" && envListing(command) && envWhitelisted(pi) ? ENV_LISTING_REASON : undefined);
+		const why = (wt && routineReason(h.id, command, wt)) || (envWhitelisted(pi) ? relaxReason(h.id, command) : undefined) || (h.id === "secrets" && envListing(command) && envWhitelisted(pi) ? ENV_LISTING_REASON : undefined);
 		if (why) reasons.push(`${h.id}:${why}`);
 		else rest.push(h);
 	}

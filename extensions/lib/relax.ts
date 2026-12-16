@@ -2,12 +2,12 @@
  * Asks of the secrets rule the person approved to stop (B5; B4, hc-remote's ssh, is in rules.ts): a line that only
  * looks whether a secret file is there. Every simple command naming a secret path is ls, stat, test -e/-f/-d or
  * [ -e … ]; every other one is echo, printf, true, false or : (or one of those checks); no redirect but to
- * /dev/null or a file descriptor; and the line is not hard to read (rules.ts hardToRead: unsure, $, backticks,
+ * /dev/null or a file descriptor; each program a bare name or in /bin, /usr/bin (rules.ts knownProgram); and the line is not hard to read (rules.ts hardToRead: unsure, $, backticks,
  * braces, globs, pipes, a program that runs text…). Any role, any folder.
  *
  * No pi imports: plain node.
  */
-import { hardToRead, SECRET_FILES, simpleCommands } from "./rules.ts";
+import { hardToRead, knownProgram, SECRET_FILES, simpleCommands } from "./rules.ts";
 
 /** The ledger's reason (after the rule's id): secrets:exists-only. */
 export const EXISTS_ONLY = "exists-only";
@@ -22,7 +22,8 @@ export function existsOnly(command: string): boolean {
 	if (hardToRead(command)) return false;
 	let secret = false;
 	for (const words of simpleCommands(command.replace(NO_FILE, "$1"))) {
-		const program = words[0]!.split("/").at(-1)!;
+		const program = knownProgram(words[0]!); // a bare name or /bin, /usr/bin: not .pi-task/tmp/ls (a copied cat)
+		if (!program) return false;
 		if (words.some((w) => /[<>]/.test(w))) return false;
 		if (SECRET_FILES.test(words.join(" "))) {
 			if (!EXISTS.has(program)) return false;

@@ -40,7 +40,7 @@ const before = (c, where = ctx) => asks(main, c, where);
 const now = (c, where = ctx) => asks(cur, c, where);
 
 const B4 = ["chmod +x test/no-real-remote-ssh test/hc-sent.mjs", "chmod +x test/no-real-remote-ssh && cp a b", "shellcheck test/no-real-remote-ssh && echo ok", 'git commit -qm "use ssh only through a fake ssh"', "grep -n 'ssh host' README.md"];
-const B5 = ["ls -la ~/.pi/atrium.env ~/.pi/atrium.json 2>&1", "stat ~/.ssh/id_ed25519", "test -e .env && echo yes", "[ -f ~/.aws/credentials ] || echo none", "ls ~/.ssh/", "[[ -d ~/.ssh/ ]]"];
+const B5 = ["ls -la ~/.pi/atrium.env ~/.pi/atrium.json 2>&1", "stat ~/.ssh/id_ed25519", "test -e .env && echo yes", "[ -f ~/.aws/credentials ] || echo none", "ls ~/.ssh/", "[[ -d ~/.ssh/ ]]", "/bin/ls .env", "/usr/bin/stat ~/.ssh/id_rsa"];
 
 test("B4: ssh inside a file name or as text is not asked", () => {
 	for (const c of B4) {
@@ -63,6 +63,10 @@ const B4_ASKED = [
 	"bash -c 'ssh host uptime'", "git -c core.sshCommand=ssh fetch", 'git -c core.sshCommand="ssh -i k" fetch', 'GIT_SSH_COMMAND="ssh -i k" git fetch',
 	"timeout 5 ssh host", "ssh $H", "rsync -e ssh a host:b", "rsync -essh a host:b; echo a-ssh b", "rsync --rsh=ssh a host:b", "git -c alias.x='!ssh host' x",
 	"hc run --on vps x", "hc machine add vps", "trap 'ssh host' EXIT", "make ssh host", "npm run ssh host", "echo a-ssh b; s\\sh host", '"ssh" host; echo a-ssh b',
+	// programs and options that run their arguments; a program not known to be what its name says
+	"rg --pre ssh x prod", "git grep -O'ssh host' foo", "git grep --open-files-in-pager='ssh host' foo", "man -P 'ssh host' ls", "sort --compress-program=ssh -S 1 big",
+	"less +'!ssh host' f", "ack --pager='ssh host' x", "sed -i '' 's.^.ssh host;.' run.sh", ".pi-task/tmp/echo -c 'ssh host'", ".pi-task/tmp/git commit -m 'ssh host'",
+	"./grep -c 'ssh host'", "export PATH=.pi-task/tmp:/usr/bin; echo 'ssh host'", "hash -p /bin/bash echo; echo -c 'ssh host'", "git config alias.x '!ssh host'",
 	// the text could run elsewhere: a pipe, a file, braces, a glob
 	"echo 'ssh host' > x.sh; chmod +x x.sh; ./x.sh", "echo 'ssh host' | tee x.sh", "echo 'ssh host' | at now", "echo a-ssh b; {ssh,host}",
 	"echo a-ssh b; /usr/bin/ss[h] host", "chmod +x test/no-real-remote-ssh x; /usr/bin/ss? host",
@@ -83,6 +87,8 @@ const B5_ASKED = [
 	"ls $HOME/.pi/atrium.env", "ls .env ; cat ~/.kube/config", "ls .env ; cat .e*", "ls .env; cat < .env", "ls .env && env", "ls .env ; printenv",
 	"[ -f .env ] && cat .env", "[[ -f .env && -s .env ]]", "ls .env $(cat .env)", "ls `cat .env `", "cd ~/.ssh && ls id_rsa",
 	"ls .env #'\ncat .env\n#'", "ls .env $[1<<2]", "ls $'.env'", "ls .env \\\n; cat .env", "ls .env <<EOF\nx\nEOF", "ls .env {.e,.env}",
+	".pi-task/tmp/ls ~/.ssh/id_ed25519", "./ls .env", "./stat .env", ".pi-task/tmp/stat ~/.ssh/id_rsa", "/tmp/x/test -e .env", "/opt/x/bin/ls .env",
+	"export PATH=.pi-task/tmp:/bin; ls .env", "hash -p /bin/cat ls; ls .env",
 ];
 test("B5 counter-examples: still asked, in a worktree and outside", () => {
 	for (const c of B5_ASKED) {

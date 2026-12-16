@@ -251,8 +251,18 @@ export const isGitPush = bothWays((line) => OLD_GIT_PUSH.test(line) || isGitPush
 
 /** Programs that run text as a command, or a command built from their input or arguments. */
 const RUNS_TEXT = new Set(
-	"sh bash zsh dash ksh fish csh tcsh busybox eval exec source . xargs parallel find watch sudo doas su ssh nice timeout nohup script awk gawk perl python python3 ruby node deno bun php osascript make npx caffeinate env command builtin time cd pushd popd at batch crontab trap".split(" "),
+	(
+		"sh bash zsh dash ksh fish csh tcsh busybox eval exec source . xargs parallel find watch sudo doas su ssh nice timeout nohup script awk gawk perl python python3 ruby node deno bun php osascript make npx caffeinate env command builtin time cd pushd popd at batch crontab trap" +
+		" export hash declare typeset readonly local enable alias unalias set shopt unset function"
+	).split(" "),
 );
+
+/**
+ * A program's name when the word surely names that program: a bare name (PATH and functions can only be changed on
+ * the line by what hardToRead refuses) or one in /bin, /usr/bin. Any other path (.pi-task/tmp/ls, ./stat) is not
+ * known: undefined.
+ */
+export const knownProgram = (word: string): string | undefined => (/^(\/usr)?\/bin\/[^/]+$/.test(word) ? word.split("/").at(-1) : word.includes("/") ? undefined : word);
 /** A redirect that writes a file (not /dev/null, not 2>&1), or a pipe: text could become a command elsewhere. */
 const WRITES_OR_PIPES = /(>(?!>?\s*\/dev\/null(?=[\s;|&)]|$)|&(\d+|-)(?=[\s;|&)]|$))|(^|[^|])\|(?!\|))/;
 
@@ -289,7 +299,17 @@ export function hardToRead(line: string): boolean {
 /** The old hc-remote match on ssh: whatever it did not match is not asked as ssh now either. */
 export const OLD_SSH = /\bssh\s+(?!-V\b)\S/;
 /** ssh as a word, a path's last part, a value (--rsh=ssh, alias.x=!ssh, -essh): not inside a name (no-real-remote-ssh). */
-const isSsh = (word: string) => /(^|[^\w.-]|^-[A-Za-z])ssh$/.test(word);
+const isSsh = (word: string) => /(^|[^\w-]|^-[A-Za-z])ssh$/.test(word);
+/**
+ * Programs whose arguments are only text for B4 (not ARGS_AS_TEXT: rg --pre, sort --compress-program, man -P, less
+ * and ack run theirs), and git's subcommands likewise (not git grep -O). Programs whose arguments are file names: ssh
+ * as a word among them asks (ln -s /usr/bin/ssh x). Any other program, a path to one, or git subcommand: any ssh in
+ * its arguments asks (sed -i 's.^.ssh host;.' run.sh, rg --pre ssh, man -P 'ssh host').
+ */
+const SSH_TEXT_ONLY = new Set(["echo", "printf", "grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls", "stat", "test", "[", "[[", "true", "false", ":"]);
+const SSH_GIT_TEXT_ONLY = new Set(["commit", "log", "show", "status", "diff", "tag", "shortlog"]);
+const FILE_ARGS = new Set(["chmod", "chown", "cp", "mv", "ln", "mkdir", "touch", "rm", "rmdir", "shellcheck", "file", "basename", "dirname", "realpath", "readlink", "du"]);
+const SSH_GIT_FILE_ARGS = new Set(["add", "rm", "mv", "restore"]);
 
 function sshAmong(words: string[], from: number, to: number): boolean {
 	for (let k = from; k < to; k++) if (isSsh(words[k]!) || (/[ \t\n;&|()]/.test(words[k]!) && runsSsh(words[k]!))) return true;
@@ -303,13 +323,20 @@ function sshIn(words: string[]): boolean {
 	if (i >= words.length) return false;
 	const program = words[i]!;
 	if (isSsh(program)) return words[i + 1] !== "-V";
-	if (isGit(program)) {
+	const name = knownProgram(program);
+	if (name === "git") {
 		let j = i + 1;
 		while (j < words.length && words[j]!.startsWith("-")) j += GIT_VALUE_OPTIONS.has(words[j]!) ? 2 : 1;
 		if (sshAmong(words, i + 1, Math.min(j, words.length))) return true;
-		return !GIT_ARGS_AS_TEXT.has(words[j] ?? "") && sshAmong(words, j + 1, words.length);
+		return readsSsh(words, j, SSH_GIT_TEXT_ONLY.has(words[j] ?? ""), SSH_GIT_FILE_ARGS.has(words[j] ?? ""));
 	}
-	return !ARGS_AS_TEXT.has(program.split("/").at(-1)!) && sshAmong(words, i + 1, words.length);
+	return readsSsh(words, i, !!name && SSH_TEXT_ONLY.has(name), !!name && FILE_ARGS.has(name));
+}
+
+/** The arguments after words[at]: only text, file names (ssh as a word asks), or anything else (any ssh asks). */
+function readsSsh(words: string[], at: number, text: boolean, files: boolean): boolean {
+	if (text) return false;
+	return files ? sshAmong(words, at + 1, words.length) : words.slice(at + 1).some((w) => w.includes("ssh"));
 }
 
 const runsSsh = (line: string): boolean => simpleCommands(line).some(sshIn);
