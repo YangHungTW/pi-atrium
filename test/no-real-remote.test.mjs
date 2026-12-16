@@ -143,6 +143,19 @@ const b1 = child("bang", SHOP, "pwd");
 check("control: a session's `!` command inside PIKIT_TEST_TMP runs, where the session manager is", b1.out?.trim() === SHOP, show(b1));
 const b2 = node([`${B}/child.mjs`, "bang", OUTER, "touch made-by-bang"]);
 check("a session's `!` command outside PIKIT_TEST_TMP: the run stops, the command does not run", b2.code === 1 && b2.out.includes("不在測試暫存區") && !existsSync(`${OUTER}/made-by-bang`), show(b2));
+// node flags that change the stack (paths mapped to src/, one frame only) do not let a command through
+for (const flag of ["--enable-source-maps", "--stack-trace-limit=1"]) {
+	for (const mode of ["bang", "session"]) {
+		const made = `${OUTER}/made-${mode}-${flag.replace(/\W/g, "")}`;
+		const r = node([flag, `${B}/child.mjs`, mode, OUTER, `touch ${made}`]);
+		check(`node ${flag}: a session's ${mode === "bang" ? "`!` command" : "bash tool command"} outside PIKIT_TEST_TMP still stops the run`, r.code === 1 && r.out.includes("不在測試暫存區") && !existsSync(made), show(r));
+	}
+}
+const { isSessionShell } = await import("./no-real-remote.mjs");
+check(
+	"a session's shell is known by its shape (detached, windowsHide) without the stack; a test's own spawn with a cwd is not taken for one",
+	isSessionShell("spawn", { cwd: OUTER, detached: true, windowsHide: true }) && !isSessionShell("spawn", { cwd: OUTER, detached: true }) && !isSessionShell("execSync", { cwd: OUTER }),
+);
 const s5 = node([`${B}/child.mjs`, "session", OUTER, "touch made-by-session"]);
 check("a session's command outside PIKIT_TEST_TMP: the run stops, the command does not run", s5.code === 1 && s5.out.includes("不在測試暫存區") && !existsSync(`${OUTER}/made-by-session`), show(s5));
 

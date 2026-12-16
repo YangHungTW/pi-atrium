@@ -84,20 +84,37 @@ export function guarded(e) {
 	return { ...e, GIT_ALLOW_PROTOCOL: "file:ssh", ...SSH, ...(ceilings.length ? { GIT_CEILING_DIRECTORIES: ceilings.join(":") } : {}) };
 }
 
+/**
+ * Whether a spawn is a pi session's shell command (the bash tool, and a person's `!` command, which bash-executor
+ * hands to the same shell). Two ways, either is enough, so one failing never lets a command through unchecked:
+ * - its shape: pi's shell (core/tools/bash.js) is the only async spawn with detached and windowsHide;
+ * - the caller, from the stack: pi's bash tool, in dist or (under --enable-source-maps) src, the stack deep enough
+ *   whatever --stack-trace-limit says.
+ * find and grep (read-only; fd and rg may get no cwd) are not checked.
+ */
+export function isSessionShell(name, opts) {
+	if (name === "spawn" && opts?.detached === true && opts.windowsHide === true) return true;
+	const limit = Error.stackTraceLimit;
+	Error.stackTraceLimit = 20;
+	const stack = new Error().stack ?? "";
+	Error.stackTraceLimit = limit;
+	return /pi-coding-agent[\\/](dist|src)[\\/]core[\\/]tools[\\/]bash\.(js|ts)/.test(stack);
+}
+
 if (!childProcess.__noRealRemote) {
+	// inherited from a git hook, they would make git skip the ceiling
+	delete env.GIT_DIR;
+	delete env.GIT_WORK_TREE;
 	Object.assign(env, guarded(env));
 	// node processes started from here load this too, also when a test is run with plain node
 	if (!(env.NODE_OPTIONS ?? "").includes(SELF)) env.NODE_OPTIONS = `${env.NODE_OPTIONS ? `${env.NODE_OPTIONS} ` : ""}--import=${SELF}`;
-	// an environment given to a child process gets the same; a command a pi session runs (spawned right from pi's
-	// core/tools: the model's tools, and a person's `!` command, which bash-executor hands to the same shell) runs
-	// inside PIKIT_TEST_TMP
-	const TOOLS = `${sep}pi-coding-agent${sep}dist${sep}core${sep}tools${sep}`;
+	// an environment given to a child process gets the same; a pi session's shell command runs inside PIKIT_TEST_TMP
 	for (const name of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) {
 		const fn = childProcess[name];
 		childProcess[name] = function (...args) {
 			const i = args.findIndex((a, n) => n > 0 && a && typeof a === "object" && !Array.isArray(a));
 			if (i > 0 && args[i].env) args[i] = { ...args[i], env: guarded(args[i].env) };
-			if ((new Error().stack ?? "").split("\n")[2]?.includes(TOOLS)) {
+			if (isSessionShell(name, i > 0 ? args[i] : undefined)) {
 				const why = cwdProblem(String((i > 0 && args[i].cwd) || process.cwd()));
 				if (why) stop(why);
 			}
