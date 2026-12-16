@@ -4,7 +4,8 @@
  *   owner_dispatch(project, request)  tell the project's owner (hc send), or start it in the project (hc run … pi-owner)
  *   agent_send(name, text)            a message to an owner, an assistant or the admin (hc send)
  *   terminals()                       the agents in herdr (hc ls)
- *   worker_start(id, brief?)          (owner) the requirement's worker, in its worktree as the board has it
+ *   worker_start(id, brief?, tier?)   (owner) the requirement's worker, in its worktree as the board has it, on the
+ *                                      standard or the fast model (lib/worker-tier.ts)
  *   reviewer_start(id, brief?)        (owner) its reviewer, there too
  *   verifier_start(id, brief?)        (owner) its verifier (acceptance, lib/acceptance.ts), there too
  *   research_start(id, question)      (owner) a researcher (lib/research.ts) in the project's main checkout: a question
@@ -18,7 +19,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { basename, join } from "node:path";
-import { agentName, appendLedger, clock, getRole, officePrefix, ownerOf, slug, TASK_DIR } from "./lib/common.ts";
+import { agentName, appendLedger, clock, getRole, officePrefix, ownerOf, realPath, slug, TASK_DIR } from "./lib/common.ts";
 import { readReq, writeReq } from "./lib/board-store.ts";
 import { loadProject } from "./lib/project.ts";
 import { projectPath } from "./lib/dispatch.ts";
@@ -26,6 +27,7 @@ import { checkoutOf } from "./lib/main-checkout.ts";
 import { testChangesIn, testNote } from "./lib/test-changes.ts";
 import { type Agent, endedText, finished, hcError, look, ownerHandoff, researchHandoff, sendOrStart, StartError, unreachable, worktreeHandoff } from "./lib/restart.ts";
 import { researchDir } from "./lib/research.ts";
+import { chooseTier, FAST_MAX_FAILS, type TierChoice, type WorkerTier, workerLauncher } from "./lib/worker-tier.ts";
 
 /** Why a dispatch did not happen. */
 export type DispatchFailure = "not_in_herdr" | "unknown_project" | "name_conflict" | "start_failed";
@@ -130,7 +132,7 @@ export default function dispatchTools(pi: ExtensionAPI) {
 	});
 
 	/** Start (or, when it runs there already, message) the requirement's worker, reviewer or verifier in its worktree. */
-	async function startInWorktree(kind: "worker" | "reviewer" | "verifier", cwd: string, id: string, brief: string | undefined) {
+	async function startInWorktree(kind: "worker" | "reviewer" | "verifier", cwd: string, id: string, brief: string | undefined, asked?: WorkerTier) {
 		const here = checkoutOf(cwd);
 		const main = here?.mainTop ?? here?.top ?? cwd;
 		const project = slug(basename(main));
@@ -156,17 +158,25 @@ export default function dispatchTools(pi: ExtensionAPI) {
 			task = `驗收需求 ${id}（${r.branch}），合約在 ${reqMd}。完成定義共 ${r.spec.done.length} 條，逐條實際操作驗證，最後用 verify_report 回報。${how}${testsLine}${extra}`;
 		}
 		const name = agentName(`${kind[0]}-${id}`);
-		const record = (ok: boolean, extra: Record<string, unknown>) => appendLedger({ type: "dispatch", by: getRole(), project, id, to: name, ok, ...extra });
+		const choice: TierChoice | undefined = kind === "worker" ? chooseTier(asked, r) : undefined;
+		const record = (ok: boolean, extra: Record<string, unknown>) => appendLedger({ type: "dispatch", by: getRole(), project, id, to: name, ok, ...(choice ? { tier: choice.tier } : {}), ...extra });
 		try {
 			if (!process.env.HC_TERMINAL_ID) throw notInHerdr("沒有 HC_TERMINAL_ID");
 			const at = r.worktree;
 			const who = { worker: "worker", reviewer: "reviewer", verifier: "驗收員" }[kind];
-			const got = await reach({ name, cwd: at, message: task, send: brief?.trim() || task, run: (m) => ["run", "--bg", "--name", name, "--cwd", at, `pi-${kind}`, m], handoff: worktreeHandoff(name, who, reqMd, at) });
+			// another tier than the running worker's: end that one, so reach restarts it on the new model with the handoff
+			const replaced = choice?.changed ? await endWorker(name, at, r.workerTier!, choice.tier) : false;
+			const launcher = choice ? workerLauncher(choice.tier) : [`pi-${kind}`];
+			const got = await reach({ name, cwd: at, message: task, send: brief?.trim() || task, run: (m) => ["run", "--bg", "--name", name, "--cwd", at, ...launcher, m], handoff: worktreeHandoff(name, who, reqMd, at) });
 			record(true, { action: got.action, cwd: r.worktree });
 			if (kind === "verifier") markVerifyStarted(project, id);
+			if (choice && got.action !== "sent") markWorkerTier(project, id, choice.tier);
+			const model = choice ? `（${choice.tier === "fast" ? "fast 模型" : "一般模型"}）` : "";
+			const why = choice?.escalated ? `驗收已經連續 ${r.acceptanceFails} 輪沒過（${FAST_MAX_FAILS} 輪以上），不再用 fast，改用一般模型。` : "";
+			const swap = replaced ? `原本的 ${name} 用的是${r.workerTier === "fast" ? " fast 模型" : "一般模型"}，已經結束它、換模型重開；worktree 裡的檔案和 commit 都還在。` : "";
 			if (got.action === "sent") return text(`${name} 已經在 ${r.worktree} 跑，已把訊息送給它。`);
-			if (got.action === "restarted") return text(`${name} 之前已經結束（${endedText(got.prev!)}）：已清掉舊的，在 ${r.worktree}（${r.branch}）重新啟動，交接已附在任務前面。它會經由 <hc from="…"> 回報。`);
-			return text(`已在需求的 worktree ${r.worktree}（${r.branch}）啟動 ${name}。它會經由 <hc from="…"> 回報。`);
+			if (got.action === "restarted") return text(`${why}${swap}${replaced ? "" : `${name} 之前已經結束（${endedText(got.prev!)}）：已清掉舊的，`}在 ${r.worktree}（${r.branch}）重新啟動${model}，交接已附在任務前面。它會經由 <hc from="…"> 回報。`);
+			return text(`${why}已在需求的 worktree ${r.worktree}（${r.branch}）啟動 ${name}${model}。它會經由 <hc from="…"> 回報。`);
 		} catch (e) {
 			if (e instanceof Failed) record(false, { error: e.message.split("\n")[0] });
 			throw e;
@@ -177,7 +187,7 @@ export default function dispatchTools(pi: ExtensionAPI) {
 		name: "research_start",
 		label: "Research start",
 		description:
-			"Start a researcher (q-<id>) in this project's main checkout for a question that needs commands run to answer (counting, running a script, git history, trying the tests), when reading the code yourself is not enough. No requirement, no worktree: it changes nothing in the project, writes only its notes under .pi-task/research/<id>/, and answers you with research_report. When it already runs, the question is sent to it. Not for changing code: that is a requirement (req_worktree, worker_start).",
+			"Start a researcher (q-<id>, on a cheaper model than yours) in this project's main checkout for a question that takes reading many files, finding where something is, or running commands (counting, running a script, git history, trying the tests): you read its ANSWER.md instead of the sources. Also before a contract: id <requirement id>-scope asks for an impact report (files and lines to change, tests, what else is affected, risks, size). No requirement, no worktree: it changes nothing in the project, writes only its notes under .pi-task/research/<id>/, and answers you with research_report. When it already runs, the question is sent to it. Not for changing code: that is a requirement (req_worktree, worker_start).",
 		parameters: Type.Object({
 			id: Type.String({ description: "YYYYMMDD-short-english, e.g. 20261216-ask-counts" }),
 			question: Type.String({ description: "The question in full: what to find out, the background, where the data is, what the answer should contain" }),
@@ -209,6 +219,32 @@ export default function dispatchTools(pi: ExtensionAPI) {
 		},
 	});
 
+	/**
+	 * End the running worker so it can start again on another tier. Only one in the requirement's worktree; none
+	 * running: nothing to do. Waits (briefly) until herdr says it finished, or says why it could not.
+	 */
+	async function endWorker(name: string, at: string, from: WorkerTier, to: WorkerTier): Promise<boolean> {
+		const t = await look(hc, name).catch(() => undefined);
+		if (!t || finished(t)) return false;
+		if (t.cwd && realPath(t.cwd) !== realPath(at)) return false; // someone else's: reach reports the conflict
+		const k = await hc(["kill", name]);
+		appendLedger({ type: "worker-tier-switch", name, cwd: at, from, to, ok: k.code === 0, ...(k.code ? { error: hcError(k).message } : {}) });
+		if (k.code !== 0) throw new Failed("start_failed", `要把 ${name} 從 ${from} 換成 ${to}，但結束不了它（hc kill）：${hcError(k).message}`);
+		for (let i = 0; i < 20; i++) {
+			if (finished(await look(hc, name).catch(() => undefined))) return true;
+			await new Promise((res) => setTimeout(res, 250));
+		}
+		throw new Failed("start_failed", `已經請 ${name} 結束（要換成 ${to}），但 herdr 還沒回報它結束。稍後再呼叫一次 worker_start。`);
+	}
+
+	/** The tier the worker now runs on: a later worker_start keeps it, or sees the change. */
+	function markWorkerTier(project: string, id: string, tier: WorkerTier) {
+		const r = readReq(project, id);
+		if (!r || r.workerTier === tier) return;
+		r.workerTier = tier;
+		writeReq(r);
+	}
+
 	/** When the verifier was last given the requirement: the watch (lib/watchdog.ts) looks for a report after it. */
 	function markVerifyStarted(project: string, id: string) {
 		const r = readReq(project, id);
@@ -221,13 +257,15 @@ export default function dispatchTools(pi: ExtensionAPI) {
 		name: "worker_start",
 		label: "Worker start",
 		description:
-			"Start the requirement's worker in its worktree (the one req_worktree made and the board records; you do not give a folder), with the contract (REQ.md) as its task. When it already runs there, the brief is sent to it instead (to send it back to fix something). Create the worktree with req_worktree first.",
+			"Start the requirement's worker in its worktree (the one req_worktree made and the board records; you do not give a folder), with the contract (REQ.md) as its task. When it already runs there, the brief is sent to it instead (to send it back to fix something). Create the worktree with req_worktree first. tier: fast (the cheap model) for mechanical work with a clear contract: docs, adding tests, small local changes; standard for the rest. Left out: the tier it last ran on (standard the first time). A fast worker goes back to standard after " +
+			`${FAST_MAX_FAILS} failed acceptance rounds in a row. A different tier than the running worker's ends it and starts it again on the other model (the worktree keeps its files and commits).`,
 		parameters: Type.Object({
 			id: Type.String({ description: "Requirement id" }),
 			brief: Type.Optional(Type.String({ description: "Anything to add to the contract, or what to fix when it runs already" })),
+			tier: Type.Optional(Type.Union([Type.Literal("fast"), Type.Literal("standard")], { description: "fast: the cheap model, for mechanical work; standard: the worker model" })),
 		}),
 		async execute(_id, p, _signal, _onUpdate, ctx) {
-			return startInWorktree("worker", ctx.cwd, p.id, p.brief);
+			return startInWorktree("worker", ctx.cwd, p.id, p.brief, p.tier);
 		},
 	});
 

@@ -17,6 +17,10 @@
  *       "reuseMinutes": 60           a full pass recorded for a requirement is used again, not run again, at the same commit
  *                                    with the same commands on a clean tree, for this long; null: always run
  *     },
+ *     "owner": {                                                 the project owner's session (extensions/owner-context.ts)
+ *       "compactAtTokens": 80000     once idle with more context than this, it compacts (the board and REQ.md keep the state);
+ *                                    null: only pi's own compaction, when the context window is nearly full
+ *     },
  *     "confirm": {                                               how often the person is asked (lib/confirm-policy.ts)
  *       "gateCmdsWithPlan": true,    gate and check commands are approved with the plan; false: asked on first run
  *       "autoStagingPr": true,       a PR that is not the last (prod) one opens without asking once the plan is approved
@@ -84,6 +88,11 @@ export interface AtriumConfig {
 		/** Minutes a requirement's recorded full pass may stand in for a run (same commit, commands, clean tree). null: never. */
 		reuseMinutes: number | null;
 	};
+	/** The project owner's session (extensions/owner-context.ts). */
+	owner: {
+		/** Context tokens above which an idle owner compacts. null: never early (pi's own compaction only). */
+		compactAtTokens: number | null;
+	};
 	/** Fewer confirms; each setting at its old value (false, false, "all") behaves as before. */
 	confirm: {
 		/** Approving a plan also approves its gate and check commands (their hash); a change asks again. */
@@ -145,6 +154,7 @@ export const ENV_VARS = {
 	"watchdog.stallMinutes": "PI_ATRIUM_STALL_MINUTES",
 	"watchdog.goneMinutes": "PI_ATRIUM_GONE_MINUTES",
 	"gate.reuseMinutes": "PI_ATRIUM_GATE_REUSE_MINUTES",
+	"owner.compactAtTokens": "PI_ATRIUM_OWNER_COMPACT_TOKENS",
 	"confirm.gateCmdsWithPlan": "PI_ATRIUM_GATE_CMDS_WITH_PLAN",
 	"confirm.autoStagingPr": "PI_ATRIUM_AUTO_STAGING_PR",
 	"confirm.doubleConfirm": "PI_ATRIUM_DOUBLE_CONFIRM",
@@ -224,6 +234,7 @@ export function defaults(env: Env = process.env): AtriumConfig {
 		herdr: { layout: null, worktreeSpace: "click" },
 		watchdog: { stallMinutes: 120, goneMinutes: 10 },
 		gate: { reuseMinutes: 60 },
+		owner: { compactAtTokens: 80_000 },
 		confirm: { gateCmdsWithPlan: true, autoStagingPr: true, doubleConfirm: "prod" },
 		shellEnv: { allow: [] },
 		sandbox: { hubPorts: [], denyRead: [] },
@@ -284,6 +295,7 @@ type Fields = {
 	stallMinutes?: number | null;
 	goneMinutes?: number;
 	reuseMinutes?: number | null;
+	compactAtTokens?: number | null;
 	gateCmdsWithPlan?: boolean;
 	autoStagingPr?: boolean;
 	doubleConfirm?: DoubleConfirm;
@@ -295,11 +307,12 @@ type Fields = {
 };
 
 const FIELDS: Record<string, readonly string[]> = {
-	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "watchdog", "gate", "confirm", "shellEnv", "sandbox", "allowCommands", "allowWrite"],
+	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "watchdog", "gate", "owner", "confirm", "shellEnv", "sandbox", "allowCommands", "allowWrite"],
 	backpressure: ["maxAwaiting", "remindAt"],
 	herdr: ["layout", "worktreeSpace"],
 	watchdog: ["stallMinutes", "goneMinutes"],
 	gate: ["reuseMinutes"],
+	owner: ["compactAtTokens"],
 	confirm: ["gateCmdsWithPlan", "autoStagingPr", "doubleConfirm"],
 	shellEnv: ["allow"],
 	sandbox: ["hubPorts", "denyRead"],
@@ -390,6 +403,16 @@ function parseFile(raw: unknown): Fields | { error: string } {
 		if (g.reuseMinutes !== undefined) {
 			if (g.reuseMinutes !== null && !positiveInt(g.reuseMinutes)) return { error: "gate.reuseMinutes 要是正整數（分鐘），或 null（每次都重跑）" };
 			out.reuseMinutes = g.reuseMinutes as number | null;
+		}
+	}
+	if (raw.owner !== undefined) {
+		const o = raw.owner;
+		if (!isObject(o)) return { error: 'owner 要是物件，例如 { "compactAtTokens": 80000 }' };
+		const bad2 = unknownFields(o, "owner");
+		if (bad2) return { error: bad2 };
+		if (o.compactAtTokens !== undefined) {
+			if (o.compactAtTokens !== null && !positiveInt(o.compactAtTokens)) return { error: "owner.compactAtTokens 要是正整數（token 數），或 null（不提早 compact）" };
+			out.compactAtTokens = o.compactAtTokens as number | null;
 		}
 	}
 	if (raw.confirm !== undefined) {
@@ -516,6 +539,12 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 		else if (/^[1-9]\d*$/.test(reuse)) out.reuseMinutes = Number(reuse);
 		else errors.push(`${ENV_VARS["gate.reuseMinutes"]}=${reuse} 不對：要是正整數（分鐘），或 none（每次都重跑）`);
 	}
+	const compact = get(ENV_VARS["owner.compactAtTokens"]);
+	if (compact !== undefined) {
+		if (compact === "none") out.compactAtTokens = null;
+		else if (/^[1-9]\d*$/.test(compact)) out.compactAtTokens = Number(compact);
+		else errors.push(`${ENV_VARS["owner.compactAtTokens"]}=${compact} 不對：要是正整數（token 數），或 none（不提早 compact）`);
+	}
 	for (const k of ["gateCmdsWithPlan", "autoStagingPr"] as const) {
 		const name = ENV_VARS[`confirm.${k}`];
 		const v = get(name);
@@ -562,6 +591,7 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.stallMinutes !== undefined) c.watchdog.stallMinutes = p.stallMinutes;
 	if (p.goneMinutes !== undefined) c.watchdog.goneMinutes = p.goneMinutes;
 	if (p.reuseMinutes !== undefined) c.gate.reuseMinutes = p.reuseMinutes;
+	if (p.compactAtTokens !== undefined) c.owner.compactAtTokens = p.compactAtTokens;
 	if (p.gateCmdsWithPlan !== undefined) c.confirm.gateCmdsWithPlan = p.gateCmdsWithPlan;
 	if (p.autoStagingPr !== undefined) c.confirm.autoStagingPr = p.autoStagingPr;
 	if (p.doubleConfirm !== undefined) c.confirm.doubleConfirm = p.doubleConfirm;

@@ -119,7 +119,7 @@ check(
 	!o0.active.includes("bash") &&
 		!o0.active.includes("edit") &&
 		["read", "grep", "find", "ls", "write", "worker_start", "reviewer_start", "req_worktree", "agent_send"].every((t) => o0.active.includes(t)) &&
-		show(o0.params.worker_start) === show(["id", "brief"]) &&
+		show(o0.params.worker_start) === show(["id", "brief", "tier"]) &&
 		show(o0.params.reviewer_start) === show(["id", "brief"]),
 	`${o0.active} ${show(o0.params.worker_start)}`,
 );
