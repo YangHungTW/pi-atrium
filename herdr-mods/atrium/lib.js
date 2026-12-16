@@ -300,15 +300,33 @@ export function isAgentName(name, base, office = "") {
 }
 
 /**
+ * The project of a main checkout, as pi-atrium names it (extensions/lib/common.ts slug of the folder's name):
+ * "/p/My Shop" → "my-shop".
+ */
+export function projectOf(folder) {
+	const name = String(folder).replace(/\/+$/, "").split("/").pop() ?? "";
+	return (
+		name
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, "-")
+			.replace(/^-+|-+$/g, "")
+			.slice(0, 48) || "project"
+	);
+}
+
+/**
  * The agents as the sidebar shows them:
  *   { dispatcher, projects: [{ project, owner, reqs: [{ id, title, open, members: [{ role, label, agent }] }] }], others }
  * `agents`: Herdr's agents() (address, status, …); `names`: address → terminal name; `reqs`: pi-atrium status's
  * requirements, open or not (a finished one's agents may still run: they stay under it, `open: false`); `dispatcher`:
  * its address. A project shows when it has an owner or a requirement row. An open requirement with a worktree is listed
  * even with nobody on it (a click opens its space), with its `worktree`; other requirements without a running member
- * are left out; open ones first. Everything not pi-atrium's goes to `others`.
+ * are left out; open ones first. A researcher (q-<id>, no requirement) goes under the project whose main checkout it
+ * runs in (`cwds`: address → the terminal's cwd; its project is projectOf that folder, as research_start names it),
+ * in `research`: [{ id, agent }]. pi-atrium's agents no project took go to `helpers` (shown under the dispatcher),
+ * everything not pi-atrium's to `others`.
  */
-export function groupAgents({ agents, names, reqs, dispatcher, office = "" }) {
+export function groupAgents({ agents, names, reqs, dispatcher, office = "", cwds = new Map() }) {
 	const left = new Map(agents.map((a) => [a.address, a]));
 	const take = (pred) => {
 		for (const [addr, a] of left) {
@@ -319,11 +337,26 @@ export function groupAgents({ agents, names, reqs, dispatcher, office = "" }) {
 		}
 		return undefined;
 	};
-	const out = { dispatcher: dispatcher ? take((_n, a) => a.address === dispatcher) : undefined, projects: [], others: [] };
+	const out = { dispatcher: dispatcher ? take((_n, a) => a.address === dispatcher) : undefined, projects: [], helpers: [], others: [] };
 	const all = [...(reqs ?? [])].sort((a, b) => (a.open === false) - (b.open === false));
-	const projects = [...new Set([...all.map((r) => r.project), ...[...names.values()].filter((n) => n?.startsWith(`${office}owner-`)).map((n) => n.slice(`${office}owner-`.length))])];
+	// researchers: q-<id> by their name, their project by the folder they run in
+	const isResearcher = (n) => typeof n === "string" && n.startsWith(`${office}q-`) && n.length > `${office}q-`.length;
+	const researchProject = (addr) => (typeof cwds.get(addr) === "string" && cwds.get(addr) ? projectOf(cwds.get(addr)) : null);
+	const researching = [...left.keys()].filter((addr) => isResearcher(names.get(addr)) && researchProject(addr));
+	const projects = [
+		...new Set([
+			...all.map((r) => r.project),
+			...[...names.values()].filter((n) => n?.startsWith(`${office}owner-`)).map((n) => n.slice(`${office}owner-`.length)),
+			...researching.map(researchProject),
+		]),
+	];
 	for (const project of projects.sort()) {
 		const owner = take((n) => isAgentName(n, `owner-${project}`, office));
+		const research = [];
+		for (const addr of researching.filter((a) => researchProject(a) === project && left.has(a))) {
+			research.push({ id: names.get(addr).slice(`${office}q-`.length), agent: left.get(addr) });
+			left.delete(addr);
+		}
 		const rows = [];
 		for (const r of all.filter((x) => x.project === project)) {
 			const members = [];
@@ -335,9 +368,16 @@ export function groupAgents({ agents, names, reqs, dispatcher, office = "" }) {
 			const worktree = open && typeof r.worktree === "string" && r.worktree ? r.worktree : null;
 			if (members.length || worktree) rows.push({ id: r.id, title: r.title || r.id, open, worktree, members });
 		}
-		if (owner || rows.length) out.projects.push({ project, owner, reqs: rows });
+		if (owner || rows.length || research.length) out.projects.push({ project, owner, research, reqs: rows });
 	}
-	out.others = [...left.values()];
+	// pi-atrium's agents no project took (an assistant, the admin, a researcher whose folder is unknown, a worker whose
+	// requirement status did not list) belong to the dispatcher; others is what is not pi-atrium's
+	const ours = (a) => {
+		const n = names.get(a.address);
+		return typeof n === "string" && n.startsWith(office) && agentRole(n.slice(office.length)) !== null;
+	};
+	out.helpers = [...left.values()].filter(ours);
+	out.others = [...left.values()].filter((a) => !ours(a));
 	return out;
 }
 
@@ -345,15 +385,16 @@ export function groupAgents({ agents, names, reqs, dispatcher, office = "" }) {
  * address → "worker - Mina · add-cart (t3p)" for pi-atrium's agents among `terminals` ({ address, name }), with the
  * person's name from the register (`reg`, names.js parseRegister) the extensions write: one whose name is agentName of
  * a base in it (also past 32 characters, cut with a hash), else an unshortened pi-atrium name (not named yet:
- * "worker · add-cart (t3p)"); the dispatcher by its address.
+ * "worker · add-cart (t3p)"); the dispatcher by its address. brief: without the project or requirement
+ * ("worker - Mina (t3p)"), for the Agents tree, where the agent already sits under them.
  */
-export function agentLabels(terminals, reg = {}, { dispatcher = null, office = "" } = {}) {
+export function agentLabels(terminals, reg = {}, { dispatcher = null, office = "", brief = false } = {}) {
 	const out = new Map();
 	for (const t of terminals ?? []) {
 		if (!t?.address) continue;
 		const own = typeof t.name === "string" && t.name.startsWith(office) ? t.name.slice(office.length) : "";
 		const base = t.address === dispatcher ? "dispatcher" : (Object.keys(reg).find((b) => isAgentName(t.name, b, office)) ?? (agentRole(own) ? own : null));
-		if (base) out.set(t.address, withTerminal(agentLabel(base, Object.hasOwn(reg, base) ? reg[base] : undefined), t.address));
+		if (base) out.set(t.address, withTerminal(agentLabel(base, Object.hasOwn(reg, base) ? reg[base] : undefined, { brief }), t.address));
 	}
 	return out;
 }
@@ -392,13 +433,20 @@ export function topStatus(list) {
 /**
  * groupAgents as tree rows, NERDTree style: each row has its `guide` (the lines before it: "│  ", "├─ ", "└─ "),
  * its kind (dispatcher, project, req, others, agent), its label, and for a branch its fold key and whether it is
- * open. Folded branches (keys in `folded`) keep their row and hide what is under them; `members` on a branch row are
+ * open. An owner or a requirement's agent is labelled from `brief` (agentLabels with brief: the tree already
+ * shows its project and requirement), the dispatcher, its helpers (`underDispatcher`) and Others from `labels`. Folded branches (keys in `folded`) keep their row and hide what is under them; `members` on a branch row are
  * every agent under it, for a folded branch to say what is inside.
  */
-export function agentTree(g, folded = new Set(), labels = new Map()) {
+export function agentTree(g, folded = new Set(), labels = new Map(), brief = labels) {
 	const rows = [];
 	const named = (a, fallback) => labels.get(a?.address) ?? fallback;
+	// an owner under its project, a worker under its requirement: the brief label, which leaves them out
+	const under = (a, fallback) => brief.get(a?.address) ?? named(a, fallback);
 	if (g.dispatcher) rows.push({ kind: "dispatcher", guide: "", label: named(g.dispatcher, "Dispatcher"), agent: g.dispatcher });
+	// the dispatcher's own: pi-atrium's agents no project took, under it (also when it is not running), never folded
+	(g.helpers ?? []).forEach((a, i, all) =>
+		rows.push({ kind: "agent", guide: i === all.length - 1 ? "└─ " : "├─ ", label: named(a, null), agent: a, underDispatcher: true }),
+	);
 	const branch = (kind, key, label, members, children, extra = {}) => {
 		const open = !folded.has(key);
 		rows.push({ kind, guide: "", label, key, open, members, ...extra });
@@ -416,15 +464,17 @@ export function agentTree(g, folded = new Set(), labels = new Map()) {
 	};
 	for (const p of g.projects) {
 		const kids = [];
-		if (p.owner) kids.push({ row: { kind: "agent", label: named(p.owner, "Owner"), agent: p.owner } });
+		if (p.owner) kids.push({ row: { kind: "agent", label: under(p.owner, "Owner"), agent: p.owner } });
+		// its researchers, right under the owner they answer: their label keeps the question's id (not shown elsewhere)
+		for (const q of p.research ?? []) kids.push({ row: { kind: "agent", label: named(q.agent, "Researcher"), agent: q.agent } });
 		for (const r of p.reqs) {
 			kids.push({
 				key: `r:${p.project}/${r.id}`,
 				row: { kind: "req", label: r.title, done: !r.open, worktree: r.worktree ?? null, members: r.members.map((m) => m.agent) },
-				children: r.members.map((m) => ({ row: { kind: "agent", label: named(m.agent, m.label), agent: m.agent } })),
+				children: r.members.map((m) => ({ row: { kind: "agent", label: under(m.agent, m.label), agent: m.agent } })),
 			});
 		}
-		const members = [p.owner, ...p.reqs.flatMap((r) => r.members.map((m) => m.agent))].filter(Boolean);
+		const members = [p.owner, ...(p.research ?? []).map((q) => q.agent), ...p.reqs.flatMap((r) => r.members.map((m) => m.agent))].filter(Boolean);
 		branch("project", `p:${p.project}`, p.project, members, kids);
 	}
 	if (g.others.length) {

@@ -1,11 +1,13 @@
 // Agents in the left sidebar (part "agents"), grouped the way pi-atrium works: the dispatcher, then each project with
-// its owner and, under each requirement, the agents working on it (Worker, Reviewer, Verifier); everything else under Others.
+// its owner, its researchers (by the folder they run in) and, under each requirement, the agents working on it (Worker,
+// Reviewer, Verifier). pi-atrium's agents no project took (an assistant, the admin, a researcher or worker that cannot
+// be placed) sit under the dispatcher; Others has only what is not pi-atrium's.
 // pi-atrium names its terminals by role (owner-<project>, w-/r-/v-<requirement>), and `pi-atrium status` gives the
 // requirements' titles and worktrees. A click goes to the agent's terminal; on a requirement, to its worktree's space
 // (opened then, not when the worktree is made; its chevron folds). The accent marks only what needs you.
 // The dispatcher's space is renamed PI-Atrium once per dispatcher, unless someone named it (lib.js dispatcherSpaceStep).
-// Agents show as "worker - Mina · add-cart (t3p)" (names.js), and their panes are named so too, unless someone named
-// the pane (lib.js paneRenames).
+// Agents show as "worker - Mina (t3p)" in the tree, which already shows their project and requirement (names.js, brief),
+// and as "worker - Mina · add-cart (t3p)" in Others and in their panes' names, unless someone named the pane (lib.js paneRenames).
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
@@ -213,16 +215,38 @@ export function renderAgents(v, t, cx) {
 	const inPanes = new Set(shown.map((a) => a.address));
 	const word = (s) => (s === "error" ? "blocked" : s === "done" ? "idle" : s);
 	const live = [...shown, ...core.filter((x) => !inPanes.has(x.address)).map((x) => ({ address: x.address, status: word(x.status), title: x.name, background: true }))];
-	const g = groupAgents({ agents: live, names, reqs: v.reqs, dispatcher: v.dispatcher, office: props()?.office ?? "" });
-	// Others: agents only, not every shell that happens to be open
+	const cwds = new Map(core.map((x) => [x.address, x.cwd ?? null]));
+	const g = groupAgents({ agents: live, names, reqs: v.reqs, dispatcher: v.dispatcher, office: props()?.office ?? "", cwds });
+	// Others: agents only, not every shell that happens to be open (pi-atrium's own are in projects or under the dispatcher)
 	g.others = g.others.filter((a) => !a.background);
-	const count = live.length - core.filter((x) => !inPanes.has(x.address)).length + g.projects.reduce((n, p) => n + (p.owner?.background ? 1 : 0) + p.reqs.reduce((m, r) => m + r.members.filter((x) => x.agent.background).length, 0), 0);
+	const count =
+		live.length -
+		core.filter((x) => !inPanes.has(x.address)).length +
+		g.projects.reduce((n, p) => n + (p.owner?.background ? 1 : 0) + (p.research ?? []).filter((q) => q.agent.background).length + p.reqs.reduce((m, r) => m + r.members.filter((x) => x.agent.background).length, 0), 0) +
+		g.helpers.filter((a) => a.background).length;
 	const needs = live.filter((a) => a.status === "blocked").length;
 	const mono = settings()?.font_family ?? "JetBrains Mono";
-	const labels = agentLabels(live.map((a) => ({ address: a.address, name: names.get(a.address) })), v.names, { dispatcher: v.dispatcher, office: props()?.office ?? "" });
-	const rows = agentTree(g, v.folded, labels);
+	const liveNames = live.map((a) => ({ address: a.address, name: names.get(a.address) }));
+	const opts = { dispatcher: v.dispatcher, office: props()?.office ?? "" };
+	const labels = agentLabels(liveNames, v.names, opts);
+	const rows = agentTree(g, v.folded, labels, agentLabels(liveNames, v.names, { ...opts, brief: true }));
 	const body = [];
+	// the dispatcher's block (it, then its helpers) ends with a rule, before the projects
+	let ruleDue = false;
+	const endBlock = () => {
+		if (ruleDue) body.push(div().px(12).pb(6).flex_none().child(groupRule(t)));
+		ruleDue = false;
+	};
+	if (!g.dispatcher) {
+		body.push(h_flex().h(38).pl(12).items_center().flex_none().text_size(12).text_color(t.dim).child("Dispatcher not running"));
+		ruleDue = true;
+	}
 	for (const r of rows) {
+		if (r.underDispatcher) {
+			body.push(treeRow(t, v, r, mono, { names }));
+			continue;
+		}
+		endBlock();
 		if (r.kind === "dispatcher") {
 			// the dispatcher: alone on top, the one everything goes through
 			const d = r.agent;
@@ -243,16 +267,13 @@ export function renderAgents(v, t, cx) {
 					.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child("All work and reports go through here"))
 					.when(Boolean(statusWord(t, d.status)), (el) => el.child(statusWord(t, d.status))),
 			);
-			body.push(div().px(12).pb(6).flex_none().child(groupRule(t)));
+			ruleDue = true;
 			continue;
 		}
 		if ((r.kind === "project" || r.kind === "others") && body.length) body.push(div().h(6).flex_none());
 		body.push(treeRow(t, v, r, mono, { names }));
 	}
-	if (!g.dispatcher) {
-		body.unshift(div().px(12).pb(6).flex_none().child(groupRule(t)));
-		body.unshift(h_flex().h(38).pl(12).items_center().flex_none().text_size(12).text_color(t.dim).child("Dispatcher not running"));
-	}
+	endBlock();
 	return v_flex()
 		.id("atrium-agents")
 		.size_full()

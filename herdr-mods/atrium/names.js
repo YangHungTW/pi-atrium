@@ -79,11 +79,14 @@ export function register(reg, base) {
 	return { ...reg, [base]: choice(base, n) };
 }
 
-/** "worker - Mina · agent-names", "dispatcher - Kai"; no person name (not in the register yet): "worker · agent-names". */
-export function agentLabel(base, person) {
+/**
+ * "worker - Mina · agent-names", "dispatcher - Kai"; no person name (not in the register yet): "worker · agent-names".
+ * brief: without the project or requirement ("worker - Mina"), for where that is already shown (the Agents tree).
+ */
+export function agentLabel(base, person, { brief = false } = {}) {
 	const r = agentRole(base);
 	if (!r) return base;
-	return `${r.role}${person ? ` - ${person}` : ""}${r.what ? ` · ${r.what}` : ""}`;
+	return `${r.role}${person ? ` - ${person}` : ""}${r.what && !brief ? ` · ${r.what}` : ""}`;
 }
 
 /** The label with the terminal id kept in parentheses: "worker - Mina · agent-names (t3p)". */
