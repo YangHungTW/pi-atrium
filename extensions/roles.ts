@@ -28,6 +28,7 @@ const ATRIUM_TOOLS = [
 	"projects_list",
 	"board",
 	"req_update",
+	"owner_reply",
 	"req_define",
 	"req_worktree",
 	"req_verify",
@@ -82,6 +83,7 @@ const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean
 		kit: [
 			"board",
 			"req_update",
+			"owner_reply",
 			"req_define",
 			"req_worktree",
 			"worker_start",
