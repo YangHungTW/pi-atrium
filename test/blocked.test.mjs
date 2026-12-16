@@ -1,6 +1,7 @@
 // Why a requirement is blocked (extensions/lib/blocked.ts): decision, permission, dependency. The reason is
 // kept, shown and cleared; what waits for the person is told apart from what only waits for another
 // requirement (board, /status text, engine status and events); owners are told, once, when that one closes.
+import "./no-real-remote.mjs";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

@@ -1,6 +1,7 @@
 // atrium.json allowWrite: folders the write and edit tools change without the outside-the-project ask.
 // The list is asked about once, whole (and again when it changes); only the outside-cwd ask is skipped: what the gate
 // checks before it (pi-atrium's own data, secrets) stays. The real path counts. The gate runs in child processes.
+import "./no-real-remote.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

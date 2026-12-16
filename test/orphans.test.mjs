@@ -6,6 +6,7 @@
 // Waited for as events (looked at every 100 ms), not a fixed time: run.sh ends the groups first, then removes
 // its work folder, which on a busy Mac can take longer than any fixed wait.
 // Only the processes this test started are looked at and signalled: run.sh in a group of its own (detached).
+import "./no-real-remote.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";

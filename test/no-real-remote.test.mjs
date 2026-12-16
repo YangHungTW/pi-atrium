@@ -2,9 +2,10 @@
 // a fake https URL (github.invalid): no push gets out (git run directly, and a pi session's bash tool, with and
 // without the bash tool's environment list), a push to a local bare repo still works, git in a folder that is no
 // repo does not find the repo around it, and a test stops when its folders, its install or a session's folder are
-// not right. Every test file that runs git or pi sessions has the guard. The children run with plain node.
+// not right (also a session made in a helper, and a pi CLI's commands). Every test file has the guard. The
+// children run with plain node.
 // Run on its own (node --test test/no-real-remote.test.mjs, no PIKIT_TEST_*) it makes a throwaway area of its own.
-import { spawnSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -39,6 +40,9 @@ check(
 );
 const given = spawnSync("sh", ["-c", 'echo "$GIT_ALLOW_PROTOCOL"'], { env: { PATH: process.env.PATH }, encoding: "utf8" }).stdout.trim();
 check("a child given an environment of its own gets GIT_ALLOW_PROTOCOL too", given === "file:ssh", given);
+const gitDir = { PATH: process.env.PATH, GIT_DIR: "/nowhere/.git", GIT_WORK_TREE: "/nowhere" };
+const dropped = [spawnSync("sh", ["-c", 'echo "[$GIT_DIR][$GIT_WORK_TREE]"'], { env: gitDir, encoding: "utf8" }).stdout, execSync('echo "[$GIT_DIR][$GIT_WORK_TREE]"', { env: gitDir, encoding: "utf8" })];
+check("a child given an environment with GIT_DIR / GIT_WORK_TREE gets neither (as with process.env)", dropped.every((o) => o.trim() === "[][]"), show(dropped));
 
 // 2. the incident's layout: an outer repo (origin on "GitHub"), the test folders inside it
 const B = realpathSync(process.env.PIKIT_TEST_TMP) + "/no-real-remote";
@@ -193,14 +197,54 @@ for (const [i, [what, env, says]] of probes.entries()) {
 }
 const fine = node([`${B}/probe.test.mjs`], { ...childEnv, HOME: FAKE, PIKIT_TEST_HOME: FAKE, PROBE_CWD: SHOP, PROBE_MARK: `${B}/mark-ok` });
 check("control: everything right, the same probe runs", fine.code === 0 && existsSync(`${B}/mark-ok`), show(fine));
+// the session made in a helper: the test file itself has no session call in it
+writeFileSync(
+	`${B}/helper.mjs`,
+	`const pi = await import(${show(PI)});
+export const make = (cwd) => pi.${SESSION}({ cwd, agentDir: process.env.PIKIT_TEST_HOME + "/.pi/agent", sessionManager: pi.SessionManager.inMemory() }).catch(() => {});
+`,
+);
+writeFileSync(
+	`${B}/helper-probe.test.mjs`,
+	`await import(${show(GUARD)});
+await (await import("./helper.mjs")).make(process.env.PROBE_CWD);
+(await import("node:fs")).writeFileSync(process.env.PROBE_MARK, "ran");
+process.exit(0);
+`,
+);
+for (const [what, env, ok] of [["the test HOME without pi-atrium: stops, says why", childEnv, false], ["control: pi-atrium installed, it runs", { ...childEnv, HOME: FAKE, PIKIT_TEST_HOME: FAKE }, true]]) {
+	const mark = `${B}/mark-helper-${ok}`;
+	const r = node([`${B}/helper-probe.test.mjs`], { ...env, PROBE_CWD: SHOP, PROBE_MARK: mark });
+	check(`a session made in a helper, ${what}`, ok ? r.code === 0 && existsSync(mark) : r.code === 1 && r.out.includes("沒有安裝 pi-atrium") && !existsSync(mark), show(r));
+}
+// a pi CLI a test starts (the guard in NODE_OPTIONS, as the test hands on): its session's commands
+// the real `pi`: node_modules/.bin/pi, the file package.json's bin names (dist/bundle/cli.js)
+const CLI = realpathSync(join(ROOT, "node_modules/.bin/pi"));
+const PI_DIR = dirname(dirname(fileURLToPath(PI)));
+check("the pi CLI tested is the file package.json's bin names", CLI === realpathSync(join(PI_DIR, JSON.parse(readFileSync(join(PI_DIR, "package.json"), "utf8")).bin.pi)), CLI);
+writeFileSync(
+	`${B}/faux-ext.mjs`,
+	`import { fauxAssistantMessage, fauxProvider, fauxToolCall } from ${show(PI_AI)};
+export default function (pi) {
+	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+	faux.setResponses([fauxAssistantMessage(fauxToolCall("bash", { command: process.env.PROBE_COMMAND })), fauxAssistantMessage("done")]);
+	pi.registerProvider(faux.provider);
+}
+`,
+);
+for (const [what, env, ok] of [["the test HOME without pi-atrium: stops, says why, the command does not run", childEnv, false], ["control: pi-atrium installed, the command runs", { ...childEnv, HOME: FAKE, PIKIT_TEST_HOME: FAKE }, true]]) {
+	const made = `${SHOP}/made-by-cli-${ok}`;
+	const args = [CLI, "--no-session", "--offline", "-ne", "-e", `${B}/faux-ext.mjs`, "--model", "faux/faux-1", "-p", "go"];
+	const r = spawnSync(process.execPath, args, { cwd: SHOP, encoding: "utf8", timeout: 120_000, env: { ...env, NODE_OPTIONS: `--import=${GUARD}`, PROBE_COMMAND: `touch ${made}` } });
+	const out = { code: r.status, out: `${r.stdout}${r.stderr}` };
+	check(`a pi CLI started by a test, ${what}`, ok ? out.code === 0 && existsSync(made) : out.code === 1 && out.out.includes("沒有安裝 pi-atrium") && !existsSync(made), show(out));
+}
 
-// 7. every test file that runs git or a pi session has the guard; test/run.sh loads it for every node process
-const RUNS = /createAgentSession|["'`]git["'`]|["'`](?:[^"'`\n]*(?:&&|;|\|)\s*)?git (?:-[Cc] |[a-z])/;
+// 7. every test file has the guard (a new one without it fails here); test/run.sh loads it for every node process
 const HAS = /^import "\.\/no-real-remote\.mjs";|^await import\("\.\/no-real-remote\.mjs"\);|^import [^\n]* from "\.\/exec-ready\.mjs";/m;
-const code = (f) => readFileSync(join(ROOT, "test", f), "utf8").split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
-const runs = readdirSync(join(ROOT, "test")).filter((f) => f.endsWith(".test.mjs") && RUNS.test(code(f)));
-const missing = runs.filter((f) => !HAS.test(readFileSync(join(ROOT, "test", f), "utf8")));
-check(`every test file that runs git or a pi session has the guard (${runs.length} files)`, runs.length >= 25 && missing.length === 0, show(missing));
+const files = readdirSync(join(ROOT, "test")).filter((f) => f.endsWith(".test.mjs"));
+const missing = files.filter((f) => !HAS.test(readFileSync(join(ROOT, "test", f), "utf8")));
+check(`every test file has the guard (${files.length} files)`, files.length >= 44 && missing.length === 0, show(missing));
 check("exec-ready.mjs, which most of them import, imports the guard", /^import "\.\/no-real-remote\.mjs";/m.test(readFileSync(join(ROOT, "test/exec-ready.mjs"), "utf8")));
 const runSh = readFileSync(join(ROOT, "test/run.sh"), "utf8");
 check(

@@ -7,6 +7,7 @@
 // byte; a single quote, newline or control character in any value written to atrium.env refused, nothing
 // it hides run), no writes outside that folder
 // and your own ~/.pi unchanged. This passes its PASS lines on to test/run.sh.
+import "./no-real-remote.mjs";
 import { spawn } from "node:child_process";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
