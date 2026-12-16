@@ -1,6 +1,7 @@
 // The merge watch (extensions/lib/merge-watch.ts): the dispatcher's round finds requirements sitting on a merge wait
 // whose PR the platform says is merged, finishes the stage (and the requirement when nothing is left), marks the PR
 // merged so it no longer waits on the person, tells the owner, and never asks anything.
+import "./no-real-remote.mjs";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

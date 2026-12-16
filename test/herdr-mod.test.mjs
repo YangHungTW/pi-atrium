@@ -1,6 +1,7 @@
 // The atrium mod's logic (herdr-mods/atrium/lib.js): what it lists from `pi-atrium status`, the Dock badge,
 // where the dispatcher is and how the layout's pin line is rewritten. The view itself (main.js) needs the Herdr App:
 // `herdr-app check ~/.config/herdr-app/mods/atrium` loads and renders it.
+import "./no-real-remote.mjs";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";

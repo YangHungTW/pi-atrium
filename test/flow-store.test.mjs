@@ -1,5 +1,6 @@
 // The host's side of provenflow: the file store (extensions/lib/flow-store.ts) and confirmVia
 // (extensions/lib/ask-bridge.ts), checked as pieces here; board.ts's confirms through them: test/confirm-sites.test.mjs.
+import "./no-real-remote.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { run } from "node:test";

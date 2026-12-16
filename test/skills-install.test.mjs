@@ -1,5 +1,6 @@
 // The development skills install.sh puts in ~/.agents/skills (scripts/install-skills.mjs): yours are never
 // touched, an update replaces only what it installed, uninstall removes only what nobody changed.
+import "./no-real-remote.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,4 +1,5 @@
 // Settings file: ~/.pi/atrium.json (PI_ATRIUM_CONFIG), environment > file > built-in defaults.
+import "./no-real-remote.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
