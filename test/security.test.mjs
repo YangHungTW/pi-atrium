@@ -1,5 +1,6 @@
 // End-to-end check of pi-atrium extensions with a scripted (faux) model.
 process.env.PI_ATRIUM_BOARD = `${process.env.PIKIT_TEST_HOME}/.pi/board`;
+import "./no-real-remote.mjs"; // first: git and pi sessions kept to the test folders and local remotes
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";

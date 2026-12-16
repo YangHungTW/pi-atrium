@@ -88,6 +88,10 @@ ln -s "$ROOT/node_modules/.bin/pi" "$PIKIT_TEST_HOME/shim/pi"
 NODE_BIN="$(node -p process.execPath)" # resolved now: a version manager's shim may not work under the test HOME
 export PIKIT_REAL_HOME="$HOME" PIKIT_HOME_GUARD_LOG="$WORK/home-guard.log"
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$ROOT/test/home-guard.mjs"
+# ...and test/no-real-remote.mjs: their git reaches local remotes only and no repo above the test folders, also
+# in a pi session's bash tool, and a test file stops when the test folders or the install are not right. The
+# test files that run git or pi sessions import it too, so one run with plain node is guarded as well.
+export NODE_OPTIONS="$NODE_OPTIONS --import=$ROOT/test/no-real-remote.mjs"
 : >"$PIKIT_HOME_GUARD_LOG"
 # The bash tool passes on only the variables on its list (extensions/lib/shell-env.ts): add the guard's, so the
 # node processes a command starts in a test are watched too.
@@ -387,10 +391,10 @@ fi
 # `bash test/run.sh slow` (npm run test:slow) runs only the slow test left out of npm test (the gate):
 # install-elsewhere, a fresh clone installed from scratch (the install, not a security boundary). Every
 # plan's checker runs it.
-ORDER="env-isolation rules ask-stats config watchdog merge-watch blocked owner-handover owner-report skills-install acceptance test-changes gate-reuse engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off agent-restart worktree-only routine scratch-rules orphans permission-asks ask-relay confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline herdr-layout herdr-mod allow-write"
+ORDER="env-isolation no-real-remote rules ask-stats config watchdog merge-watch blocked owner-handover owner-report skills-install acceptance test-changes gate-reuse engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off agent-restart worktree-only routine scratch-rules orphans permission-asks ask-relay confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline herdr-layout herdr-mod allow-write"
 LANES=(
   "sandbox security approvals"
-  "sandbox-rules rules ask-stats config watchdog merge-watch blocked skills-install acceptance test-changes gate-reuse system-prompt shell-env orphans"
+  "sandbox-rules no-real-remote rules ask-stats config watchdog merge-watch blocked skills-install acceptance test-changes gate-reuse system-prompt shell-env orphans"
   "confirm-policy tasks worktree-only routine scratch-rules env-isolation"
   "baseline sandbox-rest"
   "engine flow"

@@ -1,5 +1,7 @@
 // scripts/ask-stats.mjs: a made-up ledger in, the expected numbers out. The commands in it are strings the script
-// reads again with the rules; nothing runs them. HOME is a throwaway folder.
+// reads again with the rules; nothing runs them (no git either: the guard is there because the scan of
+// test/no-real-remote.test.mjs sees git in the strings). HOME is a throwaway folder. Run on its own (node --test, no
+// PIKIT_TEST_*) it makes a throwaway area of its own, as no-real-remote.test.mjs does.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -8,8 +10,14 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const T = realpathSync(mkdtempSync(join(process.env.PIKIT_TEST_TMP ?? tmpdir(), "ask-stats-")));
-after(() => rmSync(T, { recursive: true, force: true }));
+const own = !process.env.PIKIT_TEST_TMP || !process.env.PIKIT_TEST_HOME;
+const AREA = own ? realpathSync(mkdtempSync(join(tmpdir(), "ask-stats-area-"))) : "";
+if (own) Object.assign(process.env, { PIKIT_TEST_HOME: `${AREA}/home`, PIKIT_TEST_TMP: `${AREA}/tmp` });
+mkdirSync(process.env.PIKIT_TEST_TMP, { recursive: true });
+await import("./no-real-remote.mjs");
+
+const T = realpathSync(mkdtempSync(join(process.env.PIKIT_TEST_TMP, "ask-stats-")));
+after(() => rmSync(own ? AREA : T, { recursive: true, force: true }));
 for (const k of Object.keys(process.env)) if (k.startsWith("PI_ATRIUM_")) delete process.env[k];
 const HOME = join(T, "home");
 mkdirSync(join(HOME, ".pi"), { recursive: true });

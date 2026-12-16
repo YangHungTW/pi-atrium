@@ -187,7 +187,7 @@ async function run(commands, bangs = [], answers = []) {
 	faux.setResponses([...commands.map((command) => fauxAssistantMessage(fauxToolCall("bash", { command }))), fauxAssistantMessage("done")]);
 	const loader = new DefaultResourceLoader({ cwd: WT, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider)] });
 	await loader.reload();
-	const { session } = await createAgentSession({ cwd: WT, agentDir: `${HOME}/.pi/agent`, resourceLoader: loader, sessionManager: SessionManager.inMemory(), model: faux.getModel() });
+	const { session } = await createAgentSession({ cwd: WT, agentDir: `${HOME}/.pi/agent`, resourceLoader: loader, sessionManager: SessionManager.inMemory(WT), model: faux.getModel() });
 	await session.bindExtensions({ uiContext: ui, mode: "interactive" });
 	const tools = [];
 	session.subscribe((e) => {

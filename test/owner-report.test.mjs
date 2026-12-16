@@ -2,6 +2,7 @@
 // (lib/herdr.ts reportToOwnerWith: r.owner, else owner-<project>, else the outbox with project / req), saying who
 // sends it and for which requirement; anywhere but the board's worktree of a requirement it is refused and nothing
 // is sent or kept. Real git repos, a fake hc only: nothing reaches herdr, nothing under the real ~/.pi.
+import "./no-real-remote.mjs"; // first: git and pi sessions kept to the test folders and local remotes
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

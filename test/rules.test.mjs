@@ -1,3 +1,4 @@
+import "./no-real-remote.mjs"; // first: git and pi sessions kept to the test folders and local remotes
 // The gate's modules read settings when they load (common.ts -> config()): point HOME and the
 // settings file at the test HOME first, so this never reads your own ~/.pi.
 process.env.HOME = process.env.PIKIT_TEST_HOME;
