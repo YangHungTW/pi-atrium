@@ -5,7 +5,8 @@
  *   "allowCommands": ["docker compose exec db psql -U postgres -c 'TRUNCATE TABLE *'", "bin/seed-staging *"]
  *
  * - An entry matches the whole command (spaces at either end aside). `*` stands for any text without
- *   ; & | ` $( ) < > or a newline, so a pattern never covers a second command chained after it.
+ *   ; & | ` $( ) < > or a newline, so a pattern never covers a second command chained after it, nor # ' " \ { }:
+ *   none of the entry's own text after a `*` can turn into a comment, a quoted word or a brace expansion.
  * - The list is written by someone else (a client repo's .pi/project.json, the owner's .pi-task/project.json),
  *   so it is used only after you approve that exact list once, like the gate's commands (lib/gate-core.ts).
  *   The approvals live in the state folder (allow-approvals.json), which no agent writes. Any change asks again.
@@ -75,7 +76,7 @@ export function allowMatches(pattern: string, command: string): boolean {
 			.trim()
 			.split("*")
 			.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-			.join("[^;&|`$()<>\\n]*")}$`,
+			.join("[^;&|`$()<>\\n#'\"\\\\{}]*")}$`,
 	);
 	return re.test(command.trim());
 }

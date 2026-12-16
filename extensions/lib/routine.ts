@@ -37,7 +37,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isWithin, realPath } from "./common.ts";
 import { checkoutOf } from "./main-checkout.ts";
-import { BASH_RULES, ENV_LISTING, programAt, SECRET_FILES, simpleCommands } from "./rules.ts";
+import { BASH_RULES, ENV_LISTING, programAt, SECRET_FILES, simpleCommands, unsure } from "./rules.ts";
 
 /** Why a hit was not asked: the ledger's `reason`. */
 export const ROUTINE = {
@@ -139,6 +139,8 @@ function routineTarget(target: string, ctx: WorktreeContext): "worktree" | "tmp"
 	const parts = target.split("/").filter((p) => p !== "" && p !== ".");
 	if (!parts.length || parts.includes("..")) return undefined;
 	if (/[*?[\]{}]/.test(parts[0]!)) return undefined; // rm -rf *, rm -rf {a,..}, /*: too wide to call routine
+	// x/{..,a}/y is x/../y to bash, and .* or .? may match .. (bash 3.2): a brace anywhere, or a glob on a dot
+	if (parts.some((p) => /[{}]/.test(p) || (/^[.[]/.test(p) && /[*?[\]]/.test(p)))) return undefined;
 	// a glob later on: the folder before it is what must be inside
 	const fixed: string[] = [];
 	for (const p of parts) {
@@ -313,7 +315,7 @@ function composeEnvFile(words: string[]): boolean {
  * Only the four rules in ROUTINE can be routine.
  */
 export function routineReason(ruleId: string, command: string, ctx: WorktreeContext): string | undefined {
-	if (!(ruleId in ROUTINE)) return undefined;
+	if (!(ruleId in ROUTINE) || unsure(command)) return undefined; // a comment, <<, $'…'…: the split may not be bash's
 	const all = simpleCommands(command);
 	if (all.some((words) => CHANGES_DIR.has(base(words[programAt(words)] ?? "")))) return undefined; // the folder may not be cwd
 	const hits = matching(ruleId, command);
@@ -348,7 +350,7 @@ const LABEL = /^printenv=[\w$?]*$/;
  * The caller makes sure the bash tool's environment is the listed one (lib/shell-env.ts).
  */
 export function envListing(command: string): boolean {
-	if (!ENV_LISTING.test(command) || SECRET_FILES.test(command) || /<<|[`]|\$\(|[<>]\(/.test(command)) return false;
+	if (!ENV_LISTING.test(command) || SECRET_FILES.test(command) || /<<|[`]|\$\(|[<>]\(/.test(command) || unsure(command)) return false;
 	return simpleCommands(command).every(
 		(words) => !words.some((w) => /printenv/i.test(w) && !LABEL.test(w)) || (words[0] === "printenv" && words.slice(1).every((w) => ENV_NAME.test(w))),
 	);

@@ -79,7 +79,38 @@ const GIT_ARGS_AS_TEXT = new Set(["commit", "log", "grep", "show", "tag", "stash
  * of a word are not followed (see README, the permission gate).
  */
 export function simpleCommands(line: string): string[][] {
+	return scan(line).out;
+}
+
+/** \r, NBSP and every other blank bash does not split at (rule odd-blank): never read, blocked. */
+export const ODD_BLANK = /[^\S \t\n]/;
+
+/**
+ * Whether simpleCommands may read the line otherwise than bash: a comment (# at the start of a word: a quote in
+ * it would join lines bash runs), a backslash before a newline, $' $" ${ $[, a here-document (<<), <( ) >( ),
+ * an extglob @( !( +( *( ?(, a history expansion (!x), an odd blank. A reading that lets a command through
+ * (routine.ts, envListing, main-checkout's reads) never holds on such a line; one that adds asks reads it flat too.
+ */
+export function unsure(line: string): boolean {
+	return ODD_BLANK.test(line) || scan(line).unsure;
+}
+
+/** The line with $'…' decoded, quotes, backslashes and odd blanks taken off: a second way to read an unsure line. */
+function flat(line: string): string {
+	const esc = (e: string) =>
+		/^[xuU]/.test(e) ? String.fromCodePoint(Math.min(parseInt(e.slice(1), 16) || 0, 0x10ffff)) : /^[0-7]/.test(e) ? String.fromCharCode(parseInt(e, 8)) : ({ n: "\n", t: "\t" } as Record<string, string>)[e] ?? e;
+	return line
+		.replace(/\$'((?:[^'\\]|\\[^])*)'/g, (_, s: string) => s.replace(/\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|[^])/g, (_m, e: string) => esc(e)))
+		.replace(/[\\'"]/g, "")
+		.replace(/[^\S \t\n]/g, " ");
+}
+
+/** A reading that adds asks: on the line, and on an unsure line flat as well. */
+const bothWays = (read: (line: string) => boolean) => (line: string) => read(line) || (unsure(line) && read(flat(line)));
+
+function scan(line: string): { out: string[][]; unsure: boolean } {
 	const out: string[][] = [];
+	let doubt = false;
 	const opened: { close: ")" | "`"; quote: '"' | null }[] = [];
 	let quote: "'" | '"' | null = null;
 	let words: string[] = [];
@@ -102,6 +133,8 @@ export function simpleCommands(line: string): string[][] {
 			else word += c;
 			continue;
 		}
+		const next = line[i + 1] ?? "";
+		if ((c === "\\" && next === "\n") || (c === "$" && next !== "" && "'\"{[".includes(next)) || (c === "!" && next !== "" && !" \t\n=\"".includes(next))) doubt = true;
 		if (c === "\\") {
 			word += line[i + 1] ?? "";
 			inWord = true;
@@ -129,6 +162,7 @@ export function simpleCommands(line: string): string[][] {
 			else word += c;
 			continue;
 		}
+		if ((c === "#" && !inWord) || (c === "(" && /[@!+*?<>]$/.test(word)) || (c === "<" && next === "<")) doubt = true;
 		if (c === "'" || c === '"') {
 			quote = c;
 			inWord = true;
@@ -143,7 +177,7 @@ export function simpleCommands(line: string): string[][] {
 		}
 	}
 	endCommand();
-	return out;
+	return { out, unsure: doubt };
 }
 
 /** Whether the git at words[at] pushes: its global options skipped, then its subcommand. */
@@ -173,7 +207,7 @@ export function programAt(words: string[]): number {
 function pushesAmong(words: string[], from: number, to: number): boolean {
 	for (let k = from; k < to; k++) {
 		const w = words[k]!;
-		if ((isGit(w) && gitPushesAt(words, k)) || (/\s/.test(w) && isGitPush(w.replace(/^[A-Za-z_][A-Za-z0-9_]*=/, "")))) return true;
+		if ((isGit(w) && gitPushesAt(words, k)) || (/[ \t\n]/.test(w) && isGitPush(w.replace(/^[A-Za-z_][A-Za-z0-9_]*=/, "")))) return true;
 	}
 	return false;
 }
@@ -211,8 +245,63 @@ function isGitPushParsed(line: string): boolean {
  * Whether a command line pushes with git: the old rule matches, or the reading above finds a push the old rule
  * cannot see (git -C x push, xargs git push, bash -c "git push"…). Nothing the old rule matched is let through.
  */
-export function isGitPush(line: string): boolean {
-	return OLD_GIT_PUSH.test(line) || isGitPushParsed(line);
+export const isGitPush = bothWays((line) => OLD_GIT_PUSH.test(line) || isGitPushParsed(line));
+
+// ---- rm -r: the plain match, and the reading (quotes, backslashes, braces, options after the targets) ----------
+
+const RM_RE = /\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b/;
+const recursive = (w: string) => /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(w) || (w.length > 2 && "--recursive".startsWith(w));
+
+/** A word's brace expansion ({a,b}, {a..c}), as far as the rm reading needs it; undefined past 1024 words. */
+function braces(w: string): string[] | undefined {
+	for (let i = w.indexOf("{"); i >= 0; i = w.indexOf("{", i + 1)) {
+		const cuts = [i];
+		for (let j = i + 1, depth = 1; j < w.length; j++) {
+			if (w[j] === "{") depth++;
+			else if (w[j] === "," && depth === 1) cuts.push(j);
+			else if (w[j] === "}" && --depth === 0) {
+				const inner = w.slice(i + 1, j);
+				const range = /^(.)\.\.(.)$/.exec(inner);
+				const [a, b] = range ? [range[1]!.charCodeAt(0), range[2]!.charCodeAt(0)] : [0, 0];
+				const alts = cuts.length > 1 ? [...cuts, j].slice(1).map((c, n) => w.slice(cuts[n]! + 1, c)) : range ? Array.from({ length: Math.abs(b - a) + 1 }, (_, n) => String.fromCharCode(Math.min(a, b) + n)) : undefined;
+				if (!alts) break;
+				const all: string[] = [];
+				for (const alt of alts) {
+					const more = braces(w.slice(0, i) + alt + w.slice(j + 1));
+					if (!more || all.push(...more) > 1024) return undefined;
+				}
+				return all;
+			}
+		}
+	}
+	return [w];
+}
+
+/** Whether a simple command runs rm with a recursive option anywhere before -- (as program, or among the arguments of one that is no ARGS_AS_TEXT). */
+function rmRecursiveIn(words: string[]): boolean {
+	const ws: string[] = [];
+	for (const w of words) {
+		const e = braces(w);
+		if (!e) return true;
+		ws.push(...e);
+	}
+	const i = programAt(ws);
+	const text = ARGS_AS_TEXT.has(ws[i]?.split("/").at(-1) ?? "");
+	const after = (k: number) => ws.slice(k + 1, ws.indexOf("--", k) < 0 ? undefined : ws.indexOf("--", k)).some(recursive);
+	return ws.some((w, k) => (k <= i || !text) && ((w.split("/").at(-1) === "rm" && after(k)) || (/[ \t\n]/.test(w) && isRmRecursive(w))));
+}
+
+/**
+ * Whether a command line deletes recursively with rm: the plain match, or the reading, which also sees "rm" -rf,
+ * r\m -rf, {rm,-rf,x}, rm x -rf (GNU rm), rm --rec, and on an unsure line the flat text ($'\x72m' -rf, a comment's quotes).
+ */
+export const isRmRecursive: (line: string) => boolean = bothWays((line) => RM_RE.test(line) || simpleCommands(line).some(rmRecursiveIn));
+
+/** The rule's pattern: test is isRmRecursive, exec the plain match (the ledger's `match`). */
+class RmRecursive extends RegExp {
+	override test(line: string): boolean {
+		return isRmRecursive(line);
+	}
 }
 
 // ---- the engine's write commands and its tokens: never run by an agent --------------------------------
@@ -235,12 +324,12 @@ function engineWriteAt(words: string[], at: number): boolean {
  * (simpleCommands): the engine program anywhere among the words (node engine-cli.ts decide, xargs pi-atrium
  * answer, env … pi-atrium dispatch), or a command line among them that does (bash -c "pi-atrium report").
  */
-export function isEngineWrite(line: string): boolean {
-	if (ENGINE_WRITE_RE.test(line)) return true;
-	return simpleCommands(line).some((words) =>
-		words.some((w, k) => (ENGINE_PROGRAMS.has(w.split("/").at(-1)!) && engineWriteAt(words, k)) || (/\s/.test(w) && isEngineWrite(w))),
-	);
-}
+export const isEngineWrite: (line: string) => boolean = bothWays(
+	(line) =>
+		ENGINE_WRITE_RE.test(line) ||
+		// only words simpleCommands splits again ([ \t\n]): a word with \r or NBSP alone came back whole, endlessly
+		simpleCommands(line).some((words) => words.some((w, k) => (ENGINE_PROGRAMS.has(w.split("/").at(-1)!) && engineWriteAt(words, k)) || (/[ \t\n]/.test(w) && isEngineWrite(w)))),
+);
 
 /** The engine's token hashes (config.ts engineAuthDir): its path, or a path part named engine-auth. */
 function engineAuthPattern(): RegExp {
@@ -264,10 +353,12 @@ export const SECRET_FILES =
 export const ENV_LISTING = /\bprintenv\b|^\s*env\s*($|\|)/;
 
 export const BASH_RULES: BashRule[] = [
+	// before engine-write: such a line used to overflow its reading (blocked, unrecorded); now blocked and recorded
+	{ id: "odd-blank", label: "指令裡有 \\r、NBSP 這類 bash 不當空白的字元（規則看不準）", pattern: ODD_BLANK, severity: "deny" },
 	{ id: "engine-write", label: "執行引擎介面的寫入指令（decide、answer、dispatch、report、engine pair）", pattern: { test: isEngineWrite }, severity: "deny" },
 	{ id: "engine-auth", label: "讀寫引擎的 token 雜湊檔（engine-auth）", pattern: engineAuthPattern(), severity: "deny" },
 	...(engineMode() ? [{ id: "engine-git-config", label: "在引擎模式改 git 的推送設定（pushurl、pushInsteadOf、GIT_CONFIG_*）", pattern: ENGINE_GIT_CONFIG, severity: "deny" as const }] : []),
-	{ id: "rm-recursive", label: "遞迴刪除檔案", pattern: /\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b/ },
+	{ id: "rm-recursive", label: "遞迴刪除檔案", pattern: new RmRecursive(RM_RE.source) },
 	// engine mode: atrium pushes and opens the PR; an agent's push is denied (and its git cannot push: lib/engine-git.ts)
 	{ id: "git-push", label: "git push", pattern: { test: isGitPush }, ...(engineMode() ? { severity: "deny" as const } : {}) },
 	{

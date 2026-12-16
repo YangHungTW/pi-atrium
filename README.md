@@ -503,7 +503,7 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 
 | 類別 | 例子 |
 | --- | --- |
-| 刪除與覆寫 | `rm -r`、`git reset --hard`、`git clean -f`、`git branch -D` |
+| 刪除與覆寫 | `rm -r`（也認得 `"rm" -rf`、`r\m -rf`、`{rm,-rf,x}`、`rm x -rf`、`rm --rec`；指令裡有註解、`$'…'` 這類看不準的寫法時，另外把引號和反斜線拿掉、解開 `$'…'` 再看一次）、`git reset --hard`、`git clean -f`、`git branch -D` |
 | 對外動作 | `git push`、`gh pr merge`、`gh api -X POST`、`gh gist` |
 | 機密 | `.env`、`config/master.key`、`rails credentials:show`、`~/.aws`、`~/.ssh`、Keychain；別的程式的 `printenv`（`docker compose run web printenv`）。bash 工具自己的 `env`、`env \| …`、`printenv [名稱]` 不問，見下面 |
 | 雲端與基礎設施 | `aws`（`sts get-caller-identity` 除外）、`gcloud`、`az`、`kubectl apply/delete`、`terraform apply` |
@@ -521,6 +521,8 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 確認閘問或擋 bash 指令時，ledger 除了 `detail`（指令前 300 字）還會記 `match`：規則實際比對到的那一段（最多 120 字；`git push`、引擎寫入指令這類不是 regex 的規則沒有），誤判時可以直接看出是哪幾個字命中。
 
 **直接擋下、不跳確認的**（不管有沒有引擎模式，你核准也不行；ledger 記 `decision: "blocked"`）：
+
+- **指令裡有 bash 不當空白的空白字元**（`\r`、NBSP、`\u2028`…，規則 `odd-blank`）：規則看不準這種指令。以前這種指令會讓引擎寫入的判讀無限遞迴、工具直接失敗而且沒有紀錄；現在明確擋下並記進 ledger。流程的 hook 指令有這些字元也不執行。
 
 - **引擎介面的寫入指令**：`pi-atrium`（任何路徑，或 `node …/engine-cli.ts`）加上 `decide`、`answer`、`dispatch`、`report`、`engine pair`。這些是你或 atrium 才能下的決定，agent 執行就等於冒用你。**只擋字面寫法**：判斷方式跟 `git push` 一樣，字面比對或解析器命中就擋，所以 `bash -c 'pi-atrium decide …'`、`echo id | xargs pi-atrium dispatch --id`、`env X=1 pi-atrium report …` 這些包裝都擋；`pi-atrium status`、`engine info`、`board`、`req get` 這些唯讀指令照常可以用。下面這些寫法確認閘放行，兩種模式都一樣（以下只是已實測過的類型舉例，**不是完整清單**；非引擎模式沒有保證，引擎模式下這些指令在沙箱裡執行，讀不到也換不掉 token 雜湊檔，見〈引擎模式的沙箱〉）：
   - 全域選項插在子指令前面：`pi-atrium --protocol 1 answer …`；
@@ -576,7 +578,7 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 | `exfiltration` | 只有 `curl`，而且每個網址都在本機：`localhost`、`127.x`、`::1`、`0.0.0.0`、`*.localhost`、`host.docker.internal`，或 worktree 裡 compose 檔的服務名稱（`local-post`） | 任何外部網址、`--resolve`、`--connect-to`、`-x`（proxy）、`-K`、`-L`、網址帶帳密、前面設 `https_proxy=`、`scp`、`wget` |
 | `secrets` | 唯一提到的機密是 docker（compose）`--env-file` 的值，而且是 `.env` 檔（compose 本來就會自己讀 `.env`）（`compose-env-file`） | `cat .env`、`cp ../shop/.env .`、`source .env`、`--env-file .env run web cat .env`、`--env-file .env run web printenv` |
 
-指令裡有 `cd`、`pushd`，或命中的地方拆不到單一個指令上，都照舊問。其他規則（`git push`、production、`sudo`、引擎、改安全機制…）不會因為在 worktree 裡就不問。
+指令裡有 `cd`、`pushd`，或命中的地方拆不到單一個指令上，都照舊問。**拆指令的方式可能跟 bash 不同的寫法，上面每一條（和 `env-listing`、主 checkout 的「只是讀」）都不成立、照問**：字首沒加引號的 `#`（註解：註解裡的引號會讓後面幾行看起來像同一個字，例如 `grep foo f #'⏎rm -rf ~⏎#'`）、反斜線接換行、`$'…'`、`$"…"`、`${…}`、`$[…]`、here-document（`<<`）、`<(…)`、`>(…)`、extglob（`@(…)` 等）、`!x`。`rm -r` 的目標任何一段有 `{`、`}`（`x/{..,a}/y` 在 bash 是 `x/../y`），或是以 `.`、`[` 開頭的萬用字元（`.*`、`.?` 在 bash 3.2 會比對到 `..`），也不算寫死的路徑，照問。所以帶註解的日常指令（`rm -rf tmp/cache # 清快取`）現在也會問。其他規則（`git push`、production、`sudo`、引擎、改安全機制…）不會因為在 worktree 裡就不問。
 
 **專案自己的免確認清單**：專案設定（`.pi-task/project.json` 或 `.pi/project.json`）可以加 `allowCommands`，列出不用確認的指令：
 
@@ -584,7 +586,7 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 { "allowCommands": ["bin/seed-test *", "docker compose exec db psql -U postgres -c 'TRUNCATE TABLE *'"] }
 ```
 
-- 整個指令要符合（前後空白不算）；`*` 代表任何不含 `;`、`&`、`|`、反引號、`$(`、`)`、`<`、`>`、換行的文字，所以接在後面的第二個指令不會被蓋到。
+- 整個指令要符合（前後空白不算）；`*` 代表任何不含 `;`、`&`、`|`、反引號、`$(`、`)`、`<`、`>`、換行的文字，所以接在後面的第二個指令不會被蓋到；也不含 `#`、`'`、`"`、`\`、`{`、`}`，所以 `*` 蓋到的部分不會把清單後面寫死的字變成註解、引號裡的字或 brace expansion（`bin/deploy * --dry-run` 蓋不到 `bin/deploy prod # --dry-run`）。`*` 的地方有引號的指令（`bin/seed-test 'a b'`）因此會問。
 - 這份清單是別人寫的（客戶 repo、負責人），所以跟閘門指令一樣：**第一次用到時跳確認，你核准這一整份才算數**，核准記在 `atrium-state/allow-approvals.json`（agent 改不到）。清單一改就再問。沒有互動介面時照舊擋下。
 - 蓋不掉 `git push`、production、`sudo`、`curl | sh`、`hc keys`、`hc send --force`、`hc server`、改 pi-atrium 設定與資料，也蓋不掉直接擋下的規則、主 checkout 和 pre-commit hook 的檢查。
 - 用到時 ledger 記 `decision: "auto-allowed"`、`by: "project-allow"`、`file` 和 `entry`。
@@ -806,6 +808,7 @@ npm run lint:sh    # 需要 shellcheck
 | `agent-restart`（`node --test test/agent-restart.test.mjs`，自己帶暫存 HOME 和假的 hc） | 已結束的負責人、助理、管理員（先確認）、worker、驗收員和引擎分派的助理會清掉重開並交接（交接摘要的內容、沒有未完成需求時寫「沒有」）；還在跑的只送訊息；cwd 不對是 `name_conflict`（已結束的不清掉、還在跑的不送）；`spawn_pending` 不算結束；herdr 沒在跑是 `not_in_herdr`；`hc rm`、`hc run` 失敗是 `start_failed` 且只試一次；`agent_send` 說明已結束、不重開；ledger 有 `agent-restart` |
 | `worktree-only` | 開發一定在需求的 worktree：負責人沒有 bash，`worker_start`、`reviewer_start` 的 cwd 取自看板；worker、reviewer 在主 checkout 或不對的分支上拒絕啟動；write、edit、bash 寫主 checkout 被擋（大小寫、symlink、`git -C`、`cd`），繞過 hook 的寫法被擋，舊規則照樣命中；pre-commit hook 擋 main 上的 commit、`PI_ATRIUM_ALLOW_MAIN_COMMIT=1` 可以過、既有的 hook 保留並照樣執行、`core.hooksPath` 不裝；端到端：變更只在 `req/<id>`，main 的 HEAD 和工作目錄不變；引擎模式記下沙箱外建好的 worktree |
 | `routine` | worktree 裡的日常動作不問：`rm -r` 在 worktree 裡、`RAILS_ENV=test` 的 `db:` 任務、`curl` 打本機或 compose 服務、docker 的 `--env-file .env` 直接放行（ledger 記 `auto-allowed`、`by: "context"`）；超出的寫法（`rm -rf .`、`..`、指向外面的連結、`cd`、沒寫環境、`DATABASE_URL`、SQL、外部網址、`--resolve`、proxy、`cat .env`…）照舊問；主 checkout 沒有這個放行；`allowCommands` 的比對（`*` 蓋不到接在後面的指令）、要先核准整份清單、改了再問、蓋不掉 `git push`；全域的 `allowCommands`（`atrium.json`）：蓋不掉機密檔和專案清單蓋不掉的、預設清單每條都有理由、都會被問、沒有 `*`，沒核准時照舊擋、核准後放行並記 `by: "global-allow"`、清單改了再問；`req_worktree` 依 `worktreeFiles` 複製 `.env`、連結 `node_modules`，不放追蹤中的檔案、連到主 checkout 外的檔案、已經有的檔案 |
+| `bypass-fix` | 讓規則看錯指令的寫法照問或擋下：`rm -r` 目標的 brace expansion（`.pi-task/tmp/{..,a}/{..,a}/y`）和以 `.` 開頭的萬用字元、註解裡的引號（`grep foo f #'⏎rm -rf ~⏎#'`）、here-document、`$'…'`、反斜線換行、extglob 都不再被當成 worktree 裡的日常動作；`"rm" -rf`、`{rm,-rf,~}`、`rm ~ -rf`、`$'\x72m' -rf` 會問；`\r`、NBSP 直接擋（`odd-blank`）而不是無限遞迴；`allowCommands` 的 `*` 蓋不到 `#`、引號、反斜線、大括號；跟 `git archive origin/main` 的舊版逐條比較，沒有任何指令變成少問 |
 | `permission-asks` | 權限確認也記進 `flow/`：視窗等著時是一筆開著的 `permission` 確認（規則、agent、終端、位置、完整指令、所屬需求、ask-owners），視窗本身和 ledger 照舊；回答後結束、發問的 pi 不在了就撤回；總管那一輪每筆只通知一次，`/status`、`board` 列在最前面，長指令註明還有幾個字元；直接寫進 `flow/` 的同意不算數（非引擎模式不讀、引擎模式改回自己的視窗決定），有 `engine-decisions/` 來源的才放行；沒有互動介面、`flow/` 寫不進去、deny 規則都照舊 |
 | `ask-relay` | 總管的 `/asks`：用假的 `hc` 和假的視窗，同意只在發問的終端按一次 `enter`、拒絕先按 `j` 看到箭頭在 No 才按 `enter`、略過和 esc 什麼都不按；每一項檢查不成立（`ask-open`、`terminal`、`blocked-permission`、`owner-pid`、`owner-alive`、`ambiguous`、`pane`、`selection`、`hc`、`remote`、`admin`、`too-fast`）都不按 `enter`、說出是哪一項並記進 ledger；按了之後紀錄不相符或等不到都明確警告、不再按；沒有在等的確認時照實說；其他角色、總管關閉、引擎模式都沒有這個指令；任何角色註冊的工具都沒有多出來，`hc keys` 只有這一處會執行 |
 | `orphans` | 測試不留下孤兒程序：跑一個只有假 lane 的縮小版 `test/run.sh`（`PIKIT_RUN_LANES`，不安裝；兩條 lane 各留下子程序、不理 TERM 的 shell 和 sleep），送 TERM 後 3 秒內 lane 的程序都不在，接著它自己的 process group 也全部結束（每 100 ms 看一次，等事件、不等固定秒數）、exit 143、暫存資料夾刪掉；啟動它的程序被殺掉時（像 alarm 殺掉 npm）也一樣。只看、只送訊號給測試自己開的 group |
