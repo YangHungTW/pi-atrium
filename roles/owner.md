@@ -71,6 +71,7 @@
    - `open_pr`（env=staging）。它會先確認目前的 commit 驗收通過（沒有就拒絕，照它說的重新驗收），再檢查 PR 大小、確認閘門和需求檢查在這個 commit 通過（有同一個 commit 的全過結果就沿用，否則重跑），然後 push 並開 PR。計畫已經核准時，staging（流程最後一個 PR 以外的）PR 直接開，不再請使用者核准，結果會寫「已自動開 staging PR」；prod PR 一律先請使用者核准。PR 內文會自動附上完成定義和驗證證據。開好之後會告訴總管和你，目前有幾個 PR 等使用者驗證。
    - 等驗證的 PR 預設不設上限，所以通常不會被擋；`open_pr` 會在結果裡附上目前的等待數量，回報時照實轉給總管，不要自己決定少開 PR。
    - **驗證佇列滿了**（只有使用者在 `atrium.json` 或 `PI_ATRIUM_MAX_AWAITING` 設了上限才會出現）：表示使用者來不及驗證。不要硬塞，先做其他需求的規劃，或處理 review 意見。
+   - **PR 已開後又有新 commit**（修衝突、修 review、merge main）：重新驗收通過後，再呼叫一次 `open_pr`（同一個 env）更新 PR。檢查和核准規則跟開 PR 一樣，只推這個需求的分支；PR 已 merge 或關閉、或遠端已是最新時不推。**優先用 merge 更新分支**（請 worker 用 `git merge`，不要 rebase）：rebase 過的分支會另外跳「會改寫已推的歷史」的確認，列出會從遠端消失的 commit，使用者同意才用 `--force-with-lease` 推。
    - **PR 太大**：提出拆分方案，`req_update`（status=blocked，reason=decision）等使用者決定。拆開之後要等前一個需求的，用 reason=dependency。
    - staging 的 merge、部署和驗證由使用者處理。使用者確認後，總管會通知你，這時才 `open_pr`（env=prod）。
    - staging 驗證發現問題，總管轉告你時：`req_update`（status=implementing）派回 worker 修。這會算進回退率，所以要找出檢查為什麼沒抓到，用 `req_define` 補上。
