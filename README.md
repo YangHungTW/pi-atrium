@@ -460,7 +460,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 每個 agent 顯示成「角色 - 人名 · 在做的事 (終端 id)」，例如 `worker - Mina · space-on-demand (t3p)`、`owner - Ada · pi-atrium (t2b)`、`dispatcher - Kai (t1j)`。
 
-- **怎麼來**：由 herdr terminal 名稱算出來（`herdr-mods/atrium/names.js`，mod 和擴充共用同一份）。角色看名稱開頭（`owner-` owner、`w-` worker、`r-` reviewer、`v-` verifier、`a-` assistant、`admin-` admin、`dispatcher`）；在做的事是專案名（負責人）或去掉日期的需求 id；人名從一份短的英文名清單依名稱的雜湊取。同時要命名的是看板上所有開著的需求的 agent（需求有 worktree 就算上它的 worker、reviewer、驗收員）、各專案的負責人和總管：總管先選、再來負責人、再來其他依 id（較早的先），名字被佔了就取清單的下一個，所以同時在跑的不會重複。同一個 agent 重開後名字一樣；只有較早的需求結束、把名字讓出來時，當初沒取到第一個名字的 agent 有可能換名字。
+- **怎麼來**：由 herdr terminal 名稱算出來（`herdr-mods/atrium/names.js`，mod 和擴充共用同一份）。角色看名稱開頭（`owner-` owner、`w-` worker、`r-` reviewer、`v-` verifier、`a-` assistant、`admin-` admin、`dispatcher`）；在做的事是專案名（負責人）或去掉日期的需求 id；人名只看自己的 terminal 名稱：用它的雜湊從一份短的英文名清單取一個，重開後一樣。兩個同時在跑的 agent 取到同一個名字時，較早的（依需求 id 開頭的日期；負責人算它專案最早開著的需求）保留原名，較新的加上一個由它自己名稱決定的字母（`Mina K`），字母用完再加數字，所以同時在跑的不會重複。其他 agent 出現或結束都不會改到既有的名字；唯一的例外是跟它同名、較早的那個結束時，帶字母的會拿回原名。
 - **在哪裡看得到**：Herdr App 的 Agents 樹、釘選總管區的標題、Changes 「問 agent」的清單、Needs you 的權限確認；pi-atrium 開的 agent 的 pane 名稱（你自己命名、或清掉過名稱的 pane 不會被改）；pi 狀態列；`owner_report` 的開頭、權限確認的細節、看門狗、outbox 補送和 `verify_report` 的通知。
 - **跟終端 id 的對應**：括號裡就是 herdr 的終端 id。herdr 自己發的通知（`<hc from="t2b owner-…">`、`t3p w-… is blocked`）和 `hc read`、`hc send` 仍用終端 id 和 terminal 名稱；名字只是顯示用，定址、ledger、看板、outbox 的機器欄位都照舊存終端位址（outbox 多一個 `name`）。看門狗和補送訊息裡名字後面括的是 terminal 名稱（例如 `owner - Ada · shop（owner-shop）`）。
 

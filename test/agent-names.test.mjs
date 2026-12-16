@@ -59,14 +59,41 @@ test("never two alike at once, even past the list of names", () => {
 	assert.equal(new Set(persons).size, persons.length);
 });
 
-test("a newer requirement or an extra agent never renames the ones already there", () => {
-	const old = [req("shop", "20261201-cart"), req("shop", "20261205-login")];
-	const before = displayNames(old);
-	const after = displayNames([...old, req("shop", "20261216-search")], ["admin-20261216-x", "w-20261101-done"]);
-	for (const [base, name] of before) assert.equal(after.get(base), name);
-	assert.equal(new Set(after.values()).size, after.size);
+test("agents that come later, in any project, or go, never rename the ones already there", () => {
+	const kept = (before, after) => [...before].every(([b, n]) => after.get(b) === n);
+	const projects = ["api", "blog", "cms", "docs", "infra", "ml", "pi-atrium", "shop", "web", "zeta"];
+	for (const p of projects) {
+		for (let i = 0; i < 20; i++) {
+			const old = [req("shop", `20261206-x${i}`), req("_tasks", `20261207-t${i}`)];
+			const before = displayNames(old);
+			// another project opens its first requirement (its owner comes too), plus agents the board does not list
+			const after = displayNames([...old, req(p === "shop" ? "shop2" : p, `20261216-y${i}`)], ["admin-20261216-x", "w-20261101-done"]);
+			assert.ok(kept(before, after), `${p} ${i}`);
+			assert.equal(new Set(after.values()).size, after.size);
+			// a newer one goes: the older ones keep theirs
+			assert.ok(kept(displayNames([old[0]]), displayNames(old)) && kept(displayNames([old[0]]), after));
+		}
+	}
 	assert.deepEqual(nameBases([req("shop", "c", { worktree: null })]), ["dispatcher", "owner-shop"]);
 	assert.equal(personNames(["x", "w-a"]).size, 1);
+});
+
+test("same first name: the newer one gets a letter, then a number; the older one keeps its name", () => {
+	const first = (b) => personNames([b]).get(b);
+	const all = Array.from({ length: 4000 }, (_, i) => `w-20261216-c${String(i).padStart(4, "0")}`);
+	const same = all.filter((b) => first(b) === first(all[0])).slice(0, 30);
+	assert.equal(same.length, 30);
+	const got = personNames(same);
+	assert.equal(got.get(same[0]), first(all[0]));
+	assert.match(got.get(same[1]), new RegExp(`^${first(all[0])} [A-Z]$`));
+	assert.deepEqual([...got.values()].slice(27), [1, 2, 3].map((n) => `${first(all[0])} ${n}`));
+	assert.equal(new Set(got.values()).size, 30);
+	// the older one goes: the next gets the plain name back; the rest of the letters stay theirs
+	const less = personNames(same.slice(1));
+	assert.equal(less.get(same[1]), first(all[0]));
+	assert.equal(personNames(same.slice(0, 2)).get(same[1]), got.get(same[1]));
+	// each its own choices: the same base after other names gets the same letter
+	assert.equal(personNames([same[0], "w-other", same[1]]).get(same[1]), got.get(same[1]));
 });
 
 test("a permission ask: who, role and terminal read back from the display name", () => {

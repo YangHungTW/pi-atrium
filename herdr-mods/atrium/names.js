@@ -2,12 +2,12 @@
 // No imports: the atrium mod (lib.js) and pi-atrium's extensions (extensions/lib/agent-names.ts) share this file, so
 // the Herdr App and the messages call an agent the same. Only for showing: herdr terminal names stay the addresses.
 
-/** Short, easy to say, ASCII. A base keeps its name while the set of agents it is named among stays the same. */
+/** Short, easy to say, ASCII, not read as a word or an abbreviation. */
 export const PERSON_NAMES = (
-	"Ada Mina Kai Leo Nora Iris Omar Yuki Theo Lena Ravi Zoe Hugo Ivy Max Sara Finn Mila Ben Ella Jon Nia Otto Rosa " +
+	"Ada Mina Kai Leo Nora Iris Omar Yuki Theo Lena Ravi Zoe Hugo Ivy Arlo Sara Finn Mila Ben Ella Jon Nia Otto Rosa " +
 	"Sam Tara Ugo Vera Wes Yara Eli Lia Abe Bea Cal Dana Emil Fay Gus Hana Ian Jade Ken Lou Mae Ned Ola Pia " +
-	"Quin Rex Sia Tom Uma Vic Wren Xia Yan Zed Aiko Bo Cleo Dov Eva Flo Gia Hal Ines Joy Kit Lars Mo Nell " +
-	"Oren Paz Rae Sol Tess Ula Vin Wil Ari Bram Cy Dex Edie Fern Gil Hope Ilse Juno Kip Lark Milo Noor Opal Penn"
+	"Quin Enzo Sia Tom Uma Vic Wren Xia Ruby Zed Aiko Lyra Cleo Dov Eva Flo Gia Gwen Ines Cora Rhea Lars Jude Nell " +
+	"Oren Paz Rae Drew Tess Ula Vin Wil Ari Bram Nico Dex Edie Fern Gil Beth Ilse Juno Kip Lark Milo Noor Opal Penn"
 ).split(" ");
 
 /** [herdr name prefix, role word]: admin- before a-. */
@@ -19,7 +19,6 @@ const ROLES = [
 	["v-", "verifier"],
 	["a-", "assistant"],
 ];
-const ROLE_RANK = { dispatcher: 0, owner: 1, worker: 2, reviewer: 3, verifier: 4, assistant: 5, admin: 6 };
 
 /**
  * A pi-atrium terminal name without the office prefix ("w-20261216-agent-names", "owner-shop", "dispatcher") as
@@ -43,35 +42,32 @@ function hash(s) {
 	return h;
 }
 
+/** A base's n-th choice of name, from its own hash only: its name, then that name and a letter, then a number. */
+function choice(base, n) {
+	const h = hash(base);
+	const name = PERSON_NAMES[h % PERSON_NAMES.length];
+	if (!n) return name;
+	return n <= 26 ? `${name} ${String.fromCharCode(65 + ((Math.floor(h / PERSON_NAMES.length) + n) % 26))}` : `${name} ${n - 26}`;
+}
+
 /**
- * A person's name for each base, all different: each takes the name its hash points at, or the next free one. The
- * dispatcher picks first, then owners, then the others by id (ids start with their date: the older ones first), so a
- * newer agent never takes an older one's name; `extra` after all of `bases`, so they never change a name in `bases`.
- * More bases than names: the names again with 2, 3…
+ * A person's name for each base, all different: each takes the first of its own choices (choice) that no base before it
+ * took. `bases` in the order given (nameBases: oldest first), then `extra` by id. So an agent's name never depends on
+ * a newer one: one that comes later, or goes, changes no name before it. Only two with the same first name tell apart:
+ * the newer one gets a letter ("Mina K"), and gets "Mina" back if the older one goes. (Two requirements of the same
+ * day go in id order; an owner goes at its project's oldest open requirement.)
  */
 export function personNames(bases, extra = []) {
-	const key = (b) => {
-		const r = agentRole(b);
-		return [r.role === "dispatcher" ? 0 : r.role === "owner" ? 1 : 2, r.id, ROLE_RANK[r.role]];
-	};
-	const order = (a, b) => {
-		const [x, y] = [key(a), key(b)];
-		return x[0] - y[0] || (x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0) || x[2] - y[2];
-	};
-	const first = [...new Set(bases)].filter((b) => agentRole(b)).sort(order);
-	const list = [...first, ...[...new Set(extra)].filter((b) => agentRole(b) && !first.includes(b)).sort(order)];
+	const id = (b) => agentRole(b).id;
+	const first = [...new Set(bases)].filter((b) => agentRole(b));
+	const later = [...new Set(extra)].filter((b) => agentRole(b) && !first.includes(b)).sort((a, b) => (id(a) < id(b) ? -1 : id(a) > id(b) ? 1 : a < b ? -1 : 1));
 	const taken = new Set();
 	const out = new Map();
-	for (const b of list) {
-		const start = hash(b) % PERSON_NAMES.length;
-		for (let i = 0; ; i++) {
-			const round = Math.floor(i / PERSON_NAMES.length);
-			const name = `${PERSON_NAMES[(start + i) % PERSON_NAMES.length]}${round ? round + 1 : ""}`;
-			if (taken.has(name)) continue;
-			taken.add(name);
-			out.set(b, name);
-			break;
-		}
+	for (const b of [...first, ...later]) {
+		let n = 0;
+		while (taken.has(choice(b, n))) n++;
+		taken.add(choice(b, n));
+		out.set(b, choice(b, n));
 	}
 	return out;
 }
@@ -84,18 +80,19 @@ export function agentLabel(base, person) {
 }
 
 /**
- * The agents to name together, from pi-atrium status's (or the board's) requirements: the dispatcher; for each open
- * requirement with a worktree, its owner, worker, reviewer and verifier; for each open task, its assistant.
+ * The agents to name together, oldest first, from pi-atrium status's (or the board's) requirements: the dispatcher;
+ * then by requirement id (ids start with their date): a task's assistant; a project's owner at its oldest open
+ * requirement, and a requirement with a worktree, its worker, reviewer and verifier.
  */
 export function nameBases(reqs) {
+	const open = (reqs ?? []).filter((r) => r && r.open !== false && typeof r.id === "string");
+	const key = (r) => `${r.id}\0${r.project}`;
 	const out = ["dispatcher"];
-	for (const r of reqs ?? []) {
-		if (!r || r.open === false || typeof r.id !== "string") continue;
+	for (const r of open.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0))) {
 		if (r.project === "_tasks") out.push(`a-${r.id}`);
-		else if (r.worktree) out.push(`owner-${r.project}`, `w-${r.id}`, `r-${r.id}`, `v-${r.id}`);
-		else out.push(`owner-${r.project}`);
+		else out.push(`owner-${r.project}`, ...(r.worktree ? [`w-${r.id}`, `r-${r.id}`, `v-${r.id}`] : []));
 	}
-	return out;
+	return [...new Set(out)];
 }
 
 /** base → "role - Name · what" for every base in nameBases(reqs), then `extra`: bases that run although the board does not list them (a finished requirement's agent, an admin). */
