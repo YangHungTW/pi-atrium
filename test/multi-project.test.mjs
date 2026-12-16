@@ -1,7 +1,7 @@
 // End-to-end test of pi-atrium v0.2 (multi-project) with a scripted model, real git remotes,
 // and fake `gh` / `hc` that log their calls.
 import { execSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 import { execReady } from "./exec-ready.mjs";
@@ -125,6 +125,15 @@ check("dispatcher: projects_list finds shop + blog, skips .wt", d1.results[0].te
 check("dispatcher: cannot write", d1.results[1].isError, d1.results[1].text);
 check("dispatcher: cannot update requirements", d1.results[2].isError, d1.results[2].text);
 check("dispatcher: registers its herdr address", JSON.parse(readFileSync(`${HOME}/.pi/atrium-state/dispatcher.json`, "utf8")).address === "t1");
+
+// 1b. a question about a project: the owner looks into it and answers; no requirement --------
+check("dispatcher: no owner_reply (questions go to the owner)", !d1.active.includes("owner_reply"), d1.active.join(","));
+const qa = await run("owner", SHOP, [call("owner_reply", { text: "上線前要補 staging 的 .env 和 migration。" }), call("owner_reply", { text: "  " })], { terminal: "t2" });
+check("owner: has owner_reply", qa.active.includes("owner_reply"), qa.active.join(","));
+const answered = await logged(HCLOG, "hc send t1 [shop] 負責人的回答");
+check("owner_reply: reaches the dispatcher with the project", answered.includes("上線前要補 staging 的 .env 和 migration。") && !qa.results[0].isError, answered + qa.results[0].text);
+check("owner_reply: creates no requirement", !existsSync(`${HOME}/.pi/board/shop`) || readdirSync(`${HOME}/.pi/board/shop`).length === 0);
+check("owner_reply: empty answer refused", qa.results[1].text.includes("回答是空的"), qa.results[1].text);
 
 // 2. owner: plan -> worktree -> implement -> staging PR -------------------------------
 const id = "20261204-coupon";
