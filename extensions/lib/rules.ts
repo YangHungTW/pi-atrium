@@ -247,7 +247,7 @@ function isGitPushParsed(line: string): boolean {
  */
 export const isGitPush = bothWays((line) => OLD_GIT_PUSH.test(line) || isGitPushParsed(line));
 
-// ---- what a reading that lets a command through cannot pin down (hc-remote's ssh here, lib/relax.ts) --------
+// ---- what a reading that lets a command through cannot pin down (hc-remote's ssh) ---------------------------
 
 /** Programs that run text as a command, or a command built from their input or arguments. */
 const RUNS_TEXT = new Set(
@@ -258,11 +258,11 @@ const RUNS_TEXT = new Set(
 );
 
 /**
- * A program's name when the word surely names that program: a bare name (PATH and functions can only be changed on
- * the line by what hardToRead refuses) or one in /bin, /usr/bin. Any other path (.pi-task/tmp/ls, ./stat) is not
- * known: undefined.
+ * A program's name when the word names it by name: a bare name or one in /bin, /usr/bin. Any other path
+ * (.pi-task/tmp/grep, ./echo) is not known: undefined. A bare name still follows PATH: hardToRead refuses the plain
+ * ways to change it on the line (assignments, $, export, hash), not printf -v PATH or [[ PATH=1 -eq 1 ]].
  */
-export const knownProgram = (word: string): string | undefined => (/^(\/usr)?\/bin\/[^/]+$/.test(word) ? word.split("/").at(-1) : word.includes("/") ? undefined : word);
+const knownProgram = (word: string): string | undefined => (/^(\/usr)?\/bin\/[^/]+$/.test(word) ? word.split("/").at(-1) : word.includes("/") ? undefined : word);
 /** A redirect that writes a file (not /dev/null, not 2>&1), or a pipe: text could become a command elsewhere. */
 const WRITES_OR_PIPES = /(>(?!>?\s*\/dev\/null(?=[\s;|&)]|$)|&(\d+|-)(?=[\s;|&)]|$))|(^|[^|])\|(?!\|))/;
 
@@ -328,7 +328,9 @@ function sshIn(words: string[]): boolean {
 		let j = i + 1;
 		while (j < words.length && words[j]!.startsWith("-")) j += GIT_VALUE_OPTIONS.has(words[j]!) ? 2 : 1;
 		if (sshAmong(words, i + 1, Math.min(j, words.length))) return true;
-		return readsSsh(words, j, SSH_GIT_TEXT_ONLY.has(words[j] ?? ""), SSH_GIT_FILE_ARGS.has(words[j] ?? ""));
+		// git log / show / diff --output=<file> writes the text (--format='ssh host') into a file: not only text
+		const text = SSH_GIT_TEXT_ONLY.has(words[j] ?? "") && !words.some((w) => /^(--o|-o)/.test(w));
+		return readsSsh(words, j, text, SSH_GIT_FILE_ARGS.has(words[j] ?? ""));
 	}
 	return readsSsh(words, i, !!name && SSH_TEXT_ONLY.has(name), !!name && FILE_ARGS.has(name));
 }
