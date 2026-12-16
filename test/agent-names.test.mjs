@@ -1,12 +1,13 @@
 // Agents' display names (herdr-mods/atrium/names.js, shared by the atrium mod and extensions/lib/agent-names.ts):
-// "worker - Mina · add-cart", from the herdr terminal name, the same on every run, never two alike at once; and the
+// "worker - Mina · add-cart", a name given once from the herdr terminal name and kept in a register, never two alike; and the
 // permission ask written with it and read back (extensions/lib/permission-ask.ts), old asks too.
 import "./no-real-remote.mjs";
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { agentLabel, agentRole, displayNames, nameBases, PERSON_NAMES, personNames, withTerminal } from "../herdr-mods/atrium/names.js";
+import { agentLabel, agentRole, parseRegister, PERSON_NAMES, register, withTerminal } from "../herdr-mods/atrium/names.js";
 
 const T = join(process.env.PIKIT_TEST_TMP, "agent-names");
 mkdirSync(T, { recursive: true });
@@ -18,7 +19,6 @@ const { findProblems } = await import("../extensions/lib/watchdog.ts");
 const { outboxMessage, queueReport, redeliverToOwners, takeOutbox } = await import("../extensions/lib/outbox.ts");
 const { ownerMessage } = await import("../extensions/lib/acceptance.ts");
 
-const req = (project, id, over = {}) => ({ project, id, open: true, worktree: `/wt/${id}`, ...over });
 
 test("the person names: short, ASCII, all different", () => {
 	assert.ok(PERSON_NAMES.length >= 64);
@@ -39,61 +39,61 @@ test("the role and what it works on come from the terminal name", () => {
 	assert.equal(withTerminal("owner - Ada · pi-atrium", undefined), "owner - Ada · pi-atrium");
 });
 
-test("the same agents get the same names on every run, in any order", () => {
-	const reqs = [req("shop", "20261201-cart"), req("blog", "20261210-rss"), req("_tasks", "20261211-nas", { worktree: null })];
-	const a = displayNames(reqs);
-	const b = displayNames([...reqs].reverse());
-	assert.deepEqual([...a].sort(), [...b].sort());
-	assert.match(a.get("w-20261201-cart"), /^worker - [A-Z][a-z]+ · cart$/);
-	assert.match(a.get("owner-blog"), /^owner - [A-Z][a-z]+ · blog$/);
-	assert.match(a.get("a-20261211-nas"), /^assistant - [A-Z][a-z]+ · nas$/);
-	assert.match(a.get("dispatcher"), /^dispatcher - [A-Z][a-z]+$/);
-	assert.ok(!a.has("w-20261211-nas") && !displayNames([req("shop", "x", { open: false })]).has("w-x"));
+test("register: a name given once, from the agent's own terminal name; never two alike", () => {
+	let reg = {};
+	for (const b of ["dispatcher", "owner-shop", "w-20261201-cart", "a-20261211-nas"]) reg = register(reg, b);
+	assert.equal(register(reg, "owner-shop"), reg);
+	assert.equal(register(reg, "zsh"), reg);
+	assert.match(agentLabel("w-20261201-cart", reg["w-20261201-cart"]), /^worker - [A-Z][a-z]+ · cart$/);
+	assert.match(agentLabel("dispatcher", reg.dispatcher), /^dispatcher - [A-Z][a-z]+$/);
+	assert.equal(agentLabel("w-20261201-cart"), "worker · cart");
+	// the first name each picks depends on nothing else: the same in any register that does not have it yet
+	assert.equal(register({}, "w-20261201-cart")["w-20261201-cart"], register({ "owner-x": "Zed" }, "w-20261201-cart")["w-20261201-cart"]);
+	// past the list of names: a letter, then a number, still all different
+	for (let i = 0; i < 3000; i++) reg = register(reg, `w-20261216-r${i}`);
+	assert.equal(new Set(Object.values(reg)).size, Object.keys(reg).length);
+	assert.ok(Object.values(reg).some((n) => / [A-Z]$/.test(n)) && Object.values(reg).some((n) => / \d+$/.test(n)));
+	assert.ok(Object.values(reg).every((n) => /^[A-Z][a-z]+(?: [A-Z]| \d+)?$/.test(n)));
+	assert.deepEqual(parseRegister('{"w-a":"Ada","zsh":"Bo","w-b":3}'), { "w-a": "Ada" });
+	assert.deepEqual([parseRegister("nope"), parseRegister("[1]"), parseRegister(null)], [{}, {}, {}]);
 });
 
-test("never two alike at once, even past the list of names", () => {
-	const many = Array.from({ length: 150 }, (_, i) => req("p", `20261216-r${i}`));
-	const names = [...displayNames(many).values()];
-	assert.equal(names.length, 1 + 1 + 150 * 3); // the dispatcher, one owner, three a requirement
-	const persons = names.map((n) => n.split(" - ")[1].split(" · ")[0]);
-	assert.equal(new Set(persons).size, persons.length);
+test("adding or removing any agent, on the board or not, renames no one (the verifier's cases too)", () => {
+	const projects = ["api", "blog", "cms", "docs", "infra", "ml", "shop", "web", "zeta", "ops", "data", "x1", "x2", "x3"];
+	const first = (b) => register({}, b)[b];
+	// the verifier's case: two owners with the same first name; closing the first owner's oldest requirement
+	const [p, q] = projects.flatMap((a) => projects.map((b) => [a, b])).find(([a, b]) => a < b && first(`owner-${a}`) === first(`owner-${b}`));
+	let reg = {};
+	for (const b of [`owner-${p}`, `w-20261201-old`, `owner-${q}`, `w-20261205-mid`, `w-20261210-new`]) reg = register(reg, b);
+	const before = { ...reg };
+	assert.equal(reg[`owner-${p}`], first(`owner-${p}`));
+	assert.match(reg[`owner-${q}`], new RegExp(`^${first(`owner-${q}`)} [A-Z]$`));
+	// nothing is taken out when a requirement closes or a terminal ends; restarted, each looks itself up again
+	for (const b of Object.keys(before)) assert.equal(register(reg, b)[b], before[b]);
+	// any agents after: board agents, an admin, a finished requirement's agent, in any order
+	for (let i = 0; i < 500; i++) reg = register(reg, [`admin-20261216-a${i}`, `w-20261101-done${i}`, `owner-${projects[i % 14]}${i}`, `v-20261220-n${i}`][i % 4]);
+	for (const [b, n] of Object.entries(before)) assert.equal(reg[b], n);
+	assert.equal(new Set(Object.values(reg)).size, Object.keys(reg).length);
 });
 
-test("agents that come later, in any project, or go, never rename the ones already there", () => {
-	const kept = (before, after) => [...before].every(([b, n]) => after.get(b) === n);
-	const projects = ["api", "blog", "cms", "docs", "infra", "ml", "pi-atrium", "shop", "web", "zeta"];
-	for (const p of projects) {
-		for (let i = 0; i < 20; i++) {
-			const old = [req("shop", `20261206-x${i}`), req("_tasks", `20261207-t${i}`)];
-			const before = displayNames(old);
-			// another project opens its first requirement (its owner comes too), plus agents the board does not list
-			const after = displayNames([...old, req(p === "shop" ? "shop2" : p, `20261216-y${i}`)], ["admin-20261216-x", "w-20261101-done"]);
-			assert.ok(kept(before, after), `${p} ${i}`);
-			assert.equal(new Set(after.values()).size, after.size);
-			// a newer one goes: the older ones keep theirs
-			assert.ok(kept(displayNames([old[0]]), displayNames(old)) && kept(displayNames([old[0]]), after));
-		}
-	}
-	assert.deepEqual(nameBases([req("shop", "c", { worktree: null })]), ["dispatcher", "owner-shop"]);
-	assert.equal(personNames(["x", "w-a"]).size, 1);
-});
-
-test("same first name: the newer one gets a letter, then a number; the older one keeps its name", () => {
-	const first = (b) => personNames([b]).get(b);
-	const all = Array.from({ length: 4000 }, (_, i) => `w-20261216-c${String(i).padStart(4, "0")}`);
-	const same = all.filter((b) => first(b) === first(all[0])).slice(0, 30);
-	assert.equal(same.length, 30);
-	const got = personNames(same);
-	assert.equal(got.get(same[0]), first(all[0]));
-	assert.match(got.get(same[1]), new RegExp(`^${first(all[0])} [A-Z]$`));
-	assert.deepEqual([...got.values()].slice(27), [1, 2, 3].map((n) => `${first(all[0])} ${n}`));
-	assert.equal(new Set(got.values()).size, 30);
-	// the older one goes: the next gets the plain name back; the rest of the letters stay theirs
-	const less = personNames(same.slice(1));
-	assert.equal(less.get(same[1]), first(all[0]));
-	assert.equal(personNames(same.slice(0, 2)).get(same[1]), got.get(same[1]));
-	// each its own choices: the same base after other names gets the same letter
-	assert.equal(personNames([same[0], "w-other", same[1]]).get(same[1]), got.get(same[1]));
+test("the register file: written under a lock, read back, kept across processes; a stale lock is taken over", () => {
+	const file = `${T}/state/agent-names.json`;
+	const a = displayName("w-20261216-cart", file);
+	assert.match(a, /^worker - [A-Z][a-z]+(?: [A-Z])? · cart$/);
+	assert.equal(displayName("w-20261216-cart", file), a);
+	assert.equal(parseRegister(readFileSync(file, "utf8"))["w-20261216-cart"], a.split(" - ")[1].split(" · ")[0]);
+	writeFileSync(`${file}.lock`, "");
+	utimesSync(`${file}.lock`, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+	assert.match(displayName("owner-shop", file), /^owner - [A-Z][a-z]+(?: [A-Z])? · shop$/);
+	assert.ok(!existsSync(`${file}.lock`));
+	// another process (another agent) gets the same names from the file
+	const other = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `import { displayName } from ${JSON.stringify(new URL("../extensions/lib/agent-names.ts", import.meta.url).pathname)}; process.stdout.write(displayName("w-20261216-cart", ${JSON.stringify(file)}))`], { encoding: "utf8", env: process.env });
+	assert.equal(other.stdout, a, other.stderr);
+	// a lock held by a live writer: not written, the role and what it works on only
+	writeFileSync(`${file}.lock`, "");
+	assert.equal(displayName("w-20261216-new", file), "worker · new");
+	unlinkSync(`${file}.lock`);
+	assert.equal(displayName("zsh", file), "zsh");
 });
 
 test("a permission ask: who, role and terminal read back from the display name", () => {
@@ -122,7 +122,7 @@ test("messages: the watchdog, kept reports and acceptance name agents by display
 	const r = { project: "shop", id: "20261216-cart", title: "Cart", status: "implementing", worktree: "/wt", updated: at, history: [] };
 	const now = new Date(Date.parse(at) + 60 * 60_000);
 	const [gone] = findProblems([r], [], now, { stallMinutes: null, goneMinutes: 10 });
-	assert.ok(gone.text.includes(`負責人 ${displayName("owner-shop", [r])}（owner-shop）的終端`), gone.text);
+	assert.ok(gone.text.includes(`負責人 ${displayName("owner-shop")}（owner-shop）的終端`), gone.text);
 	const [worker] = findProblems([r], [{ name: "owner-shop", address: "t1" }], now, { stallMinutes: null, goneMinutes: 10 }, () => false);
 	assert.match(worker.text, /但 worker worker - [A-Z][a-z]+ · cart（w-20261216-cart）的終端/);
 	// a kept report says who sent it, when its session set its label; the address stays in `from`

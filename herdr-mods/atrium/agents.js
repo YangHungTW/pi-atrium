@@ -11,12 +11,14 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, checking, exec, home, panes, props, readTextFile, run, setShared, settings, spaces, terminals, watchFolder, window } from "herdr";
 import { agentLabels, agentTree, dispatcherAddress, dispatcherSpaceStep, groupAgents, LABELS_KEY, paneRenames, reqSpaceAction } from "./lib.js";
+import { parseRegister } from "./names.js";
 import { groupRule } from "./ui.js";
 
 const WORD = { blocked: "Needs you", working: "Working", done: "Done", idle: "" };
 
 export function initAgents(v, cx) {
 	v.reqs = [];
+	v.names = {}; // the register of person names (names.js), as the extensions write it
 	v.dispatcher = null;
 	v.namedFor = null;
 	v.folded = new Set(JSON.parse(localStorage.getItem("atrium.agents.folded") ?? "[]"));
@@ -29,6 +31,7 @@ export function initAgents(v, cx) {
 		} catch {
 			// keep the last list: the names alone still group the owners
 		}
+		v.names = parseRegister(await readTextFile(`${state}/agent-names.json`).catch(() => null));
 		v.dispatcher = dispatcherAddress(await readTextFile(`${state}/dispatcher.json`).catch(() => null), terminals());
 		nameDispatcherSpace(v);
 		namePanes(v);
@@ -61,7 +64,7 @@ const PANE_NAMES = "atrium.agents.paneNames";
 
 /** Each read (never on a redraw): pi-atrium's agents' panes named by their labels, unless someone named them. */
 function namePanes(v) {
-	const labels = agentLabels(terminals().filter((x) => x.state === "live"), v.reqs, { dispatcher: v.dispatcher, office: props()?.office ?? "" });
+	const labels = agentLabels(terminals().filter((x) => x.state === "live"), v.names, { dispatcher: v.dispatcher, office: props()?.office ?? "" });
 	setShared(LABELS_KEY, Object.fromEntries(labels));
 	const all = panes();
 	const ours = new Map(JSON.parse(localStorage.getItem(PANE_NAMES) ?? "[]").filter(([p]) => all.some((x) => x.pane === p)));
@@ -216,7 +219,7 @@ export function renderAgents(v, t, cx) {
 	const count = live.length - core.filter((x) => !inPanes.has(x.address)).length + g.projects.reduce((n, p) => n + (p.owner?.background ? 1 : 0) + p.reqs.reduce((m, r) => m + r.members.filter((x) => x.agent.background).length, 0), 0);
 	const needs = live.filter((a) => a.status === "blocked").length;
 	const mono = settings()?.font_family ?? "JetBrains Mono";
-	const labels = agentLabels(live.map((a) => ({ address: a.address, name: names.get(a.address) })), v.reqs, { dispatcher: v.dispatcher, office: props()?.office ?? "" });
+	const labels = agentLabels(live.map((a) => ({ address: a.address, name: names.get(a.address) })), v.names, { dispatcher: v.dispatcher, office: props()?.office ?? "" });
 	const rows = agentTree(g, v.folded, labels);
 	const body = [];
 	for (const r of rows) {

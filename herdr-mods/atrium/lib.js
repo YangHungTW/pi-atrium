@@ -1,7 +1,7 @@
 // The atrium panel's logic, with no Herdr or GPUI import, so node tests can load it (test/herdr-mod.test.mjs).
 // Input is `pi-atrium status` (docs/engine-protocol.md 〈status〉); unknown kinds and fields are shown by their text.
 
-import { agentRole, displayNames, nameBases, withTerminal } from "./names.js";
+import { agentLabel, agentRole, withTerminal } from "./names.js";
 
 
 const KIND_LABEL = {
@@ -342,21 +342,20 @@ export function groupAgents({ agents, names, reqs, dispatcher, office = "" }) {
 }
 
 /**
- * address → "worker - Mina · add-cart (t3p)" for pi-atrium's agents among `terminals` ({ address, name }): one whose name
- * is agentName of a base the board names (names.js nameBases), else an unshortened pi-atrium name (a finished
- * requirement's agent, an admin); the dispatcher by its address. Named as the extensions name them in messages.
+ * address → "worker - Mina · add-cart (t3p)" for pi-atrium's agents among `terminals` ({ address, name }), with the
+ * person's name from the register (`reg`, names.js parseRegister) the extensions write: one whose name is agentName of
+ * a base in it (also past 32 characters, cut with a hash), else an unshortened pi-atrium name (not named yet:
+ * "worker · add-cart (t3p)"); the dispatcher by its address.
  */
-export function agentLabels(terminals, reqs, { dispatcher = null, office = "" } = {}) {
-	const board = nameBases(reqs);
-	const found = new Map();
+export function agentLabels(terminals, reg = {}, { dispatcher = null, office = "" } = {}) {
+	const out = new Map();
 	for (const t of terminals ?? []) {
 		if (!t?.address) continue;
 		const own = typeof t.name === "string" && t.name.startsWith(office) ? t.name.slice(office.length) : "";
-		const base = t.address === dispatcher ? "dispatcher" : (board.find((b) => isAgentName(t.name, b, office)) ?? (agentRole(own) ? own : null));
-		if (base) found.set(t.address, base);
+		const base = t.address === dispatcher ? "dispatcher" : (Object.keys(reg).find((b) => isAgentName(t.name, b, office)) ?? (agentRole(own) ? own : null));
+		if (base) out.set(t.address, withTerminal(agentLabel(base, Object.hasOwn(reg, base) ? reg[base] : undefined), t.address));
 	}
-	const names = displayNames(reqs, [...found.values()]);
-	return new Map([...found].map(([a, b]) => [a, withTerminal(names.get(b), a)]));
+	return out;
 }
 
 /** shared(): agentLabels as { address: label }, published by the Agents sidebar for the other parts (Changes' ask list). */

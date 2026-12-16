@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import {
 	activeByProject, agentLabels, agentTree, askText, dispatcherLabel, paneRenames, targetLabel, groupAgents, reqSpaceAction, within, worktreeSpace, dispatcherSpaceRename, dispatcherSpaceStep, DISPATCHER_SPACE_NAME, isAgentName, kindLabel, statusWord, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
 } from "../herdr-mods/atrium/lib.js";
-import { displayNames } from "../herdr-mods/atrium/names.js";
 
 const LAYOUT = readFileSync(fileURLToPath(new URL("../herdr-layouts/pi-atrium.json", import.meta.url)), "utf8");
 
@@ -73,9 +72,9 @@ test("askTerminal: only the first line's 終端, never a word in the command", (
 	assert.equal(askTerminal("worker　規則 r\necho (t9)　規則 x"), null);
 });
 
-test("agentLabels: pi-atrium's agents by address, named as the messages name them; others left out", () => {
+test("agentLabels: pi-atrium's agents by address, named from the register the messages use; others left out", () => {
 	const reqs = [{ project: "shop", id: "20261201-add-cart", open: true, worktree: "/wt/a" }];
-	const want = displayNames(reqs);
+	const reg = { dispatcher: "Kai", "owner-shop": "Ada", "w-20261201-add-cart": "Mina K", "w-20261201-a-very-long-requirement-name": "Bea" };
 	const terms = [
 		{ address: "t1", name: null },
 		{ address: "t2", name: "o7-owner-shop" },
@@ -83,17 +82,16 @@ test("agentLabels: pi-atrium's agents by address, named as the messages name the
 		{ address: "t4", name: "zsh" },
 		{ address: "t5", name: "o7-admin-20261202-disk" },
 	];
-	const l = agentLabels(terms, reqs, { dispatcher: "t1", office: "o7-" });
+	const l = agentLabels(terms, reg, { dispatcher: "t1", office: "o7-" });
 	assert.deepEqual([...l.keys()], ["t1", "t2", "t3", "t5"]);
-	assert.equal(l.get("t1"), `${want.get("dispatcher")} (t1)`);
-	assert.equal(l.get("t2"), `${want.get("owner-shop")} (t2)`);
-	assert.match(l.get("t3"), /^worker - [A-Z][a-z]+ · add-cart \(t3\)$/);
-	assert.equal(l.get("t3"), `${want.get("w-20261201-add-cart")} (t3)`);
-	assert.match(l.get("t5"), /^admin - [A-Z][a-z]+ · disk \(t5\)$/);
-	// a name past 32 characters, cut with a hash, is still found by the board's requirement
-	const long = { project: "shop", id: "20261201-a-very-long-requirement-name", open: true, worktree: "/wt/b" };
-	const cut = agentLabels([{ address: "t9", name: "w-20261201-a-very-long-0123abcd" }], [long]);
-	assert.match(cut.get("t9"), /^worker - [A-Z][a-z]+ · a-very-long-requirement-name \(t9\)$/);
+	assert.deepEqual([l.get("t1"), l.get("t2"), l.get("t3")], ["dispatcher - Kai (t1)", "owner - Ada · shop (t2)", "worker - Mina K · add-cart (t3)"]);
+	// not in the register yet: the role and what it works on
+	assert.equal(l.get("t5"), "admin · disk (t5)");
+	// each by its own entry: the other terminals change nothing
+	assert.equal(agentLabels([terms[2]], reg, { office: "o7-" }).get("t3"), l.get("t3"));
+	// a name past 32 characters, cut with a hash, is still found by its entry
+	const cut = agentLabels([{ address: "t9", name: "w-20261201-a-very-long-0123abcd" }], reg);
+	assert.equal(cut.get("t9"), "worker - Bea · a-very-long-requirement-name (t9)");
 	// the tree shows them; without a label, the role word as before
 	const g = groupAgents({ agents: terms.map((t) => ({ address: t.address })), names: new Map(terms.map((t) => [t.address, t.name])), reqs, dispatcher: "t1", office: "o7-" });
 	assert.deepEqual(agentTree(g, new Set(), l).filter((r) => r.agent).map((r) => r.label), [l.get("t1"), l.get("t2"), l.get("t3"), null, l.get("t5")]);

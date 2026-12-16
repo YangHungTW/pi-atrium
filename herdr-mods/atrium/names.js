@@ -1,6 +1,9 @@
 // Agents' display names, "worker - Mina · space-on-demand": a role word, a person's name and what it works on.
 // No imports: the atrium mod (lib.js) and pi-atrium's extensions (extensions/lib/agent-names.ts) share this file, so
 // the Herdr App and the messages call an agent the same. Only for showing: herdr terminal names stay the addresses.
+// The person's name is kept in a register (<state>/agent-names.json, herdr name without the office prefix → name):
+// given once, the first time pi-atrium names that agent, never changed or taken back. The extensions write it, the mod
+// only reads it.
 
 /** Short, easy to say, ASCII, not read as a word or an abbreviation. */
 export const PERSON_NAMES = (
@@ -50,55 +53,36 @@ function choice(base, n) {
 	return n <= 26 ? `${name} ${String.fromCharCode(65 + ((Math.floor(h / PERSON_NAMES.length) + n) % 26))}` : `${name} ${n - 26}`;
 }
 
-/**
- * A person's name for each base, all different: each takes the first of its own choices (choice) that no base before it
- * took. `bases` in the order given (nameBases: oldest first), then `extra` by id. So an agent's name never depends on
- * a newer one: one that comes later, or goes, changes no name before it. Only two with the same first name tell apart:
- * the newer one gets a letter ("Mina K"), and gets "Mina" back if the older one goes. (Two requirements of the same
- * day go in id order; an owner goes at its project's oldest open requirement.)
- */
-export function personNames(bases, extra = []) {
-	const id = (b) => agentRole(b).id;
-	const first = [...new Set(bases)].filter((b) => agentRole(b));
-	const later = [...new Set(extra)].filter((b) => agentRole(b) && !first.includes(b)).sort((a, b) => (id(a) < id(b) ? -1 : id(a) > id(b) ? 1 : a < b ? -1 : 1));
-	const taken = new Set();
-	const out = new Map();
-	for (const b of [...first, ...later]) {
-		let n = 0;
-		while (taken.has(choice(b, n))) n++;
-		taken.add(choice(b, n));
-		out.set(b, choice(b, n));
+/** The register as read from its file: { base: name } with string names only; anything else, {}. */
+export function parseRegister(text) {
+	let r;
+	try {
+		r = JSON.parse(text ?? "");
+	} catch {
+		return {};
 	}
-	return out;
+	if (!r || typeof r !== "object" || Array.isArray(r)) return {};
+	return Object.fromEntries(Object.entries(r).filter(([b, n]) => agentRole(b) && typeof n === "string" && n));
 }
 
-/** "worker - Mina · agent-names", "dispatcher - Kai"; a person name not given: the role word alone. */
+/**
+ * The register with `base` in it: unchanged when it has it (or it is no pi-atrium name), else with the base's first
+ * choice no one in the register has. Nothing in it ever changes, so no agent coming or going renames another, and no
+ * two in it are alike, whether they run or not. Once the plain names are taken, new ones get a letter ("Mina K").
+ */
+export function register(reg, base) {
+	if (Object.hasOwn(reg, base) || !agentRole(base)) return reg;
+	const taken = new Set(Object.values(reg));
+	let n = 0;
+	while (taken.has(choice(base, n))) n++;
+	return { ...reg, [base]: choice(base, n) };
+}
+
+/** "worker - Mina · agent-names", "dispatcher - Kai"; no person name (not in the register yet): "worker · agent-names". */
 export function agentLabel(base, person) {
 	const r = agentRole(base);
 	if (!r) return base;
 	return `${r.role}${person ? ` - ${person}` : ""}${r.what ? ` · ${r.what}` : ""}`;
-}
-
-/**
- * The agents to name together, oldest first, from pi-atrium status's (or the board's) requirements: the dispatcher;
- * then by requirement id (ids start with their date): a task's assistant; a project's owner at its oldest open
- * requirement, and a requirement with a worktree, its worker, reviewer and verifier.
- */
-export function nameBases(reqs) {
-	const open = (reqs ?? []).filter((r) => r && r.open !== false && typeof r.id === "string");
-	const key = (r) => `${r.id}\0${r.project}`;
-	const out = ["dispatcher"];
-	for (const r of open.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0))) {
-		if (r.project === "_tasks") out.push(`a-${r.id}`);
-		else out.push(`owner-${r.project}`, ...(r.worktree ? [`w-${r.id}`, `r-${r.id}`, `v-${r.id}`] : []));
-	}
-	return [...new Set(out)];
-}
-
-/** base → "role - Name · what" for every base in nameBases(reqs), then `extra`: bases that run although the board does not list them (a finished requirement's agent, an admin). */
-export function displayNames(reqs, extra = []) {
-	const persons = personNames(nameBases(reqs), extra);
-	return new Map([...persons].map(([b, p]) => [b, agentLabel(b, p)]));
 }
 
 /** The label with the terminal id kept in parentheses: "worker - Mina · agent-names (t3p)". */

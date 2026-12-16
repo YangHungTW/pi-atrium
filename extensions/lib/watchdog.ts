@@ -111,7 +111,7 @@ export function findProblems(
 	const addresses = new Set((terminals ?? []).map((t) => t.address).filter(Boolean));
 	const out: Finding[] = [];
 	/** "worker - Mina · add-login（w-add-login）": its display name, then the herdr name to send to. */
-	const who = (base: string) => `${displayName(base, reqs)}（${agentName(base)}）`;
+	const who = (base: string) => `${displayName(base)}（${agentName(base)}）`;
 	for (const r of reqs) {
 		const held = dependencyStall(r, reqs, now, opts);
 		if (held) out.push(held);
