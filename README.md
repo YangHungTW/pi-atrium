@@ -711,6 +711,7 @@ jq -r 'select(.type=="gate") | "\(.decision) \(.rule)"' ~/.pi/ledger/*.jsonl | s
 - push 和開 PR 只能透過 `open_pr`；手動 `git push`、`gh pr create` 也會被攔。最後一個（prod）PR 每次都要你核准；之前的 PR 在你核准計畫之後直接開，紀錄寫政策 `auto-staging-pr`（`confirm.autoStagingPr: false` 改回每次都問）。
 - 「某個環境驗證通過」和「殺掉」只能由你在總管那裡決定，agent 的回報不算數。`req_kill` 和進 prod 前的 `req_verify` 會跳確認視窗；其他環境的驗證是你說了就算（`confirm.doubleConfirm: "all"` 改回每次都跳）。前一個環境沒驗證，下一個環境的 PR 開不了。
 - PR 超過大小上限就不開，必須拆需求。
+- **PR 已開後有新 commit**（修衝突、修 review、merge main）：驗收通過後，負責人再呼叫一次 `open_pr`（同一個 env）更新 PR，不用你手動推。檢查和核准規則跟開 PR 一樣（不套驗證佇列上限），只把驗收、閘門和確認過的那個 commit 推到需求的 `req/<id>` 分支（看板記的分支不是 `req/<id>` 或是環境的 base 就拒絕；確認後 HEAD 變了或有未 commit 的變更也不推，開新 PR 一樣）。staging 和 prod 的 PR 共用這個分支，另一個還開著的 PR 會跟著變：確認規則取最嚴的（prod PR 開著就一律跳確認），視窗、回報和看板都會寫明；PR 已 merge、關閉或查不到狀態、遠端已是最新時不推。紀錄寫 `pr-update`，總管會收到「已更新 PR … 到 <commit>」。**預設不改寫已推的歷史，優先用 merge 更新分支**；rebase 過（遠端不是 HEAD 的祖先）時會另外跳「會改寫已推的歷史」的確認，列出會從遠端消失的 commit（hash 和標題），這個確認不套任何自動核准政策（staging 也問），沒有介面就不推；你同意才用 `--force-with-lease=<分支>:<確認前看到的遠端 commit>` 推，遠端在這之間被別人動過就推不上去、不覆蓋。結果記在 `ledger/`（`pr-force-push`：舊遠端 commit、新 commit、消失的 commit、你的決定）。
 
 ### PR 外掛與 token
 
