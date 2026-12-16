@@ -18,6 +18,11 @@ fi
 engine_mode="${PI_ATRIUM_ENGINE-}"
 # The same for the sandbox-exec engine mode runs pi under (tests point it elsewhere to see the refusal).
 sandbox_exec="${PI_ATRIUM_SANDBOX_EXEC:-/usr/bin/sandbox-exec}"
+# A PI_CACHE_RETENTION set by the launcher of the agent that started this one was that role's (cache_retention):
+# drop it, so this role gets its own. One set in the shell or in atrium.env stays.
+if [ -n "${PI_ATRIUM_CACHE_RETENTION_SET:-}" ]; then
+  unset PI_CACHE_RETENTION PI_ATRIUM_CACHE_RETENTION_SET
+fi
 PI_ATRIUM_ENV="${PI_ATRIUM_ENV:-$HOME/.pi/atrium.env}"
 if [ -f "$PI_ATRIUM_ENV" ]; then
   # shellcheck disable=SC1090
@@ -65,6 +70,34 @@ run_sandboxed() {
   exec "$sandbox_exec" -p "$profile" "$@"
 }
 
+# cache_retention: how long the provider keeps this role's prompt cache, as PI_CACHE_RETENTION (pi reads it for
+# Anthropic, Bedrock, OpenRouter and OpenAI): "short" (Anthropic's 5 minutes, pi's default) or "long" (1 hour on
+# Claude, 24 hours or 30 minutes on OpenAI; a cache write costs more: 2x the input price instead of 1.25x on Claude).
+# PI_<ROLE>_CACHE_RETENTION (PI_OWNER_CACHE_RETENTION, PI_WORKER_CACHE_RETENTION, ...) first, else a
+# PI_CACHE_RETENTION already set, else the role's default: "long" for the owner, which waits on workers and
+# reviews for longer than 5 minutes and would otherwise write its whole context again at each wake-up; pi's own
+# default for every other role, which works in quick turns. Another value is ignored, with a warning.
+cache_retention() {
+  role_var="PI_$(printf '%s' "${PI_ATRIUM_ROLE:-}" | tr '[:lower:]' '[:upper:]')_CACHE_RETENTION"
+  want=""
+  if [[ "$role_var" =~ ^PI_[A-Z]+_CACHE_RETENTION$ ]]; then want="${!role_var:-}"; fi
+  case "$want" in
+    short|long) ;;
+    "") want="${PI_CACHE_RETENTION:-}" ;;
+    *)
+      echo "pi-atrium: ${role_var}='${want}' 不是 short 或 long，不採用" >&2
+      want="${PI_CACHE_RETENTION:-}"
+      ;;
+  esac
+  if [ -z "$want" ] && [ "${PI_ATRIUM_ROLE:-}" = owner ]; then want=long; fi
+  if [ -n "$want" ]; then
+    export PI_CACHE_RETENTION="$want"
+    # what an agent started from this pi inherits is this role's choice, not its own (see the top of this file)
+    export PI_ATRIUM_CACHE_RETENTION_SET=1
+  fi
+  return 0
+}
+
 # run_pi MODEL [pi args...]: empty provider or model means pi's own default (/login, /model).
 # PI_ATRIUM_PI_BIN picks the pi to run. With PI_ATRIUM_DATA, sessions go to <PI_ATRIUM_DATA>/sessions,
 # not ~/.pi. Engine mode (PI_ATRIUM_ENGINE=1) runs pi inside the sandbox, or not at all; otherwise pi gets
@@ -74,6 +107,7 @@ run_pi() {
   model="$1"
   shift
   pi_bin="${PI_ATRIUM_PI_BIN:-pi}"
+  cache_retention
   if [ -n "${PI_ATRIUM_DATA:-}" ]; then
     mkdir -p "$PI_ATRIUM_DATA/sessions"
     set -- --session-dir "$PI_ATRIUM_DATA/sessions" "$@"
