@@ -759,8 +759,8 @@ export default function board(pi: ExtensionAPI) {
 			if (unaccepted) return text(`還不能開 ${env.name} PR：${unaccepted}`);
 			const provider = await resolveProvider(exec, wt, project.config.provider);
 			if ("error" in provider) return text(provider.error);
-			// the other open PRs on this branch move with the push: the strictest rule of them all applies
-			const shared = await sharedPrs(r, env.name, wt, project.config.provider, ctx);
+			// an update: the other open PRs on this branch move with the push, the strictest rule of them all applies
+			const shared = existing ? await sharedPrs(r, env.name, wt, project.config.provider, ctx) : [];
 			const prodShared = shared.some((s) => !f.stages.some((x) => x.type === "pr" && x.name === s.env && !isProdPr(f.stages, x)));
 			let remote: RemoteState | undefined;
 			if (existing) {

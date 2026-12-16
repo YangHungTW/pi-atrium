@@ -148,7 +148,7 @@ r = await openPr();
 check("rewrite agreed (staging, plan approved): only the rewrite dialog, origin is HEAD", r.dialogs.length === 1 && r.dialogs[0].title.includes("改寫") && remoteAt() === c3 && r.said.includes("已更新"), show(r.dialogs) + r.said);
 check("… ledger: approved and pushed, the update marked force", ledger("pr-force-push").some((e) => e.decision === "approved" && e.pushed === true && e.from === theirs) && ledger("pr-update").some((e) => e.to === c3 && e.force === true));
 
-// 4. opening prod: the commit that was checked is pushed, not one made meanwhile; the staging PR moves with it ----
+// 4. opening prod: the commit that was checked is pushed, not one made meanwhile ---------------------------------
 const URL2 = "https://github.com/acme/shop/pull/2";
 edit((x) => (x.verified.staging = AT));
 const c4 = commit("d.txt", "Prod fix"); accept();
@@ -158,8 +158,7 @@ check("new PR: HEAD moved during the dialog → not pushed, no PR", r.said.inclu
 r = await openPr("prod", { ui: false });
 check("prod, no UI (plan approved): not pushed", r.said.includes("沒有互動介面") && remoteAt() === c3, r.said);
 r = await openPr("prod");
-check("prod opened: the dialog names the staging PR that moves too", r.dialogs.some((d) => d.title.includes("開 prod PR") && d.detail.includes(`staging ${URL1}`)), show(r.dialogs));
-check("… pushed the checked commit, both PRs at it on the board, said so", remoteAt() === c4 && board().prs.prod?.url === URL2 && board().prs.staging.commit === c4 && r.said.includes(`staging PR ${URL1} 也跟著變`), r.said);
+check("prod opened: asked, pushed the checked commit", r.dialogs.some((d) => d.title.includes("開 prod PR")) && remoteAt() === c4 && board().prs.prod?.url === URL2, r.said);
 
 // 5. updating staging while prod is open: prod's rule (always ask), prod moves too -------------------------------
 const c5 = commit("f.txt", "Staging fix"); accept();
