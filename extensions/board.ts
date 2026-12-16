@@ -8,6 +8,7 @@
  *   board          (everyone)    list requirements across projects
  *   req_update     (owner)       create a requirement / change its status (blocked: with the reason, lib/blocked.ts);
  *                                reports to the dispatcher
+ *   owner_reply    (owner)       answer a question about the project the dispatcher passed on; no requirement
  *   req_define     (owner)       the contract: goal, guardrails, definition of done, checks, real constraints
  *   req_worktree   (owner)       the requirement's worktree, in herdr's worktree folder
  *   req_realign    (owner)       move a requirement onto the project's flow after the flow changed
@@ -455,6 +456,28 @@ export default function board(pi: ExtensionAPI) {
 			// requirements that waited on this one (lib/blocked.ts): their owner is this one
 			const freed = releaseWaiters(r, role, exec, true);
 			return text(`已更新 ${r.project}/${r.id} → ${statusText(r)}。${sent}${flowNote}${freed ? `\n${freed}` : ""}`);
+		},
+	});
+
+	// owner_reply ------------------------------------------------------------------------
+	// A question about the project (what it needs, how something works, what a change would take) is answered
+	// by its owner, who knows it, not looked into by the dispatcher: no requirement, nothing on the board.
+	pi.registerTool({
+		name: "owner_reply",
+		label: "Answer the dispatcher",
+		description:
+			"Answer a question the dispatcher passed on about this project (what it needs, how something works, what a change would take), after looking into it yourself. No requirement is created and nothing changes on the board. If the answer is that work is needed, say so and propose it; open a requirement with req_update only when the person asks for the work.",
+		parameters: Type.Object({
+			text: Type.String({ description: "The answer, complete: what you found, where (files), and what you suggest" }),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			if (role !== "owner" && role !== "solo") return text("只有專案負責人用 owner_reply 回答總管。");
+			const answer = params.text.trim();
+			if (!answer) return text("回答是空的。");
+			const proj = await currentProject(ctx.cwd);
+			appendLedger({ type: "answer", project: proj.name });
+			const sent = reportToDispatcher(pi, `[${proj.name}] 負責人的回答：\n${answer}`);
+			return text(`已把回答交給總管。${sent}`);
 		},
 	});
 
