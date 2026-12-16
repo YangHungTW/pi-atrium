@@ -18,6 +18,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { agentName, appendLedger, clock, getRole, officePrefix, ownerOf, realPath, slug, TASK_DIR } from "./lib/common.ts";
 import { readReq, writeReq } from "./lib/board-store.ts";
@@ -207,6 +208,9 @@ export default function dispatchTools(pi: ExtensionAPI) {
 			const record = (ok: boolean, extra: Record<string, unknown>) => appendLedger({ type: "dispatch", by: getRole(), project, research: id, to: name, ok, ...extra });
 			try {
 				if (!process.env.HC_TERMINAL_ID) throw notInHerdr("沒有 HC_TERMINAL_ID");
+				// the question the researcher shows above its input box (role-views.ts): the latest one asked
+				mkdirSync(dir, { recursive: true });
+				writeFileSync(join(dir, "QUESTION.md"), `${question}\n`);
 				const got = await reach({ name, cwd: main, message: task, send: question, run: (m) => ["run", "--bg", "--name", name, "--cwd", main, "env", `PI_ATRIUM_RESEARCH_ID=${id}`, "pi-researcher", m], handoff: researchHandoff(name, dir) });
 				record(true, { action: got.action, cwd: main });
 				if (got.action === "sent") return text(`${name} 已經在 ${main} 跑，已把問題送給它。`);

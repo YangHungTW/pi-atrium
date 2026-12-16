@@ -105,6 +105,12 @@ export function engineStatus(reqs: Requirement[], { all = false, eventsSeq = las
 	};
 }
 
+/** engineStatus's awaiting and attention alone, without each requirement's stages: for a view refreshed often (role-views.ts). */
+export function engineWaiting(reqs: Requirement[]): Pick<EngineStatus, "awaiting" | "attention"> {
+	const items = [...awaitingPrs(reqs), ...asksNow().map(questionItem)];
+	return { awaiting: { count: items.length, limit: config().backpressure.maxAwaiting, items }, attention: attention(reqs) };
+}
+
 export function engineBoard(reqs: Requirement[], { all = false } = {}) {
 	return { protocol: PROTOCOL, generatedAt: clock().toISOString(), requirements: (all ? reqs : reqs.filter(isOpen)).map(toEngineRequirement) };
 }
@@ -156,7 +162,7 @@ function unsourcedNow() {
 
 // --- text for /status and board view=attention ------------------------------------------
 
-const ATTENTION_LABEL: Record<EngineAttentionKind, string> = {
+export const ATTENTION_LABEL: Record<EngineAttentionKind, string> = {
 	verify: "等你驗證的 PR",
 	question: "等你回答的確認",
 	overdue_experiment: "已過殺掉日期的實驗",

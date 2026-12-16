@@ -1,5 +1,5 @@
 /**
- * owner-widget: what the project owner sees above its input box (extensions/owner-widget.ts): its open requirements,
+ * owner-widget: what the project owner sees above its input box (extensions/role-views.ts): its open requirements,
  * each with its stage and the agents working on it now (worker, reviewer, verifier) and how they are doing, then its
  * researchers. Read from the board and from herdr (`hc ls --json`); pure here, so it can be tested.
  * No pi imports: plain node.
@@ -64,4 +64,14 @@ export function ownerWidgetLines(
 		lines.push(`研究員：${agentLabel(base, Object.hasOwn(register, base) ? register[base] : undefined)} ${statusWord(t.status)}`);
 	}
 	return lines;
+}
+
+/** The owner's counts for its footer and title: open requirements, and its agents waiting for a permission answer. */
+export function ownerCounts(project: string, reqs: Requirement[], terminals: LsTerminal[], main?: string, office = officePrefix()): { open: number; waiting: number } {
+	const open = reqs.filter((r) => r.project === project && r.type !== "task" && isOpen(r));
+	const ours = new Set(open.flatMap((r) => ROLES.map((role) => agentName(`${role}-${r.id}`))));
+	const waiting = terminals.filter(
+		(t) => (t.state === undefined || t.state === "live") && t.status === "blocked" && typeof t.name === "string" && (ours.has(t.name) || (main && t.cwd === main && t.name.startsWith(`${office}q-`))),
+	).length;
+	return { open: open.length, waiting };
 }
