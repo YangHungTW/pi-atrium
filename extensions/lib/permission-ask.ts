@@ -21,39 +21,57 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Subject } from "../../packages/provenflow/src/types.ts";
 import { confirmVia } from "./ask-bridge.ts";
 import { PERMISSION } from "./ask-view.ts";
+import { displayName, withTerminal } from "./agent-names.ts";
 import { listReqs } from "./board-store.ts";
-import { agentName, getRole, ownerOf, realPath, slug } from "./common.ts";
+import { agentName, getRole, ownerOf, realPath, slug, TASKS_PROJECT } from "./common.ts";
 import { checkoutOf } from "./main-checkout.ts";
 
-/** Who asks: its herdr name (as dispatch.ts names it), and the project and requirement its folder belongs to. */
-export function asker(cwd: string, role: string = getRole()): { name: string; subject?: Subject } {
+/**
+ * Who asks: its herdr name (as dispatch.ts names it) and that name without the office prefix (`base`, undefined when
+ * not known), and the project and requirement its folder belongs to.
+ */
+export function asker(cwd: string, role: string = getRole()): { name: string; base?: string; subject?: Subject } {
 	try {
+		if (role === "dispatcher") return { name: agentName("dispatcher"), base: "dispatcher" };
+		if (role === "assistant" || role === "admin") {
+			const here = realPath(cwd);
+			const t = listReqs(TASKS_PROJECT).find((r) => r.worktree && (here === realPath(r.worktree) || here.startsWith(`${realPath(r.worktree)}/`)));
+			const base = t ? `${role === "admin" ? "admin" : "a"}-${t.id}` : undefined;
+			return base ? { name: agentName(base), base } : { name: role };
+		}
 		const here = checkoutOf(cwd);
 		const main = here?.main ? here.top : here?.mainTop;
 		if (!here || !main) return { name: role };
 		const project = slug(basename(main));
 		const top = realPath(here.top);
 		const req = here.main ? undefined : listReqs().find((r) => r.project === project && r.worktree && realPath(r.worktree) === top);
-		const name = role === "owner" ? ownerOf(project) : req && ["worker", "reviewer", "verifier"].includes(role) ? agentName(`${role[0]}-${req.id}`) : role;
-		return { name, subject: { project, ...(req ? { req: req.id } : {}) } };
+		const base = role === "owner" ? `owner-${project}` : req && ["worker", "reviewer", "verifier"].includes(role) ? `${role[0]}-${req.id}` : undefined;
+		const name = role === "owner" ? ownerOf(project) : base ? agentName(base) : role;
+		return { name, ...(base ? { base } : {}), subject: { project, ...(req ? { req: req.id } : {}) } };
 	} catch {
 		return { name: role }; // not in git, or the board cannot be read: asked all the same
 	}
+}
+
+/** How the person is told who asks: "worker - Mina · add-cart (t3p)"; the role word alone when its herdr name is not known. Always starts with the role. */
+export function askerLabel(who: { base?: string }, role: string = getRole(), terminal = process.env.HC_TERMINAL_ID): string {
+	const label = who.base ? displayName(who.base) : role;
+	return withTerminal(label.startsWith(`${role} `) || label === role ? label : role, terminal);
 }
 
 /** The dialog as the gate always showed it (title, detail), recorded while it waits. For a session with a UI. */
 export async function askPermission(ctx: ExtensionContext, title: string, detail: string, rule: string): Promise<boolean> {
 	const dialog = { blockedKind: "permission" } as const;
 	const who = asker(ctx.cwd);
-	const terminal = process.env.HC_TERMINAL_ID;
+	const label = askerLabel(who);
 	const res = await confirmVia(ctx, title, detail, {
 		kind: PERMISSION,
 		...(who.subject ? { subject: who.subject } : {}),
 		dialog,
 		owned: true,
 		stored: {
-			title: `${title}（${who.name}${terminal ? ` ${terminal}` : ""}）`,
-			detail: `${who.name}（${getRole()}，終端 ${terminal ?? "不在 herdr 裡"}）　規則 ${rule}　位置 ${ctx.cwd}\n${detail}`,
+			title: `${title}（${label}）`,
+			detail: `${label}　規則 ${rule}　位置 ${ctx.cwd}\n${detail}`,
 		},
 	});
 	if (res.ended === "unverified" || res.ended === "withdrawn") return ctx.ui.confirm(title, detail, dialog);
@@ -72,14 +90,20 @@ export interface PermissionAsk {
 	detail: string;
 }
 
-/** undefined when the ask's title and detail are not as askPermission writes them. */
+/**
+ * undefined when the ask's title and detail are not as askPermission writes them: "worker - Mina · x (t3p)　規則 …" (the
+ * terminal id in parentheses, none when not in herdr), or as it wrote them before display names, "w-x（worker，終端 t3p）　規則 …".
+ */
 export function parsePermissionAsk(a: { title: string; detail?: string }): PermissionAsk | undefined {
 	const d = a.detail ?? "";
 	const nl = d.indexOf("\n");
-	const m = nl < 0 ? null : /^(.+?)（([a-z]+)，終端 (.+?)）　規則 (\S+)　位置 (.*)$/.exec(d.slice(0, nl));
-	if (!m) return undefined;
-	const terminal = m[3] === "不在 herdr 裡" ? undefined : m[3]!;
-	const tail = `（${m[1]}${terminal ? ` ${terminal}` : ""}）`;
+	const line = nl < 0 ? "" : d.slice(0, nl);
+	const old = /^(.+?)（([a-z]+)，終端 (.+?)）　規則 (\S+)　位置 (.*)$/.exec(line);
+	const m = old ? null : /^(([a-z]+)(?: - [^　]*?)?)(?: \(([A-Za-z0-9][\w:./-]*)\))?　規則 (\S+)　位置 (.*)$/.exec(line);
+	if (!old && !m) return undefined;
+	const [, who, role, t, rule, cwd] = (old ?? m)!;
+	const terminal = !t || t === "不在 herdr 裡" ? undefined : t;
+	const tail = old ? `（${who}${terminal ? ` ${terminal}` : ""}）` : `（${withTerminal(who!, terminal)}）`;
 	if (!a.title.endsWith(tail)) return undefined;
-	return { who: m[1]!, role: m[2]!, ...(terminal ? { terminal } : {}), rule: m[4]!, cwd: m[5]!, title: a.title.slice(0, -tail.length), detail: d.slice(nl + 1) };
+	return { who: who!, role: role!, ...(terminal ? { terminal } : {}), rule: rule!, cwd: cwd!, title: a.title.slice(0, -tail.length), detail: d.slice(nl + 1) };
 }

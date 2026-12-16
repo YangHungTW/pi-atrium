@@ -27,6 +27,7 @@ import { readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { agentName, appendLedger, clock, ownerOf, STATE_DIR, TASK_DIR } from "./common.ts";
 import { isOpen, type Requirement, STATUS_LABEL } from "./board-store.ts";
+import { displayName } from "./agent-names.ts";
 
 export const WATCHDOG_FILE = process.env.PI_ATRIUM_WATCHDOG ?? join(STATE_DIR, "watchdog.json");
 
@@ -109,6 +110,8 @@ export function findProblems(
 	const names = new Set((terminals ?? []).map((t) => t.name).filter(Boolean));
 	const addresses = new Set((terminals ?? []).map((t) => t.address).filter(Boolean));
 	const out: Finding[] = [];
+	/** "worker - Mina · add-login（w-add-login）": its display name, then the herdr name to send to. */
+	const who = (base: string) => `${displayName(base)}（${agentName(base)}）`;
 	for (const r of reqs) {
 		const held = dependencyStall(r, reqs, now, opts);
 		if (held) out.push(held);
@@ -125,12 +128,12 @@ export function findProblems(
 			const ownerAlive = names.has(owner) || (!!r.owner && addresses.has(r.owner));
 			if (!ownerAlive) {
 				gone = true;
-				add("owner-gone", `${head}：負責人 ${owner} 的終端已經不在了（${where}）。沒有人在做，也不會有回報。可以用 owner_dispatch 重新交給負責人接手。`);
+				add("owner-gone", `${head}：負責人 ${who(`owner-${r.project}`)}的終端已經不在了（${where}）。沒有人在做，也不會有回報。可以用 owner_dispatch 重新交給負責人接手。`);
 			} else if (r.status === "implementing" && r.worktree && !names.has(agentName(`w-${r.id}`)) && !finished(r)) {
 				gone = true;
 				add(
 					"worker-gone",
-					`${head}：實作中，但 worker ${agentName(`w-${r.id}`)} 的終端已經不在了，也沒有交出 SUMMARY.md（${where}）。可以請負責人用 worker_start 重新開 worker。`,
+					`${head}：實作中，但 worker ${who(`w-${r.id}`)}的終端已經不在了，也沒有交出 SUMMARY.md（${where}）。可以請負責人用 worker_start 重新開 worker。`,
 				);
 			}
 		}
@@ -147,7 +150,7 @@ export function findProblems(
 					project: r.project,
 					id: r.id,
 					updated: r.verifyStarted,
-					text: `${head}：驗收中，但驗收員 ${name} 的終端已經不在了，也沒有回報驗收結果（${duration(vSince)}前派出）。可以請負責人用 verifier_start 重新開驗收員。`,
+					text: `${head}：驗收中，但驗收員 ${who(`v-${r.id}`)}的終端已經不在了，也沒有回報驗收結果（${duration(vSince)}前派出）。可以請負責人用 verifier_start 重新開驗收員。`,
 				});
 			}
 		}

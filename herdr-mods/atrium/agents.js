@@ -4,17 +4,21 @@
 // requirements' titles and worktrees. A click goes to the agent's terminal; on a requirement, to its worktree's space
 // (opened then, not when the worktree is made; its chevron folds). The accent marks only what needs you.
 // The dispatcher's space is renamed PI-Atrium once per dispatcher, unless someone named it (lib.js dispatcherSpaceStep).
+// Agents show as "worker - Mina · add-cart (t3p)" (names.js), and their panes are named so too, unless someone named
+// the pane (lib.js paneRenames).
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, checking, exec, home, panes, props, readTextFile, run, settings, spaces, terminals, watchFolder, window } from "herdr";
-import { agentTree, dispatcherAddress, dispatcherSpaceStep, groupAgents, reqSpaceAction } from "./lib.js";
+import { agents, checking, exec, home, panes, props, readTextFile, run, setShared, settings, spaces, terminals, watchFolder, window } from "herdr";
+import { agentLabels, agentTree, dispatcherAddress, dispatcherSpaceStep, groupAgents, LABELS_KEY, paneRenames, reqSpaceAction } from "./lib.js";
+import { parseRegister } from "./names.js";
 import { groupRule } from "./ui.js";
 
 const WORD = { blocked: "Needs you", working: "Working", done: "Done", idle: "" };
 
 export function initAgents(v, cx) {
 	v.reqs = [];
+	v.names = {}; // the register of person names (names.js), as the extensions write it
 	v.dispatcher = null;
 	v.namedFor = null;
 	v.folded = new Set(JSON.parse(localStorage.getItem("atrium.agents.folded") ?? "[]"));
@@ -27,8 +31,10 @@ export function initAgents(v, cx) {
 		} catch {
 			// keep the last list: the names alone still group the owners
 		}
+		v.names = parseRegister(await readTextFile(`${state}/agent-names.json`).catch(() => null));
 		v.dispatcher = dispatcherAddress(await readTextFile(`${state}/dispatcher.json`).catch(() => null), terminals());
 		nameDispatcherSpace(v);
+		namePanes(v);
 		cx.notify();
 	};
 	cx.spawn(async (cx) => {
@@ -52,6 +58,21 @@ function nameDispatcherSpace(v) {
 	const step = dispatcherSpaceStep(spaces(), panes(), v.dispatcher, v.namedFor);
 	v.namedFor = step.handled;
 	if (step.rename) run("space.rename", step.rename);
+}
+
+const PANE_NAMES = "atrium.agents.paneNames";
+
+/** Each read (never on a redraw): pi-atrium's agents' panes named by their labels, unless someone named them. */
+function namePanes(v) {
+	const labels = agentLabels(terminals().filter((x) => x.state === "live"), v.names, { dispatcher: v.dispatcher, office: props()?.office ?? "" });
+	setShared(LABELS_KEY, Object.fromEntries(labels));
+	const all = panes();
+	const ours = new Map(JSON.parse(localStorage.getItem(PANE_NAMES) ?? "[]").filter(([p]) => all.some((x) => x.pane === p)));
+	for (const r of paneRenames(all, labels, ours)) {
+		run("pane.rename", r);
+		ours.set(r.pane, r.name);
+	}
+	localStorage.setItem(PANE_NAMES, JSON.stringify([...ours]));
 }
 
 function goTo(address) {
@@ -198,7 +219,8 @@ export function renderAgents(v, t, cx) {
 	const count = live.length - core.filter((x) => !inPanes.has(x.address)).length + g.projects.reduce((n, p) => n + (p.owner?.background ? 1 : 0) + p.reqs.reduce((m, r) => m + r.members.filter((x) => x.agent.background).length, 0), 0);
 	const needs = live.filter((a) => a.status === "blocked").length;
 	const mono = settings()?.font_family ?? "JetBrains Mono";
-	const rows = agentTree(g, v.folded);
+	const labels = agentLabels(live.map((a) => ({ address: a.address, name: names.get(a.address) })), v.names, { dispatcher: v.dispatcher, office: props()?.office ?? "" });
+	const rows = agentTree(g, v.folded, labels);
 	const body = [];
 	for (const r of rows) {
 		if (r.kind === "dispatcher") {
@@ -217,9 +239,8 @@ export function renderAgents(v, t, cx) {
 					.when(Boolean(d.focused), (el) => el.bg(t.selected))
 					.hover((s) => s.bg(t.hover))
 					.on_click(() => goTo(d.address))
-					.child(div().text_size(13.5).font_semibold().text_color(agentColor(t)).child("Dispatcher"))
-					.child(div().text_size(11).text_color(t.dim).child("All work and reports go through here"))
-					.child(div().flex_1())
+					.child(div().flex_none().text_size(13.5).font_semibold().text_color(agentColor(t)).child(r.label))
+					.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child("All work and reports go through here"))
 					.when(Boolean(statusWord(t, d.status)), (el) => el.child(statusWord(t, d.status))),
 			);
 			body.push(div().px(12).pb(6).flex_none().child(groupRule(t)));

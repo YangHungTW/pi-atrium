@@ -8,7 +8,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, Scrollbar, InputState, Input } from "gpui-base";
 import { agents, checking, closeOverlay, exec, focused, layoutOptions, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, window } from "herdr";
 import { groupRule, itemRule } from "./ui.js";
-import { ASK_MAX_LINES, askText, DIFF_KEY, diffMode, diffRows, lineSpan, parseChanges, selectedRows } from "./lib.js";
+import { ASK_MAX_LINES, askText, DIFF_KEY, diffMode, diffRows, LABELS_KEY, lineSpan, parseChanges, selectedRows, targetLabel } from "./lib.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 const MAX_ROWS = 4000;
@@ -260,7 +260,8 @@ function loadDiff(v, cx, again = false) {
 /** Agents to ask, the default first: where the diff was opened from, else the dispatcher's tab order. */
 function askTargets(v) {
 	const named = new Map(terminals().map((t) => [t.address, t.name]));
-	const list = agents().map((a) => ({ address: a.address, label: named.get(a.address) || a.pane_name || `${a.app ?? "agent"} · ${a.tab_name}`, status: a.status }));
+	const labels = shared(LABELS_KEY) ?? {};
+	const list = agents().map((a) => ({ address: a.address, label: targetLabel(a, named.get(a.address), labels), status: a.status }));
 	const from = v.diff?.from;
 	list.sort((x, y) => (y.address === from) - (x.address === from));
 	return list;

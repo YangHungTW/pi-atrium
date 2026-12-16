@@ -21,6 +21,8 @@ import { appendLedger, getRole, isTaskPath, realPath, type Role, TASK_DIR } from
 import { listReqs } from "./lib/board-store.ts";
 import { checkoutOf } from "./lib/main-checkout.ts";
 import { loadConfig } from "./lib/config.ts";
+import { asker, askerLabel } from "./lib/permission-ask.ts";
+import { setSelfLabel, withTerminal } from "./lib/agent-names.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -175,7 +177,10 @@ export default function roles(pi: ExtensionAPI) {
 			pi.setActiveTools([...next]);
 		}
 		try {
-			if (ctx.hasUI) ctx.ui.setStatus("pi-atrium-role", `${LABEL[role]}${process.env.HC_TERMINAL_ID ? ` · ${process.env.HC_TERMINAL_ID}` : ""}`);
+			// "worker - Mina · add-cart (t3p)": the name the atrium mod and the messages use (lib/agent-names.ts)
+			const label = role === "solo" ? withTerminal(LABEL.solo, process.env.HC_TERMINAL_ID) : askerLabel(asker(ctx.cwd, role), role);
+			if (role !== "solo") setSelfLabel(label);
+			if (ctx.hasUI) ctx.ui.setStatus("pi-atrium-role", label);
 		} catch {
 			// cosmetic only
 		}

@@ -156,14 +156,15 @@ export function footerSection(r: AcceptanceReq, required: boolean): string {
 	return `\n### 驗收\n- 結論：${a.verdict === "pass" ? "通過" : "沒過"}（第 ${a.round} 輪，commit ${a.commit.slice(0, 12)}）\n${a.items.map((i) => `- ${i.pass ? "✅" : "❌"} 第 ${i.done} 條：${i.how}`).join("\n")}\n`;
 }
 
-/** What the owner is told after a report. */
-export function ownerMessage(r: AcceptanceReq, a: Acceptance, verifyMd: string): string {
-	if (a.verdict === "pass") return `[驗收] ${r.project}/${r.id}：通過（${a.items.length} 條，第 ${a.round} 輪，commit ${a.commit.slice(0, 12)}）。紀錄：${verifyMd}`;
+/** What the owner is told after a report; `by`: the verifier ("verifier - Mina · add-cart (t3p)"). */
+export function ownerMessage(r: AcceptanceReq, a: Acceptance, verifyMd: string, by?: string): string {
+	const head = `[驗收${by ? ` · ${by}` : ""}]`;
+	if (a.verdict === "pass") return `${head} ${r.project}/${r.id}：通過（${a.items.length} 條，第 ${a.round} 輪，commit ${a.commit.slice(0, 12)}）。紀錄：${verifyMd}`;
 	const failed = a.items.filter((i) => !i.pass).map((i) => i.done);
 	const fails = r.acceptanceFails ?? 1;
 	const next =
 		fails >= MAX_FAILS
 			? `已經連續 ${fails} 輪沒過：請用 req_update（status=blocked）把沒過的項目和你的判斷告訴使用者，由使用者決定。`
 			: "請用 worker_start 派回 worker（brief 附上 VERIFY.md 的路徑），修好後再用 verifier_start 重新驗收。";
-	return `[驗收] ${r.project}/${r.id}：沒過，第 ${failed.join("、")} 條（第 ${a.round} 輪）。紀錄：${verifyMd}。${next}`;
+	return `${head} ${r.project}/${r.id}：沒過，第 ${failed.join("、")} 條（第 ${a.round} 輪）。紀錄：${verifyMd}。${next}`;
 }

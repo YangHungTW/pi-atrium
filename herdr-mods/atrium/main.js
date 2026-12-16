@@ -25,7 +25,7 @@ import {
 } from "herdr";
 import {
 	needsYou, badgeText, activeByProject, onHold, kindLabel, findTerminal, dispatcherAddress,
-	pinText, pinVisible, ago,
+	pinText, pinVisible, ago, dispatcherLabel, LABELS_KEY,
 } from "./lib.js";
 import { closeDiffCopy, initDiff, initList, renderDiff, renderList } from "./changes.js";
 import { initAgents, renderAgents } from "./agents.js";
@@ -210,7 +210,7 @@ export default class Atrium extends View {
 			.bg(t.background)
 			.border_t(1)
 			.border_color(t.border)
-			.child(label(t, "Dispatcher"))
+			.child(label(t, dispatcherLabel(shared(LABELS_KEY))))
 			.child(div().flex_1())
 			.when(want, (el) => el.child(link(t, "pin-hide", "Hide", () => setShared(WANT_KEY, false))));
 	}

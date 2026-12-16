@@ -1,6 +1,8 @@
 // The atrium panel's logic, with no Herdr or GPUI import, so node tests can load it (test/herdr-mod.test.mjs).
 // Input is `pi-atrium status` (docs/engine-protocol.md 〈status〉); unknown kinds and fields are shown by their text.
 
+import { agentLabel, agentRole, withTerminal } from "./names.js";
+
 
 const KIND_LABEL = {
 	permission: "Permission",
@@ -38,9 +40,13 @@ export function statusWord(r) {
 	return STATUS_WORD[r?.status] ?? r?.statusLabel ?? r?.status ?? "";
 }
 
-/** "(…，終端 t1k)" in a permission ask's first detail line: the terminal that waits. */
+/**
+ * The terminal that waits, from a permission ask's first detail line: "worker - Mina · x (t1k)　規則 …" (the id in
+ * parentheses before the rule), or as asks were written before display names, "w-x（worker，終端 t1k）　規則 …".
+ */
 export function askTerminal(detail) {
-	const m = /終端\s+([A-Za-z0-9/_.-]+)/.exec(String(detail ?? "").split("\n")[0]);
+	const line = String(detail ?? "").split("\n")[0];
+	const m = /^[a-z]+(?: - [^　]*?)? \(([A-Za-z0-9][\w:./-]*)\)　規則 /.exec(line) ?? /終端\s+([A-Za-z0-9/_.:-]+)/.exec(line);
 	return m ? m[1] : null;
 }
 
@@ -335,6 +341,48 @@ export function groupAgents({ agents, names, reqs, dispatcher, office = "" }) {
 	return out;
 }
 
+/**
+ * address → "worker - Mina · add-cart (t3p)" for pi-atrium's agents among `terminals` ({ address, name }), with the
+ * person's name from the register (`reg`, names.js parseRegister) the extensions write: one whose name is agentName of
+ * a base in it (also past 32 characters, cut with a hash), else an unshortened pi-atrium name (not named yet:
+ * "worker · add-cart (t3p)"); the dispatcher by its address.
+ */
+export function agentLabels(terminals, reg = {}, { dispatcher = null, office = "" } = {}) {
+	const out = new Map();
+	for (const t of terminals ?? []) {
+		if (!t?.address) continue;
+		const own = typeof t.name === "string" && t.name.startsWith(office) ? t.name.slice(office.length) : "";
+		const base = t.address === dispatcher ? "dispatcher" : (Object.keys(reg).find((b) => isAgentName(t.name, b, office)) ?? (agentRole(own) ? own : null));
+		if (base) out.set(t.address, withTerminal(agentLabel(base, Object.hasOwn(reg, base) ? reg[base] : undefined), t.address));
+	}
+	return out;
+}
+
+/** shared(): agentLabels as { address: label }, published by the Agents sidebar for the other parts (Changes' ask list). */
+export const LABELS_KEY = "atrium.agentLabels";
+
+/** The pinned dispatcher's heading: its label among the published ones ("dispatcher - Kai (t1j)"), else "Dispatcher". */
+export const dispatcherLabel = (labels) => Object.values(labels ?? {}).find((l) => typeof l === "string" && l.startsWith("dispatcher - ")) ?? "Dispatcher";
+
+/** An agent in Changes' "ask" list: its label from agentLabels, else its terminal name, pane name, or app and tab. */
+export const targetLabel = (a, termName, labels = {}) =>
+	(Object.hasOwn(labels ?? {}, a.address) && labels[a.address]) || termName || a.pane_name || `${a.app ?? "agent"} · ${a.tab_name}`;
+
+/**
+ * The pane renames for pi-atrium's agents (Herdr's panes(); `labels`: address → label): [{ pane, name }] for a pane
+ * nobody named, or one still named what the panel set (`ours`: pane → that name) whose label changed. A pane someone
+ * named, or whose name someone cleared after the panel set it, is left alone.
+ */
+export function paneRenames(panes, labels, ours = new Map()) {
+	const out = [];
+	for (const p of panes ?? []) {
+		const want = p?.terminal ? labels.get(p.terminal) : undefined;
+		if (!want || p.name === want) continue;
+		if (ours.has(p.pane) ? p.name === ours.get(p.pane) : !p.name) out.push({ pane: p.pane, name: want });
+	}
+	return out;
+}
+
 /** The most urgent status of a group, for a folded header. */
 export function topStatus(list) {
 	const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
@@ -347,9 +395,10 @@ export function topStatus(list) {
  * open. Folded branches (keys in `folded`) keep their row and hide what is under them; `members` on a branch row are
  * every agent under it, for a folded branch to say what is inside.
  */
-export function agentTree(g, folded = new Set()) {
+export function agentTree(g, folded = new Set(), labels = new Map()) {
 	const rows = [];
-	if (g.dispatcher) rows.push({ kind: "dispatcher", guide: "", label: "Dispatcher", agent: g.dispatcher });
+	const named = (a, fallback) => labels.get(a?.address) ?? fallback;
+	if (g.dispatcher) rows.push({ kind: "dispatcher", guide: "", label: named(g.dispatcher, "Dispatcher"), agent: g.dispatcher });
 	const branch = (kind, key, label, members, children, extra = {}) => {
 		const open = !folded.has(key);
 		rows.push({ kind, guide: "", label, key, open, members, ...extra });
@@ -367,19 +416,19 @@ export function agentTree(g, folded = new Set()) {
 	};
 	for (const p of g.projects) {
 		const kids = [];
-		if (p.owner) kids.push({ row: { kind: "agent", label: "Owner", agent: p.owner } });
+		if (p.owner) kids.push({ row: { kind: "agent", label: named(p.owner, "Owner"), agent: p.owner } });
 		for (const r of p.reqs) {
 			kids.push({
 				key: `r:${p.project}/${r.id}`,
 				row: { kind: "req", label: r.title, done: !r.open, worktree: r.worktree ?? null, members: r.members.map((m) => m.agent) },
-				children: r.members.map((m) => ({ row: { kind: "agent", label: m.label, agent: m.agent } })),
+				children: r.members.map((m) => ({ row: { kind: "agent", label: named(m.agent, m.label), agent: m.agent } })),
 			});
 		}
 		const members = [p.owner, ...p.reqs.flatMap((r) => r.members.map((m) => m.agent))].filter(Boolean);
 		branch("project", `p:${p.project}`, p.project, members, kids);
 	}
 	if (g.others.length) {
-		branch("others", "others", "Others", g.others, g.others.map((a) => ({ row: { kind: "agent", label: null, agent: a } })));
+		branch("others", "others", "Others", g.others, g.others.map((a) => ({ row: { kind: "agent", label: named(a, null), agent: a } })));
 	}
 	return rows;
 }

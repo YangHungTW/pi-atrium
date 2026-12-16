@@ -58,6 +58,11 @@ const AT = "2026-12-15T10:00:00.000Z";
 const req = (id, over = {}) => ({ id, project: "shop", projectPath: REPO, title: `T ${id}`, status: "implementing", branch: `req/${id}`, created: AT, updated: AT, prs: {}, verified: {}, history: [], ...over });
 writeReq(req("add-login", { worktree: WT, owner: "t7" }));
 writeReq(req("wrong", { worktree: WRONG }));
+// who reports: its display name (lib/agent-names.ts) and terminal
+const { displayName } = await import("../extensions/lib/agent-names.ts");
+const W = `${displayName("w-add-login")} (w-add-login)`;
+const R = `${displayName("r-add-login")} (r-add-login)`;
+if (!/^worker - [A-Z][a-z]+ · add-login \(w-add-login\)$/.test(W) || !/^reviewer - [A-Z][a-z]+ · add-login \(r-add-login\)$/.test(R)) throw new Error(`display names: ${W} / ${R}`);
 
 // the tool as pi loads it, with a fake hc: `live` says which terminals take a send
 let calls = [];
@@ -87,7 +92,7 @@ await sleep(100);
 check("r.owner takes it: sent once, only to r.owner", show(to()) === show(["t7"]) && calls[0][0] === "send" && takeOutbox().length === 0, show(calls));
 check("… the caller is told where it went", said.includes("t7"), said);
 const first = calls[0]?.[2] ?? "";
-check("the message starts with who sends it and for which requirement", first.startsWith("[worker w-add-login · shop/add-login · 完成] ") && first.endsWith("完成：/wt/.pi-task/SUMMARY.md"), first);
+check("the message starts with who sends it and for which requirement", first.startsWith(`[${W} · shop/add-login · 完成] `) && first.endsWith("完成：/wt/.pi-task/SUMMARY.md"), first);
 check("… and is in the ledger", ledger().some((e) => e.type === "owner-report" && e.project === "shop" && e.id === "add-login" && e.kind === "done" && e.from === "w-add-login"));
 
 fresh((t) => t === "owner-shop");
@@ -102,7 +107,7 @@ await settle(() => ledger().some((e) => e.type === "report-queued" && String(e.t
 const kept = takeOutbox();
 check(
 	"both fail: one entry in the outbox, with project and req (resent to the owner by the dispatcher's round)",
-	show(to()) === show(["t7", "owner-shop"]) && kept.length === 1 && kept[0].project === "shop" && kept[0].req === "add-login" && kept[0].why === "send-failed" && kept[0].text.startsWith("[worker w-add-login · shop/add-login · 提問] "),
+	show(to()) === show(["t7", "owner-shop"]) && kept.length === 1 && kept[0].project === "shop" && kept[0].req === "add-login" && kept[0].why === "send-failed" && kept[0].text.startsWith(`[${W} · shop/add-login · 提問] `),
 	show([calls, kept]),
 );
 
@@ -112,7 +117,7 @@ process.env.HC_TERMINAL_ID = "r-add-login";
 fresh(() => true);
 await report(WT, "done", "可以 merge");
 await settle(() => calls.length >= 1);
-check("a reviewer's report says reviewer and its terminal", calls[0]?.[2]?.startsWith("[reviewer r-add-login · shop/add-login · 完成] "), show(calls));
+check("a reviewer's report says reviewer and its terminal", calls[0]?.[2]?.startsWith(`[${R} · shop/add-login · 完成] `), show(calls));
 process.env.PI_ATRIUM_ROLE = "worker";
 process.env.HC_TERMINAL_ID = "w-add-login";
 
@@ -150,7 +155,7 @@ await settle(() => ledger().some((e) => e.type === "report" && e.to === "owner-s
 await sleep(100);
 check(
 	"hand-over: the old owner's terminal is gone, the report reaches owner-shop (the owner now), nothing lost or kept",
-	show(to()) === show(["w1:p1", "owner-shop"]) && calls[1][2].startsWith("[worker w-add-login · shop/add-login · 完成] ") && takeOutbox().length === 0 && ledger().some((e) => e.type === "report" && e.to === "owner-shop" && e.ok === true),
+	show(to()) === show(["w1:p1", "owner-shop"]) && calls[1][2].startsWith(`[${W} · shop/add-login · 完成] `) && takeOutbox().length === 0 && ledger().some((e) => e.type === "report" && e.to === "owner-shop" && e.ok === true),
 	show([said, calls]),
 );
 

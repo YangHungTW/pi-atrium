@@ -456,6 +456,14 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 直接執行 `pi` 是 solo 模式：只套用權限確認閘、記憶和紀錄，沒有角色限制。
 
+### agent 的名字
+
+每個 agent 顯示成「角色 - 人名 · 在做的事 (終端 id)」，例如 `worker - Mina · space-on-demand (t3p)`、`owner - Ada · pi-atrium (t2b)`、`dispatcher - Kai (t1j)`。
+
+- **怎麼來**：由 herdr terminal 名稱算出來（`herdr-mods/atrium/names.js`，mod 和擴充共用同一份）。角色看名稱開頭（`owner-` owner、`w-` worker、`r-` reviewer、`v-` verifier、`a-` assistant、`admin-` admin、`dispatcher`）；在做的事是專案名（負責人）或去掉日期的需求 id；人名記在一份登記（`~/.pi/atrium-state/agent-names.json`，terminal 名稱去掉 office 前綴 → 人名）：每個 agent 啟動時（或 pi-atrium 第一次在訊息裡提到它時）登記，取它自己 terminal 名稱的雜湊對到的名字；登記裡已經有人用，就加一個由它自己名稱決定的字母（`Mina K`），字母用完再加數字。登記只增不改：terminal 結束、需求關掉都保留，重開就拿回原名，其他 agent 出現或結束也不會改到任何人的名字，登記裡也沒有兩個同名。代價是用過的名字不會釋出，一百個左右的 agent 之後，新的多半帶字母；想重來就刪掉這個檔案（之後的 agent 重新登記，名字可能變）。檔案讀不到（例如權限不足）、是空的或不是 JSON 物件時，pi-atrium 不會覆蓋它，也不會把它搬開。在你修好或刪掉檔案之前，所有 agent 都只顯示角色和在做的事，也不會登記新的名字；檔案裡原本的名字不會遺失，修好後就恢復。還沒登記的 agent 只顯示角色和在做的事（`worker · add-cart (t3p)`）。Herdr App 的 mod 只讀這份登記，所以畫面和訊息的名字一致。
+- **在哪裡看得到**：Herdr App 的 Agents 樹、釘選總管區的標題、Changes 「問 agent」的清單、Needs you 的權限確認；pi-atrium 開的 agent 的 pane 名稱（你自己命名、或清掉過名稱的 pane 不會被改）；pi 狀態列；`owner_report` 的開頭、權限確認的細節、看門狗、outbox 補送和 `verify_report` 的通知。
+- **跟終端 id 的對應**：括號裡就是 herdr 的終端 id。herdr 自己發的通知（`<hc from="t2b owner-…">`、`t3p w-… is blocked`）和 `hc read`、`hc send` 仍用終端 id 和 terminal 名稱；名字只是顯示用，定址、ledger、看板、outbox 的機器欄位都照舊存終端位址（outbox 多一個 `name`）。看門狗和補送訊息裡名字後面括的是 terminal 名稱（例如 `owner - Ada · shop（owner-shop）`）。
+
 ## 安全性
 
 ### 用 Bedrock 時最重要的一件事：agent 只拿得到 Bedrock 權限
