@@ -22,7 +22,10 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const T = realpathSync(mkdtempSync(join(process.env.PIKIT_TEST_TMP, "bypass-fix-")));
 const OLD = `${T}/origin-main`;
 mkdirSync(OLD);
-execFileSync("tar", ["-x", "-C", OLD], { input: execFileSync("git", ["-C", ROOT, "archive", "origin/main", "extensions", "packages/provenflow/src"], { maxBuffer: 1 << 28 }) });
+// through a file, not tar's stdin: bsdtar stops reading at the end-of-archive blocks and exits 0, and the padding
+// git archive puts after them (up to a 10240-byte record) was then still being written, now and then: EPIPE
+execFileSync("git", ["-C", ROOT, "archive", "-o", `${T}/origin-main.tar`, "origin/main", "extensions", "packages/provenflow/src"]);
+execFileSync("tar", ["-x", "-f", `${T}/origin-main.tar`, "-C", OLD]);
 const load = async (dir) => ({
 	...(await import(`${dir}/extensions/lib/rules.ts`)),
 	...(await import(`${dir}/extensions/lib/routine.ts`)),
