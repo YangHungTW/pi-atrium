@@ -14,7 +14,8 @@
  *   req_realign    (owner)       move a requirement onto the project's flow after the flow changed
  *   open_pr        (owner)       backpressure (only if you set a limit) + size check + gate & checks + your approval
  *                                (not asked for a PR before the last, prod, one once the plan is approved: confirm.autoStagingPr),
- *                                then push and open the PR; tells you how many PRs now wait for you
+ *                                then push and open the PR; tells you how many PRs now wait for you. On a PR open already:
+ *                                same checks, pushes the new commits (a rewrite asks again, lib/pr-update.ts)
  *   req_verify     (dispatcher)  you confirm an environment was verified; unlocks the next environment's PR
  *   req_kill       (dispatcher)  you decide to kill a requirement or experiment
  * Command
@@ -82,6 +83,7 @@ import { approveFlow, blockedBy, completeStage, flowApproved, isStageDone, point
 import { flowMismatch, realign } from "./lib/flow.ts";
 import { type LoadedProject, loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
 import { callProvider, type ProviderSetting, resolveProvider } from "./lib/providers.ts";
+import { droppedText, pushArgs, pushTargetProblem, type RemoteState, remoteState } from "./lib/pr-update.ts";
 import { BASH_RULES, ODD_BLANK } from "./lib/rules.ts";
 import { describeShared, shareIgnoredFiles } from "./lib/worktree-files.ts";
 
@@ -154,6 +156,77 @@ export default function board(pi: ExtensionAPI) {
 		const res = await callProvider<{ state?: unknown }>(p, "pr_status", { dir, url }, ctx, 60_000);
 		if (!res.ok) return { error: res.error };
 		return { state: String(res.data.state ?? "").toUpperCase() };
+	}
+
+	/**
+	 * Push the new commits of an open PR (open_pr's checks and confirm done): a plain push when origin's branch is
+	 * an ancestor; a rewrite only after a dialog of its own (no policy answers it, staging asks too) that lists the
+	 * commits leaving origin, then with --force-with-lease at the commit seen before asking. Returns the reply.
+	 */
+	async function pushUpdate(ctx: ExtensionContext, r: Requirement, env: string, pr: Requirement["prs"][string], remote: RemoteState, commit: string, size: { lines: number; files: number }, shared: SharedPr[]): Promise<string> {
+		if (remote.kind !== "ahead" && remote.kind !== "rewrite") return "不推。";
+		const c12 = commit.slice(0, 12);
+		const force = remote.kind === "rewrite" ? remote : undefined;
+		const forceLog = force && { type: "pr-force-push", project: r.project, id: r.id, env, url: pr.url, from: force.remote, to: commit, dropped: force.dropped, droppedTotal: force.total };
+		if (force && forceLog) {
+			const asked = await confirmVia(
+				ctx,
+				`會改寫已推的歷史：${r.project} ${r.branch}（${env} PR）`,
+				`${pr.url}${sharedText(shared)}\n遠端 ${force.remote.slice(0, 12)} 不是 HEAD ${c12} 的祖先（rebase 過）。同意後用 --force-with-lease=${r.branch}:${force.remote.slice(0, 12)} 推送，這些 commit 會從遠端消失（${force.total} 個）：\n${droppedText(force)}\n\n能用 merge 更新的話，請拒絕、改用 merge。`,
+				{ kind: "open_pr", subject: { project: r.project, req: r.id }, dialog: { blockedKind: "permission" } },
+			);
+			const decision = asked.ok ? "approved" : asked.shown ? "denied" : "not-asked";
+			if (!asked.ok) {
+				appendLedger({ ...forceLog, decision });
+				if (asked.shown) return "使用者沒有同意改寫已推的歷史，沒有推。可以改用 merge 更新分支。";
+				return asked.ended ? "改寫歷史的確認被撤回或取消，沒有推。" : "沒有互動介面，無法請使用者同意改寫已推的歷史，沒有推。";
+			}
+		}
+		const moved = await movedSince(r.worktree!, commit);
+		if (moved) return (forceLog && appendLedger({ ...forceLog, decision: "approved", pushed: false, moved: true }), moved);
+		// the host's push: in engine mode the agents' git cannot push (lib/engine-git.ts), this one can
+		const cmd = hostGit(pushArgs(r.worktree!, r.branch, commit, force?.remote));
+		const push = await exec(cmd.command, cmd.args, { timeout: 120_000 });
+		if (forceLog) appendLedger({ ...forceLog, decision: "approved", pushed: push.code === 0 });
+		if (push.code !== 0) return `${force ? "push 被拒：遠端在確認後被改過（lease 不符），沒有覆蓋。重新看過遠端再說。\n" : "push 失敗："}${push.stderr || push.stdout}`;
+		const now = clock().toISOString();
+		Object.assign(pr, { commit, lines: size.lines, files: size.files });
+		const also = moveShared(r, shared, commit, now);
+		r.updated = now;
+		r.history.push({ ts: now, status: r.status, note: `${env} PR 更新到 ${c12}${force ? "（改寫已推的歷史，使用者同意）" : ""}${also}`, by: role });
+		claimOwner(r, false);
+		writeReq(r);
+		appendLedger({ type: "pr-update", project: r.project, id: r.id, env, url: pr.url, from: remote.remote, to: commit, force: !!force, alsoMoved: shared.map((s) => s.env) });
+		const sent = reportToDispatcher(pi, `[${r.project}] ${r.id}「${r.title}」：已更新 ${env} PR ${pr.url} 到 ${c12}${force ? "（改寫了已推的歷史，使用者已同意）" : ""}${also}。`);
+		return `已更新 ${env} PR ${pr.url} 到 ${c12}${also}。${sent}`;
+	}
+
+	/** The other PRs of this requirement that are (or may be) open: they share its branch, a push moves them too. */
+	async function sharedPrs(r: Requirement, env: string, dir: string, setting: ProviderSetting | undefined, ctx: ExtensionContext): Promise<SharedPr[]> {
+		const out: SharedPr[] = [];
+		for (const [e, pr] of Object.entries(r.prs)) {
+			if (e === env || pr.merged) continue;
+			const st = await prState(dir, setting, pr.url, ctx);
+			if ("error" in st || st.state === "OPEN") out.push({ env: e, pr }); // unknown counts as open: the stricter
+		}
+		return out;
+	}
+
+	/** The shared PRs now show `commit` (the board); the words for the record and the reports. */
+	function moveShared(r: Requirement, shared: SharedPr[], commit: string, now: string): string {
+		if (!shared.length) return "";
+		for (const s of shared) s.pr.commit = commit;
+		appendLedger({ type: "pr-shared-moved", project: r.project, id: r.id, envs: shared.map((s) => s.env), to: commit, at: now });
+		return `（同一個分支，${shared.map((s) => `${s.env} PR ${s.pr.url}`).join("、")} 也跟著變成 ${commit.slice(0, 12)}）`;
+	}
+
+	/** Why the push must not go: the worktree moved off `commit`, or has uncommitted changes, since the checks. */
+	async function movedSince(wt: string, commit: string): Promise<string | undefined> {
+		const head = (await exec("git", ["-C", wt, "rev-parse", "HEAD"], { timeout: 10_000 })).stdout.trim();
+		if (head !== commit) return `檢查和確認之後 worktree 的 HEAD 變了（現在 ${head.slice(0, 12)}，確認的是 ${commit.slice(0, 12)}），不推。請重新驗收後再呼叫 open_pr。`;
+		const dirty = await exec("git", ["-C", wt, "status", "--porcelain", "--untracked-files=no"], { timeout: 10_000 });
+		if (dirty.code !== 0 || dirty.stdout.trim()) return `檢查和確認之後 worktree 有未 commit 的變更，不推。`;
+		return undefined;
 	}
 
 	/** Tell the dispatcher when the next stage is the person's. */
@@ -653,7 +726,7 @@ export default function board(pi: ExtensionAPI) {
 		name: "open_pr",
 		label: "Open PR",
 		description:
-			"Open the pull request of a requirement for one environment (e.g. staging, then prod). Checks: a definition of done exists, environments in order (the previous one must be verified by the person), not too many PRs already waiting for the person, no uncommitted changes, PR size within the project limit, the project gate and the requirement's checks pass (recorded as evidence). Then the person approves (once the plan is approved, a PR before the flow's last one opens without asking; the last, prod, one always asks), and it pushes the branch and opens the PR on the project's platform (GitHub, GitLab, Bitbucket, or the project's own provider). If the PR is too large, split the requirement instead.",
+			"Open the pull request of a requirement for one environment (e.g. staging, then prod). Checks: a definition of done exists, environments in order (the previous one must be verified by the person), not too many PRs already waiting for the person, no uncommitted changes, PR size within the project limit, the project gate and the requirement's checks pass (recorded as evidence). Then the person approves (once the plan is approved, a PR before the flow's last one opens without asking; the last, prod, one always asks), and it pushes the branch and opens the PR on the project's platform (GitHub, GitLab, Bitbucket, or the project's own provider). If the PR is too large, split the requirement instead. When the PR is open already and the branch has new commits (accepted again at this commit), call it again to update the PR: same checks and approval, then it pushes the checked commit to req/<id> only (other open PRs on that branch move too, so the strictest approval of them applies); not when the PR is merged or closed, or already up to date. Prefer updating the branch with a merge: after a rebase it asks the person again in a dialog of its own that lists the commits it rewrites, and pushes with --force-with-lease only if they agree.",
 		parameters: Type.Object({
 			id: Type.String({ description: "Requirement id" }),
 			env: Type.String({ description: "Environment name from the project settings, e.g. staging or prod" }),
@@ -677,15 +750,18 @@ export default function board(pi: ExtensionAPI) {
 			const stage = f.stages.find((s) => s.type === "pr" && s.name === params.env);
 			if (!stage) return text(`這個專案的流程沒有 ${params.env} 這個環境的 PR。可用：${envs.map((e) => e.name).join("、") || "（流程裡沒有 PR）"}`);
 			const env = { name: stage.name!, base: stage.base! };
-			if (r.prs[env.name]) return text(`${env.name} 的 PR 已經開過：${r.prs[env.name]!.url}`);
-			const wait = blockedBy(r, f.stages, stage);
+			// the PR is open already: an update (lib/pr-update.ts), same checks, no queue limit (it is no new PR)
+			const existing = r.prs[env.name];
+			const badTarget = pushTargetProblem(r.id, r.branch, [project.config.branchFrom, ...f.stages.flatMap((s) => (s.base ? [s.base] : []))]);
+			if (badTarget) return text(badTarget);
+			const wait = existing ? undefined : blockedBy(r, f.stages, stage);
 			if (wait) return text(`還不能開 ${env.name} PR：${wait}`);
 
 			// Backpressure: verification is the bottleneck. No limit by default (the person is reminded of the
 			// count instead); a limit the person set (atrium.json or PI_ATRIUM_MAX_AWAITING) still stops new PRs.
 			const limitWaiting = config().backpressure.maxAwaiting;
 			const waiting = listReqs().filter((x) => !(x.project === r.project && x.id === r.id) && awaitingPerson(x).length > 0);
-			if (limitWaiting !== null && waiting.length >= limitWaiting) {
+			if (!existing && limitWaiting !== null && waiting.length >= limitWaiting) {
 				const list = waiting.map((x) => `${x.project}/${x.id}（${awaitingPerson(x).join("、")}）`).join("、");
 				reportToDispatcher(
 					pi,
@@ -706,6 +782,18 @@ export default function board(pi: ExtensionAPI) {
 			if (unaccepted) return text(`還不能開 ${env.name} PR：${unaccepted}`);
 			const provider = await resolveProvider(exec, wt, project.config.provider);
 			if ("error" in provider) return text(provider.error);
+			// an update: the other open PRs on this branch move with the push, the strictest rule of them all applies
+			const shared = existing ? await sharedPrs(r, env.name, wt, project.config.provider, ctx) : [];
+			const prodShared = shared.some((s) => !f.stages.some((x) => x.type === "pr" && x.name === s.env && !isProdPr(f.stages, x)));
+			let remote: RemoteState | undefined;
+			if (existing) {
+				const st = await prState(wt, project.config.provider, existing.url, ctx);
+				if ("error" in st) return text(`查不到 ${env.name} PR 的狀態，不推：${st.error}`);
+				if (st.state !== "OPEN") return text(`${env.name} PR 已經${st.state === "MERGED" ? " merge" : `不是開著的（${st.state || "不明"}）`}：${existing.url}，不推。`);
+				remote = await remoteState(exec, wt, r.branch, headNow);
+				if (remote.kind === "error") return text(`不推：${remote.message}`);
+				if (remote.kind === "same") return text(`${env.name} PR 已是最新（${headNow.slice(0, 12)}），不用推。`);
+			}
 
 			const fetch = await exec("git", ["-C", wt, "fetch", "origin", env.base], { timeout: 120_000 });
 			if (fetch.code !== 0) return text(`git fetch origin ${env.base} 失敗：${fetch.stdout}`);
@@ -727,7 +815,8 @@ export default function board(pi: ExtensionAPI) {
 
 			const gate = await runGate(pi, wt, ctx, signal, { key: `req:${r.project}/${r.id}`, commands: r.spec.checks, plan: r.plan });
 			recordEvidence(r, wt, gate);
-			if (!gate.pass) return text(`檢查沒過，不開 PR：\n${gate.report}`);
+			if (!gate.pass) return text(`檢查沒過，不${existing ? "推" : "開 PR"}：\n${gate.report}`);
+			if (gate.commit !== headNow) return text(`閘門跑的 commit（${gate.commit.slice(0, 12)}）不是驗收的 ${headNow.slice(0, 12)}，worktree 在檢查中被改過，不推。`);
 
 			const title = `[${env.name}] ${params.title}`;
 			// What the branch did to the tests (lib/test-changes.ts): shown in the dialog and the PR, and a branch
@@ -735,26 +824,31 @@ export default function board(pi: ExtensionAPI) {
 			const tests = testChangesIn(wt, `origin/${env.base}`);
 			const weakened = !!tests && testsWeakened(tests);
 			// confirm.autoStagingPr: the plan is approved and this is not the last (prod) PR: no dialog
+			const c12 = gate.commit.slice(0, 12);
 			const asked = await confirmReq(
 				ctx,
 				"open_pr",
 				r,
-				`開 ${env.name} PR：${r.project} ${r.branch} → ${env.base}（${provider.name}）`,
-				`${title}\n+${size.added} / -${size.deleted}，${size.files} 個檔案（上限 ${limit.maxLines} 行 / ${limit.maxFiles} 檔）\n閘門：通過${
+				`${existing ? "更新" : "開"} ${env.name} PR：${r.project} ${r.branch} → ${env.base}（${provider.name}）`,
+				`${existing && remote && remote.kind !== "error" ? `${existing.url}\n遠端 ${remote.remote.slice(0, 12)} → ${c12}${remote.kind === "rewrite" ? "（會改寫已推的歷史，之後另外確認）" : ""}\n` : ""}${shared.length ? `${sharedText(shared).slice(1)}\n` : ""}${title}\n+${size.added} / -${size.deleted}，${size.files} 個檔案（上限 ${limit.maxLines} 行 / ${limit.maxFiles} 檔）\n閘門：通過${
 					gate.reqChecks ? `　需求檢查：${gate.reqChecks.passed}/${gate.reqChecks.total}` : "　（沒有自動化的需求檢查）"
 				}${r.acceptance?.verdict === "pass" ? `\n驗收：通過（${r.acceptance.items.length} 條，第 ${r.acceptance.round} 輪）` : ""}${testNote(tests) ? `\n${testNote(tests)}` : ""}\n\n完成定義：\n${r.spec.done.map((d) => `- ${d}`).join("\n")}\n\n${params.body.split("\n").slice(0, 15).join("\n")}`,
-				config().confirm.autoStagingPr && !!r.plan && !isProdPr(f.stages, stage) && !weakened ? POLICY.autoStagingPr : undefined,
+				config().confirm.autoStagingPr && !!r.plan && !isProdPr(f.stages, stage) && !prodShared && !weakened ? POLICY.autoStagingPr : undefined,
 			);
 			const auto = asked.policy !== undefined;
-			if (auto) autoApproved({ type: "pr-approval", project: r.project, id: r.id, env: env.name, plan: r.plan!.at }, POLICY.autoStagingPr);
+			const upd = existing ? { update: true } : {};
+			if (auto) autoApproved({ type: "pr-approval", project: r.project, id: r.id, env: env.name, plan: r.plan!.at, ...upd }, POLICY.autoStagingPr);
 			else {
-				if (!asked.shown) return text("沒有互動介面，無法請使用者核准 push 與開 PR。");
-				appendLedger({ type: "pr-approval", project: r.project, id: r.id, env: env.name, decision: asked.ok ? "approved" : "denied" });
-				if (!asked.ok) return text("使用者沒有核准開 PR。");
+				if (!asked.shown) return text(`沒有互動介面，無法請使用者核准 push ${existing ? "更新" : "與開"} PR。`);
+				appendLedger({ type: "pr-approval", project: r.project, id: r.id, env: env.name, decision: asked.ok ? "approved" : "denied", ...upd });
+				if (!asked.ok) return text(`使用者沒有核准${existing ? "更新" : "開"} PR。`);
 			}
+			if (existing && remote) return text(await pushUpdate(ctx, r, env.name, existing, remote, gate.commit, size, shared));
 
+			const moved = await movedSince(wt, gate.commit);
+			if (moved) return text(moved);
 			// the host's push: in engine mode the agents' git cannot push (lib/engine-git.ts), this one can
-			const pushCmd = hostGit(["-C", wt, "push", "-u", "origin", `HEAD:${r.branch}`]);
+			const pushCmd = hostGit(pushArgs(wt, r.branch, gate.commit));
 			const push = await exec(pushCmd.command, pushCmd.args, { timeout: 120_000 });
 			if (push.code !== 0) return text(`push 失敗：${push.stdout}`);
 			const created = await callProvider<{ url?: unknown }>(
@@ -770,16 +864,17 @@ export default function board(pi: ExtensionAPI) {
 			r.prs[env.name] = { url, base: env.base, opened: now, lines: size.lines, files: size.files, commit: gate.commit };
 			r.status = "in_pr";
 			r.updated = now;
-			r.history.push({ ts: now, status: "in_pr", note: `${env.name} PR：${url}`, by: role });
+			const also = moveShared(r, shared, gate.commit, now);
+			r.history.push({ ts: now, status: "in_pr", note: `${env.name} PR：${url}${also}`, by: role });
 			const next = completeStage(r, f.stages, stage, role, url);
 			claimOwner(r, false);
 			writeReq(r);
 			const reminder = awaitingReminder(listReqs(), config().backpressure.remindAt);
 			const sent = reportToDispatcher(
 				pi,
-				`[${r.project}] ${r.id}「${r.title}」：${auto ? `已自動開 ${env.name} PR（計畫已核准，沒有再問你）` : `${env.name} PR 已開`} ${url}（+${size.added}/-${size.deleted}，${size.files} 檔）。${nextStep(f.stages, next)}${reminder ? `${reminder}。` : ""}`,
+				`[${r.project}] ${r.id}「${r.title}」：${auto ? `已自動開 ${env.name} PR（計畫已核准，沒有再問你）` : `${env.name} PR 已開`} ${url}（+${size.added}/-${size.deleted}，${size.files} 檔）${also}。${nextStep(f.stages, next)}${reminder ? `${reminder}。` : ""}`,
 			);
-			return text(`${auto ? `已自動開 ${env.name} PR（計畫已核准，政策 ${POLICY.autoStagingPr}）` : `已開 ${env.name} PR`}：${url}。${sent}${next ? `\n下一個關卡：${stageName(next)}` : ""}${reminder ? `\n${reminder}` : ""}`);
+			return text(`${auto ? `已自動開 ${env.name} PR（計畫已核准，政策 ${POLICY.autoStagingPr}）` : `已開 ${env.name} PR`}：${url}${also}。${sent}${next ? `\n下一個關卡：${stageName(next)}` : ""}${reminder ? `\n${reminder}` : ""}`);
 		},
 	});
 
@@ -1136,6 +1231,10 @@ function confirmReq(ctx: ExtensionContext, kind: ConfirmKind, r: Requirement, ti
 		...(auto ? { auto } : {}),
 	});
 }
+
+/** Another PR of the requirement on the same branch, open or of unknown state; the warning about them. */
+type SharedPr = { env: string; pr: Requirement["prs"][string] };
+const sharedText = (shared: SharedPr[]) => (shared.length ? `\n⚠ 同一個分支上還開著的 PR 也會跟著變：${shared.map((s) => `${s.env} ${s.pr.url}`).join("、")}` : "");
 
 function text(t: string) {
 	return { content: [{ type: "text" as const, text: t }], details: {} };
