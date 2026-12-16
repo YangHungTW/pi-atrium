@@ -461,6 +461,15 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 直接執行 `pi` 是 solo 模式：只套用權限確認閘、記憶和紀錄，沒有角色限制。
 
+### Prompt cache
+
+pi 會依各家 API 自己放 cache 標記（Anthropic、Bedrock 上的 Claude、OpenRouter、OpenAI），pi-atrium 只管兩件事：
+
+- **每個角色的 cache 存活時間**：啟動腳本依角色設定 `PI_CACHE_RETENTION`。負責人預設 `long`（Claude 1 小時，OpenAI 24 小時或 30 分鐘）：它常常等 worker、reviewer 超過 5 分鐘，用預設的 5 分鐘時每次被叫醒都要把整個 context 重新寫進 cache。其他角色用 pi 的預設 `short`：它們一輪接一輪，5 分鐘夠用，`long` 的寫入比較貴（Claude 是輸入價的 2 倍，`short` 是 1.25 倍）。要改就在 atrium.env 加 `PI_<角色>_CACHE_RETENTION`，值是 `short` 或 `long`，例如 `export PI_OWNER_CACHE_RETENTION='short'`、`export PI_DISPATCHER_CACHE_RETENTION='long'`。順序：`PI_<角色>_CACHE_RETENTION`，再來是你自己設的 `PI_CACHE_RETENTION`，最後是角色的預設；其他值會警告並略過。某個角色啟動的 agent 不會繼承它的設定。
+- **閒置時續 cache**：pi 的 `cacheWarming`（預設 `idle`）只替目錄裡寫了 cache 存活時間（`promptCache`）的模型續 cache，而 pi 的目錄只有 Anthropic 直連的 Claude 有寫，Bedrock 和 OpenRouter 上的 Claude 沒有。`install.sh` 看到 atrium.env 的模型裡有這種，會列出來，問過之後在 `~/.pi/agent/models.json` 的 `providers.<provider>.modelOverrides.<模型 ID>` 補上 `"promptCache": { "short": 300, "long": 3600 }`（`--yes` 直接補）。已經有 `promptCache` 的不動，檔案其他內容保留；讀不懂 models.json 就不改。Bedrock 的 application inference profile（ARN）看不出是哪個模型，不會補。
+
+想看 cache 有沒有命中：在 `~/.pi/agent/settings.json` 設 `"notices": { "cacheMisses": true, "cacheWarming": true }`，大部分 prompt 被重算時、續 cache 花了多少都會提示；`/session` 看下一次續不續。會讓 cache 失效的事：中途換模型、改 system prompt 或工具（pi-atrium 的角色和記憶只用 pi 的 prompt sections 補差異，不會每輪變）、壓縮（`owner.compactAtTokens` 不要設太低）。
+
 ### agent 的名字
 
 每個 agent 顯示成「角色 - 人名 · 在做的事 (終端 id)」，例如 `worker - Mina · space-on-demand (t3p)`、`owner - Ada · pi-atrium (t2b)`、`dispatcher - Kai (t1j)`。
@@ -823,6 +832,7 @@ npm run lint:sh    # 需要 shellcheck
 | `agent-restart`（`node --test test/agent-restart.test.mjs`，自己帶暫存 HOME 和假的 hc） | 已結束的負責人、助理、管理員（先確認）、worker、驗收員和引擎分派的助理會清掉重開並交接（交接摘要的內容、沒有未完成需求時寫「沒有」）；還在跑的只送訊息；cwd 不對是 `name_conflict`（已結束的不清掉、還在跑的不送）；`spawn_pending` 不算結束；herdr 沒在跑是 `not_in_herdr`；`hc rm`、`hc run` 失敗是 `start_failed` 且只試一次；`agent_send` 說明已結束、不重開；ledger 有 `agent-restart` |
 | `worker-tier`（`node --test test/worker-tier.test.mjs`，自己帶暫存 HOME 和假的 hc） | `worker_start` 的 tier：fast 用 `pi-worker --fast`、standard 用 `pi-worker`；看板記下 `workerTier`，沒寫 tier 時沿用；fast 驗收連續 2 輪沒過自動換 standard；換 tier 時先 `hc kill` 正在跑的、再交接重開（已結束的直接重開）；`hc kill` 失敗時報錯、不啟動、tier 不變；ledger 有 `worker-tier-switch`；reviewer、驗收員不受影響 |
 | `owner-context`（`node --test test/owner-context.test.mjs`） | 負責人閒下來、context 超過 `owner.compactAtTokens` 時壓縮，帶負責人的摘要指示；同時只壓一次；別的角色、中斷的、忙碌中、有排隊訊息、低於門檻、設成 `null` 都不壓；ledger 有 `owner-compact`（成功和失敗）；設定檔和 `PI_ATRIUM_OWNER_COMPACT_TOKENS`（`none`）、錯的值報錯 |
+| `prompt-cache`（`node --test test/prompt-cache.test.mjs`） | 啟動腳本的 `PI_CACHE_RETENTION`：負責人預設 `long`、其他角色不設；`PI_<角色>_CACHE_RETENTION` 優先，再來是已設的 `PI_CACHE_RETENTION`；錯的值警告並略過；不繼承上一層啟動腳本設的。`lib/prompt-cache.ts`：只補 Bedrock、OpenRouter 上的 Claude，每個一次，已有的不動、其他欄位保留；CLI 的 plan 不寫、apply 寫成 0600、沒有檔案就建、讀不懂不改（exit 3） |
 | `worktree-only` | 開發一定在需求的 worktree：負責人沒有 bash，`worker_start`、`reviewer_start` 的 cwd 取自看板；worker、reviewer 在主 checkout 或不對的分支上拒絕啟動；write、edit、bash 寫主 checkout 被擋（大小寫、symlink、`git -C`、`cd`），繞過 hook 的寫法被擋，舊規則照樣命中；pre-commit hook 擋 main 上的 commit、`PI_ATRIUM_ALLOW_MAIN_COMMIT=1` 可以過、既有的 hook 保留並照樣執行、`core.hooksPath` 不裝；端到端：變更只在 `req/<id>`，main 的 HEAD 和工作目錄不變；引擎模式記下沙箱外建好的 worktree |
 | `routine` | worktree 裡的日常動作不問：`rm -r` 在 worktree 裡、`RAILS_ENV=test` 的 `db:` 任務、`curl` 打本機或 compose 服務、docker 的 `--env-file .env` 直接放行（ledger 記 `auto-allowed`、`by: "context"`）；超出的寫法（`rm -rf .`、`..`、指向外面的連結、`cd`、沒寫環境、`DATABASE_URL`、SQL、外部網址、`--resolve`、proxy、`cat .env`…）照舊問；主 checkout 沒有這個放行；`allowCommands` 的比對（`*` 蓋不到接在後面的指令）、要先核准整份清單、改了再問、蓋不掉 `git push`；全域的 `allowCommands`（`atrium.json`）：蓋不掉機密檔和專案清單蓋不掉的、預設清單每條都有理由、都會被問、沒有 `*`，沒核准時照舊擋、核准後放行並記 `by: "global-allow"`、清單改了再問；`req_worktree` 依 `worktreeFiles` 複製 `.env`、連結 `node_modules`，不放追蹤中的檔案、連到主 checkout 外的檔案、已經有的檔案 |
 | `bypass-fix` | 讓規則看錯指令的寫法照問或擋下：`rm -r` 目標的 brace expansion（`.pi-task/tmp/{..,a}/{..,a}/y`）和以 `.` 開頭的萬用字元、註解裡的引號（`grep foo f #'⏎rm -rf ~⏎#'`）、here-document、`$'…'`、反斜線換行、extglob 都不再被當成 worktree 裡的日常動作；`"rm" -rf`、`{rm,-rf,~}`、`rm ~ -rf`、`$'\x72m' -rf` 會問；`\r`、NBSP 直接擋（`odd-blank`）而不是無限遞迴；`allowCommands` 的 `*` 蓋不到 `#`、引號、反斜線、大括號；跟 `git archive origin/main` 的舊版逐條比較，沒有任何指令變成少問 |

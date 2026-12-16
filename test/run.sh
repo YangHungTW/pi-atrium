@@ -268,6 +268,46 @@ install_and_check() {
     fail=1
   fi
 
+  # prompt cache lifetimes (extensions/lib/prompt-cache.ts): a role model that is Claude on Bedrock or OpenRouter
+  # is listed and, asked interactively, "n" leaves models.json alone; --yes adds promptCache for each (the owner's
+  # Bedrock model and the worker's OpenRouter one, not the GPT), keeping what models.json had; the next install
+  # has nothing left to add and does not list them again.
+  printf '%-16s ' "install-cache"
+  C="$WORK/cache-home"
+  mkdir -p "$C/.pi/agent" "$C/shim"
+  ln -s "$ROOT/node_modules/.bin/pi" "$C/shim/pi"
+  {
+    echo "export PI_ATRIUM_PROVIDER=''"
+    echo "export PI_ATRIUM_PROJECTS_ROOT='$PIKIT_TEST_TMP/old-projects'"
+    echo "export PI_OWNER_MODEL='amazon-bedrock/us.anthropic.claude-opus-5-5'"
+    echo "export PI_DISPATCHER_MODEL='openai/gpt-5.5'"
+    echo "export PI_WORKER_MODEL='openrouter/anthropic/claude-sonnet-5.5'"
+  } >"$C/.pi/atrium.env"
+  echo '{ "allowCommands": [], "allowWrite": [] }' >"$C/.pi/atrium.json"
+  echo '{ "providers": { "anthropic": { "baseUrl": "https://proxy.example" } } }' >"$C/.pi/agent/models.json"
+  cp "$C/.pi/agent/models.json" "$WORK/models-before.json"
+  printf 'n\n' >"$WORK/cache-answers"
+  if env -u PI_ATRIUM_CONFIG -u PI_CODING_AGENT_DIR HOME="$C" PATH="$C/shim:$PATH" PI_ATRIUM_TTY="$WORK/cache-answers" \
+      bash ./install.sh --skip-herdr >"$WORK/cache-no.log" 2>&1 \
+    && grep -q "amazon-bedrock/us.anthropic.claude-opus-5-5" "$WORK/cache-no.log" \
+    && grep -q "openrouter/anthropic/claude-sonnet-5.5" "$WORK/cache-no.log" \
+    && cmp -s "$C/.pi/agent/models.json" "$WORK/models-before.json" \
+    && env -u PI_ATRIUM_CONFIG -u PI_CODING_AGENT_DIR HOME="$C" PATH="$C/shim:$PATH" bash ./install.sh --yes --skip-herdr >"$WORK/cache-yes.log" 2>&1 \
+    && "$NODE_BIN" -e 'const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); const pc = JSON.stringify({ short: 300, long: 3600 });
+      process.exit(m.providers.anthropic.baseUrl === "https://proxy.example"
+        && JSON.stringify(m.providers["amazon-bedrock"].modelOverrides["us.anthropic.claude-opus-5-5"].promptCache) === pc
+        && JSON.stringify(m.providers.openrouter.modelOverrides["anthropic/claude-sonnet-5.5"].promptCache) === pc
+        && !m.providers.openai ? 0 : 1)' "$C/.pi/agent/models.json" \
+    && env -u PI_ATRIUM_CONFIG -u PI_CODING_AGENT_DIR HOME="$C" PATH="$C/shim:$PATH" bash ./install.sh --yes --skip-herdr >"$WORK/cache-again.log" 2>&1 \
+    && ! grep -q "prompt cache" "$WORK/cache-again.log"; then
+    echo "ok"
+  else
+    echo "FAILED"
+    cat "$WORK/cache-no.log" "$WORK/cache-yes.log" "$WORK/cache-again.log" >&2 2>/dev/null || true
+    cat "$C/.pi/agent/models.json" >&2
+    fail=1
+  fi
+
   # allowWrite: an interactive install (answers from a file, PI_ATRIUM_TTY) offers ~/pi-tasks, ~/.herdr and ~/.pi;
   # Enter writes them and records that list as approved, more can be added, "n" drops them (an empty list when
   # nothing else is typed). --yes writes the defaults, approved, too (the test HOME is installed that way). A list
@@ -391,14 +431,14 @@ fi
 # `bash test/run.sh slow` (npm run test:slow) runs only the slow test left out of npm test (the gate):
 # install-elsewhere, a fresh clone installed from scratch (the install, not a security boundary). Every
 # plan's checker runs it.
-ORDER="env-isolation research no-real-remote pr-update rules ask-stats config watchdog merge-watch blocked owner-handover owner-report skills-install acceptance test-changes gate-reuse engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off agent-restart worker-tier owner-context worktree-only routine ask-relax scratch-rules bypass-fix orphans permission-asks ask-relay confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline herdr-layout herdr-mod agent-names allow-write"
+ORDER="env-isolation research no-real-remote pr-update rules ask-stats config watchdog merge-watch blocked owner-handover owner-report skills-install acceptance test-changes gate-reuse engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off agent-restart worker-tier owner-context prompt-cache worktree-only routine ask-relax scratch-rules bypass-fix orphans permission-asks ask-relay confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline herdr-layout herdr-mod agent-names allow-write"
 LANES=(
   "sandbox security approvals"
   "sandbox-rules no-real-remote pr-update rules ask-stats config watchdog merge-watch blocked skills-install acceptance test-changes gate-reuse system-prompt shell-env orphans"
   "confirm-policy tasks worktree-only research routine ask-relax scratch-rules bypass-fix env-isolation"
   "baseline sandbox-rest"
   "engine flow"
-  "engine-guard confirm-sites admin flow-store dispatcher-hands-off owner-handover owner-report agent-restart worker-tier owner-context"
+  "engine-guard confirm-sites admin flow-store dispatcher-hands-off owner-handover owner-report agent-restart worker-tier owner-context prompt-cache"
   "verification providers multi-project permission-asks ask-relay herdr-layout herdr-mod agent-names allow-write"
 )
 if [ "${1:-}" = slow ]; then

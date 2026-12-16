@@ -460,6 +460,39 @@ else
   ok "已寫入 $ATRIUM_ENV"
 fi
 
+# prompt cache lifetimes (extensions/lib/prompt-cache.ts): pi keeps an idle prompt cache warm only for models
+# whose catalog entry says how long it lives, and its catalog leaves that out for Claude on Bedrock and OpenRouter.
+# For the role models in atrium.env that are, add it to models.json (modelOverrides), once each, after asking:
+# models.json is your pi's own file. --yes adds it; with no terminal to answer from, nothing is written.
+pc_cli="$ATRIUM_HOME/extensions/lib/prompt-cache-cli.ts"
+pc_models="$PI_AGENT_DIR/models.json"
+pc_args=()
+while IFS= read -r line; do pc_args+=("$line"); done < <(
+  # shellcheck disable=SC1090
+  . "$ATRIUM_ENV" 2>/dev/null || true
+  printf '%s\n' "${PI_ATRIUM_PROVIDER:-}"
+  for v in $MODEL_VARS PI_LEAD_MODEL PI_RESEARCH_MODEL PI_VERIFY_MODEL; do printf '%s\n' "${!v:-}"; done
+)
+pc_plan="$(node --experimental-strip-types --no-warnings "$pc_cli" plan "$pc_models" "${pc_args[@]}" 2>&1)" || pc_plan="!$pc_plan"
+if [ "${pc_plan:0:1}" = "!" ]; then
+  warn "讀不懂 ${pc_models}，沒有補上 prompt cache 的存活時間：${pc_plan#!}"
+elif [ -n "$pc_plan" ]; then
+  say "這些模型 pi 不知道 prompt cache 能活多久，所以閒置時不會幫它們續 cache（負責人等 worker 時最常遇到）："
+  printf '%s\n' "$pc_plan" | while IFS="$(printf '\t')" read -r p m; do echo "    ${p}/${m}"; done
+  echo "    可以在 ${pc_models} 的 modelOverrides 補上 promptCache: {\"short\": 300, \"long\": 3600}（Claude 的 5 分鐘和 1 小時）"
+  if [ "$YES" = 0 ] && [ "$HAVE_TTY" = 0 ]; then
+    warn "沒有終端機可以回答，沒有改 ${pc_models}；之後執行 ./install.sh 再選"
+  elif confirm "要補上嗎？"; then
+    if node --experimental-strip-types --no-warnings "$pc_cli" apply "$pc_models" "${pc_args[@]}" >/dev/null; then
+      ok "已在 ${pc_models} 補上 prompt cache 的存活時間"
+    else
+      warn "寫不進 ${pc_models}，沒有補上"
+    fi
+  else
+    ok "沒有改 ${pc_models}"
+  fi
+fi
+
 # settings file: created once with the defaults, never overwritten
 if [ -e "$ATRIUM_CONFIG" ]; then
   ok "沿用既有設定檔 ${ATRIUM_CONFIG}"
