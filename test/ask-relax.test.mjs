@@ -1,6 +1,6 @@
 // The ask the person approved to stop (req 20261215-ask-relax): B4, ssh inside a file name or as text
 // (rules.ts hc-remote); B5 (ls / stat / test -e on a secret file) was dropped and asks as on main. B4's
-// counter-examples, and before and after: origin/main's extensions (git archive) beside this checkout's on the same
+// counter-examples, and before and after: main's extensions before #27 (git archive of BEFORE) beside this checkout's on the same
 // representative commands; only the B4 shapes ask less, nothing asks more. Every command here is a string
 // handed to the rules' functions, never run. `node --test` on its own works (a throwaway area, like bypass-fix).
 import assert from "node:assert/strict";
@@ -22,9 +22,19 @@ Object.assign(process.env, { HOME: process.env.PIKIT_TEST_HOME, PI_ATRIUM_CONFIG
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const T = realpathSync(mkdtempSync(join(process.env.PIKIT_TEST_TMP, "ask-relax-")));
 after(() => rmSync(own ? AREA : T, { recursive: true, force: true }));
-const OLD = `${T}/origin-main`;
+// "Before" is pinned: main just before PR #27 (req 20261215-ask-relax) merged, the first parent of its merge commit
+// a029989. Not origin/main: once #27 is on main, origin/main would be compared with itself and B4 never "asked before".
+const BEFORE = "d1e1ba23288da935ac7ee5631ab77187131eba80";
+try {
+	execFileSync("git", ["-C", ROOT, "cat-file", "-e", `${BEFORE}^{commit}`], { stdio: "ignore" });
+} catch {
+	throw new Error(`ask-relax: commit ${BEFORE} (main before PR #27) is not in this clone (shallow clone? not fetched?); the before/after comparison needs it, so this test fails rather than skip. Fetch full history (git fetch --unshallow origin) and run again.`);
+}
+const OLD = `${T}/before-pr27`;
 mkdirSync(OLD);
-execFileSync("tar", ["-x", "-C", OLD], { input: execFileSync("git", ["-C", ROOT, "archive", "origin/main", "extensions", "packages/provenflow/src"], { maxBuffer: 1 << 28 }) });
+// through a file, not tar's stdin (bsdtar exits at end-of-archive while git archive may still write padding: EPIPE)
+execFileSync("git", ["-C", ROOT, "archive", "-o", `${T}/before-pr27.tar`, BEFORE, "extensions", "packages/provenflow/src"]);
+execFileSync("tar", ["-x", "-f", `${T}/before-pr27.tar`, "-C", OLD]);
 const load = async (dir) => ({ ...(await import(`${dir}/extensions/lib/rules.ts`)), ...(await import(`${dir}/extensions/lib/routine.ts`)) });
 const main = await load(OLD);
 const cur = await load(ROOT);
