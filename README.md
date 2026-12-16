@@ -131,6 +131,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
   "adminZones": [],
   "herdr": { "layout": null },
   "gate": { "reuseMinutes": 60 },
+  "owner": { "compactAtTokens": 80000 },
   "confirm": { "gateCmdsWithPlan": true, "autoStagingPr": true, "doubleConfirm": "prod" },
   "shellEnv": { "allow": [] },
   "sandbox": { "hubPorts": [], "denyRead": [] },
@@ -151,6 +152,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | `watchdog.stallMinutes` | `120` | 進行中（規劃、實作、驗證）的需求，看板這麼多分鐘沒變化，總管就跟你說可能卡住了。`null`：不檢查 | `PI_ATRIUM_STALL_MINUTES`（`none` 是不檢查） |
 | `watchdog.goneMinutes` | `10` | 進行中的需求，負責人或 worker 的終端不見了，而且看板這麼多分鐘沒變化，總管就跟你說（剛開的 worker 不會被誤報） | `PI_ATRIUM_GONE_MINUTES` |
 | `gate.reuseMinutes` | `60` | 需求的閘門和檢查在同一個 commit、同樣的指令、乾淨的工作目錄已經全過時，這麼多分鐘內再跑就沿用那次結果，不重跑（見〈閘門結果的沿用〉）。`null`：每次都重跑 | `PI_ATRIUM_GATE_REUSE_MINUTES`（`none` 是每次都重跑） |
+| `owner.compactAtTokens` | `80000` | 負責人跑完一輪、閒下來時，context 超過這麼多 token 就主動壓縮（compact）。需求的狀態都在看板和 REQ.md，壓縮後它會重讀，摘要只留那裡沒有的事（`extensions/owner-context.ts`，ledger 記成 `owner-compact`）。`null`：只用 pi 自己在 context 快滿時的壓縮 | `PI_ATRIUM_OWNER_COMPACT_TOKENS`（`none` 是不提早壓縮） |
 | `confirm.gateCmdsWithPlan` | `true` | 核准計畫時，專案閘門和需求檢查指令一起核准；之後內容沒變就不再問。`false`：每組指令第一次執行時才問（舊行為） | `PI_ATRIUM_GATE_CMDS_WITH_PLAN`（`true` / `false`） |
 | `confirm.autoStagingPr` | `true` | 計畫已核准時，流程最後一個 PR（prod）以外的 PR 直接開，不再問。`false`：每個 PR 都問（舊行為） | `PI_ATRIUM_AUTO_STAGING_PR`（`true` / `false`） |
 | `confirm.doubleConfirm` | `"prod"` | 「跟總管說了，還要再按確認視窗」只留在進 prod 的那一步。`"all"`：每個核准和驗證都再按一次（舊行為） | `PI_ATRIUM_DOUBLE_CONFIRM`（`prod` / `all`） |
@@ -352,7 +354,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 - 預設每個專案都要驗收。專案設定 `"verify": { "required": false }` 可以關掉，PR 說明會寫「這個專案沒有開驗收」。這個設定只讀主 checkout 的那份，分支裡改了不算。
 - `"verify": { "app": { "start": "bin/dev", "url": "http://localhost:3000" } }`：驗收員要怎麼啟動服務、開哪個網址。只開 `localhost` 或這裡設的網址。
-- 驗收員的模型是 `PI_VERIFY_MODEL`，沒設就依序用 `PI_REVIEW_MODEL`、`PI_OWNER_MODEL`。
+- 驗收員的模型是 `PI_VERIFY_MODEL`，沒設就依序用 `PI_WORKER_MODEL`、`PI_REVIEW_MODEL`、`PI_OWNER_MODEL`。驗收是照合約實際操作，用 worker 的模型就夠，不用負責人或 reviewer 的貴模型。
 - **測試被放寬會標出來**：被要求「讓檢查通過」的 agent，也可以靠刪測試、拿掉斷言、加 skip 讓它通過，閘門和驗收員看到的一樣是綠的。所以分支相對 base 刪掉測試檔、斷言變少或新加 skip / only 時，派驗收員和 reviewer 的任務訊息會寫「⚠ 測試可能被放寬」，要它們先看那部分；PR 說明多一段「測試變更」；這樣的分支開 staging PR 也一定跳確認視窗（`confirm.autoStagingPr` 不適用）。只是從 diff 數出來的提示，不是判定。worker 的規則也寫明不准這樣做。reviewer 先從 diff 自己判斷，最後才讀 worker 的 SUMMARY.md，當成要查證的說法。
 - **自動偵測 merge**：總管每一輪看門狗也看停在 merge 關卡（`wait`）的需求，用專案的 PR 平台（預設 `gh`）查它的 PR（`extensions/lib/merge-watch.ts`）。PR 已經 merge：關卡由總管完成，PR 記上 `merged`，不再算「等你驗證」；後面沒有關卡了，需求就直接標記完成，等它的需求會被通知可以繼續，負責人收到訊息去移除 worktree 和分支；後面還有關卡（例如 merge 後的 `hook`），就通知負責人接著做。PR 被關掉沒有 merge，告訴總管一次，由你決定。總管不會為了這件事問你任何東西：專案寫的流程或 PR 外掛還沒核准、需求的流程在建立後改過（要 `req_realign`）、需求卡住（`blocked`）、查不到 PR 狀態（記在 ledger 的 `merge-watch-error`），都先不動，照舊由負責人處理。同一個需求最多每 5 分鐘查一次（`PI_ATRIUM_MERGE_CHECK_MS`，毫秒）。
 - 看門狗也看驗收員：需求在驗收中、驗收員的終端不見了、而且還沒回報，就跟總管說（`verifier-gone`）。
@@ -443,15 +445,17 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 ## 角色
 
+**貴的模型只做判斷。** 負責人通常用最貴的模型，而且一個專案從頭到尾都是同一個 session，所以讀進來的每個檔案之後每一輪都要再付一次。分工是：負責人寫合約、看證據決定過不過、決定上線或殺掉、回答總管；讀程式碼和跑指令交給研究員，寫程式交給 worker（機械性的用 fast），逐條驗證交給驗收員，看 diff 交給 reviewer。研究員和驗收員沒設模型時用 worker 的模型，不會退回負責人的。負責人只讀這些 agent 交回來的報告（ANSWER.md、SUMMARY.md、VERIFY.md、REVIEW.md），報告都要求簡短、用檔案:行號指位置。它的 context 超過 `owner.compactAtTokens` 就會自動壓縮。reviewer 建議還是用強的模型：找出不明顯的 bug 是少數真正需要它的工作。
+
 | 角色 | 啟動 | 模型 | 可以做的事 |
 | --- | --- | --- | --- |
 | 總管 | `pi-dispatcher` | `PI_DISPATCHER_MODEL` | 讀所有專案（`read`、`grep`、`find`、`ls`）、啟動或交派負責人（`owner_dispatch`）、開無專案任務（`task_start`）、轉達（`agent_send`）、看有哪些 agent（`terminals`）、查看板和指標、記錄你確認的驗證（`req_verify`）和核准（`stage_approve`）、收下（`task_accept`）與殺掉（`req_kill`）。沒有 bash、edit、write：不改檔、不執行指令 |
 | 負責人 | `pi-owner`（總管啟動） | `PI_OWNER_MODEL` | 寫合約（`req_define`）、建 worktree（`req_worktree`）、在需求的 worktree 派 worker 和 reviewer（`worker_start`、`reviewer_start`）、開 PR（`open_pr`）、記錄做不到的事、提案記憶。沒有 bash、edit；讀檔用 `read`、`grep`、`find`、`ls`，只寫 `.pi-task/` |
 | worker | `pi-worker` | `PI_WORKER_MODEL` | 在需求的 worktree 實作並 commit，記憶唯讀。只在看板記錄的需求 worktree（`req/<id>` 分支）啟動，在主 checkout 或其他分支上拒絕啟動（reviewer 也一樣）。完成、卡住或提問用 `owner_report` 回報：送到需求現在的負責人（看板的 `owner`，送不到改 `owner-<專案>`，都送不到進 outbox 自動重送），負責人換人也收得到 |
-| fast worker | `pi-worker --fast` | `PI_FAST_MODEL` | 同上，用便宜模型 |
+| fast worker | `pi-worker --fast`（負責人用 `worker_start` 的 `tier=fast`） | `PI_FAST_MODEL` | 同上，用便宜模型。負責人依合約選：機械性的工作（文件、補測試、照既有模式的小改動）用 fast，其他用一般模型；沒寫 tier 時沿用這個需求上次的。fast worker 驗收連續 2 輪沒過，下一次 `worker_start` 自動換成一般模型；換模型時會先結束正在跑的 worker（`hc kill`），再用交接重開，worktree 的檔案和 commit 都還在（ledger 記成 `worker-tier-switch`）。看板記下目前的模型（`workerTier`） |
 | reviewer | `pi-reviewer` | `PI_REVIEW_MODEL` | 唯讀，只寫 `.pi-task/REVIEW.md` |
 | 驗收員 | `pi-verifier`（負責人用 `verifier_start` 啟動） | `PI_VERIFY_MODEL` | 不能改程式；跑閘門、實際操作每一條完成定義、用 `verify_report` 回報，只寫 `.pi-task/` 底下（VERIFY.md、截圖）。見〈驗收〉 |
-| 研究員 | `pi-researcher`（負責人用 `research_start` 啟動，終端 `q-<id>`） | `PI_RESEARCH_MODEL`（沒設用 `PI_OWNER_MODEL`） | 回答要跑指令才答得出來的專案問題。在專案的**主 checkout** 跑（看得到專案層的 skill 和 MCP），不開需求、不建 worktree；bash 只能讀（git 只讀、不用指令寫檔、不裝套件），只寫 `.pi-task/research/<id>/`，答案寫成 ANSWER.md，用 `research_report` 回報負責人 |
+| 研究員 | `pi-researcher`（負責人用 `research_start` 啟動，終端 `q-<id>`） | `PI_RESEARCH_MODEL`（沒設依序用 `PI_WORKER_MODEL`、`PI_OWNER_MODEL`） | 替負責人讀程式碼和跑指令：要讀很多檔案、找東西在哪、要跑指令才答得出來的專案問題，以及寫合約前的影響範圍報告（id 以 `-scope` 結尾）。負責人只讀它的 ANSWER.md，不自己掃程式碼。在專案的**主 checkout** 跑（看得到專案層的 skill 和 MCP），不開需求、不建 worktree；bash 只能讀（git 只讀、不用指令寫檔、不裝套件），只寫 `.pi-task/research/<id>/`，答案寫成 ANSWER.md，用 `research_report` 回報負責人 |
 | 助理 | `pi-assistant`（總管啟動） | `PI_ASSISTANT_MODEL` | 無專案任務：在任務資料夾裡讀寫、執行指令，交付 RESULT.md。不能碰專案的需求和 PR |
 | 管理員 | `pi-admin`（總管啟動，先經你確認） | `PI_ADMIN_MODEL` | 全域設定與 skills。每個寫入（附 diff）和每個非唯讀指令都要你核准，改之前自動備份 |
 
@@ -817,6 +821,8 @@ npm run lint:sh    # 需要 shellcheck
 | `flow-store` | 確認紀錄 `flow/` 的儲存層與 `confirmVia`：一致性、鎖、多行程同時寫入；非引擎模式照舊由視窗決定、不讀也不寫 `engine-decisions/`；引擎模式等 `flow/` 裡的回答，只認 `engine-decisions/` 的來源：來源是別的選擇、只有 ledger 的 `engine-decision`、別人寫的政策代答都不放行（`unverified-answer`）；`engine-decisions/` 是 0644、0755、多一個 hardlink、檔案或資料夾是 symlink 時不寫、不認任何來源，恢復後照常 |
 | `dispatcher-hands-off` | 總管只讀、只分派：工具清單沒有 bash、edit、write；專案需求用 `owner_dispatch` 開或送給負責人，非專案需求用 `task_start` 給助理；四種失敗（`not_in_herdr`、`unknown_project`、`name_conflict`、`start_failed`）各有原因；跑完專案主 checkout 的 HEAD 和 git status 不變 |
 | `agent-restart`（`node --test test/agent-restart.test.mjs`，自己帶暫存 HOME 和假的 hc） | 已結束的負責人、助理、管理員（先確認）、worker、驗收員和引擎分派的助理會清掉重開並交接（交接摘要的內容、沒有未完成需求時寫「沒有」）；還在跑的只送訊息；cwd 不對是 `name_conflict`（已結束的不清掉、還在跑的不送）；`spawn_pending` 不算結束；herdr 沒在跑是 `not_in_herdr`；`hc rm`、`hc run` 失敗是 `start_failed` 且只試一次；`agent_send` 說明已結束、不重開；ledger 有 `agent-restart` |
+| `worker-tier`（`node --test test/worker-tier.test.mjs`，自己帶暫存 HOME 和假的 hc） | `worker_start` 的 tier：fast 用 `pi-worker --fast`、standard 用 `pi-worker`；看板記下 `workerTier`，沒寫 tier 時沿用；fast 驗收連續 2 輪沒過自動換 standard；換 tier 時先 `hc kill` 正在跑的、再交接重開（已結束的直接重開）；`hc kill` 失敗時報錯、不啟動、tier 不變；ledger 有 `worker-tier-switch`；reviewer、驗收員不受影響 |
+| `owner-context`（`node --test test/owner-context.test.mjs`） | 負責人閒下來、context 超過 `owner.compactAtTokens` 時壓縮，帶負責人的摘要指示；同時只壓一次；別的角色、中斷的、忙碌中、有排隊訊息、低於門檻、設成 `null` 都不壓；ledger 有 `owner-compact`（成功和失敗）；設定檔和 `PI_ATRIUM_OWNER_COMPACT_TOKENS`（`none`）、錯的值報錯 |
 | `worktree-only` | 開發一定在需求的 worktree：負責人沒有 bash，`worker_start`、`reviewer_start` 的 cwd 取自看板；worker、reviewer 在主 checkout 或不對的分支上拒絕啟動；write、edit、bash 寫主 checkout 被擋（大小寫、symlink、`git -C`、`cd`），繞過 hook 的寫法被擋，舊規則照樣命中；pre-commit hook 擋 main 上的 commit、`PI_ATRIUM_ALLOW_MAIN_COMMIT=1` 可以過、既有的 hook 保留並照樣執行、`core.hooksPath` 不裝；端到端：變更只在 `req/<id>`，main 的 HEAD 和工作目錄不變；引擎模式記下沙箱外建好的 worktree |
 | `routine` | worktree 裡的日常動作不問：`rm -r` 在 worktree 裡、`RAILS_ENV=test` 的 `db:` 任務、`curl` 打本機或 compose 服務、docker 的 `--env-file .env` 直接放行（ledger 記 `auto-allowed`、`by: "context"`）；超出的寫法（`rm -rf .`、`..`、指向外面的連結、`cd`、沒寫環境、`DATABASE_URL`、SQL、外部網址、`--resolve`、proxy、`cat .env`…）照舊問；主 checkout 沒有這個放行；`allowCommands` 的比對（`*` 蓋不到接在後面的指令）、要先核准整份清單、改了再問、蓋不掉 `git push`；全域的 `allowCommands`（`atrium.json`）：蓋不掉機密檔和專案清單蓋不掉的、預設清單每條都有理由、都會被問、沒有 `*`，沒核准時照舊擋、核准後放行並記 `by: "global-allow"`、清單改了再問；`req_worktree` 依 `worktreeFiles` 複製 `.env`、連結 `node_modules`，不放追蹤中的檔案、連到主 checkout 外的檔案、已經有的檔案 |
 | `bypass-fix` | 讓規則看錯指令的寫法照問或擋下：`rm -r` 目標的 brace expansion（`.pi-task/tmp/{..,a}/{..,a}/y`）和以 `.` 開頭的萬用字元、註解裡的引號（`grep foo f #'⏎rm -rf ~⏎#'`）、here-document、`$'…'`、反斜線換行、extglob 都不再被當成 worktree 裡的日常動作；`"rm" -rf`、`{rm,-rf,~}`、`rm ~ -rf`、`$'\x72m' -rf` 會問；`\r`、NBSP 直接擋（`odd-blank`）而不是無限遞迴；`allowCommands` 的 `*` 蓋不到 `#`、引號、反斜線、大括號；跟 `git archive origin/main` 的舊版逐條比較，沒有任何指令變成少問 |

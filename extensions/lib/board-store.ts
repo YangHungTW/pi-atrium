@@ -20,6 +20,7 @@ import { openAsks } from "./ask-view.ts";
 import { config } from "./config.ts";
 import type { PlanApproval, PlanReview } from "./confirm-policy.ts";
 import type { Acceptance } from "./acceptance.ts";
+import type { WorkerTier } from "./worker-tier.ts";
 import { appendEvents, type NewEvent } from "./events.ts";
 import { STATUS_LABEL, say } from "./flow-text.ts";
 
@@ -53,6 +54,8 @@ export interface Requirement extends CoreRequirement {
 	acceptanceFails?: number;
 	/** When verifier_start last started or messaged the verifier (for the watch). */
 	verifyStarted?: string;
+	/** The model tier worker_start last started the worker on (lib/worker-tier.ts). */
+	workerTier?: WorkerTier;
 }
 
 function reqFile(project: string, id: string): string {

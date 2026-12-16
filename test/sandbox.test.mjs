@@ -550,6 +550,20 @@ if (PART === "rest") {
 	const fromEnvFile = launch("pi-worker", ["--fast", "hi"], { PI_WORKER_MODEL: "w", PI_FAST_MODEL: "f" });
 	check("啟動腳本：atrium.env 寫 PI_ATRIUM_ENGINE=1 不算引擎模式，pi-worker --fast 的參數照舊", fromEnvFile.status === 0 && args(fromEnvFile) === `--model f --session-dir ${X}/data/sessions hi` && fromEnvFile.stdout.includes("OUTSIDE"), show(fromEnvFile));
 	writeFileSync(`${X}/atrium.env`, "export PI_ATRIUM_PROVIDER=''\n");
+	// researcher and verifier: their own model, else the worker's, never first the owner's (the owner hands reading down to save its cost)
+	const MODELS = { PI_RESEARCH_MODEL: "", PI_VERIFY_MODEL: "", PI_WORKER_MODEL: "", PI_REVIEW_MODEL: "", PI_OWNER_MODEL: "", PI_LEAD_MODEL: "" };
+	for (const [bin, env, model] of [
+		["pi-researcher", { PI_RESEARCH_MODEL: "r", PI_WORKER_MODEL: "w", PI_OWNER_MODEL: "o" }, "r"],
+		["pi-researcher", { PI_WORKER_MODEL: "w", PI_OWNER_MODEL: "o" }, "w"],
+		["pi-researcher", { PI_OWNER_MODEL: "o" }, "o"],
+		["pi-verifier", { PI_VERIFY_MODEL: "v", PI_WORKER_MODEL: "w", PI_REVIEW_MODEL: "rv" }, "v"],
+		["pi-verifier", { PI_WORKER_MODEL: "w", PI_REVIEW_MODEL: "rv", PI_OWNER_MODEL: "o" }, "w"],
+		["pi-verifier", { PI_REVIEW_MODEL: "rv", PI_OWNER_MODEL: "o" }, "rv"],
+		["pi-verifier", { PI_OWNER_MODEL: "o" }, "o"],
+	]) {
+		const got = launch(bin, ["hi"], { ...MODELS, ...env });
+		check(`啟動腳本：${bin}（${Object.keys(env).join("、")}）用 ${model}`, got.status === 0 && args(got) === `--model ${model} --session-dir ${X}/data/sessions hi`, show(got));
+	}
 
 	const SCHEMA = JSON.parse(readFileSync(join(REPO, "docs/engine.schema.json"), "utf8"));
 	const { Check } = await import("typebox/schema");

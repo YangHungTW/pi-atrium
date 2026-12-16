@@ -9,4 +9,5 @@ while [ -L "$self" ]; do
 done
 . "$(cd "$(dirname "$self")" && pwd)/pi-atrium-env.sh"
 export PI_ATRIUM_ROLE=verifier
-run_pi "${PI_VERIFY_MODEL:-${PI_REVIEW_MODEL:-${PI_OWNER_MODEL:-${PI_LEAD_MODEL:-}}}}" "$@"
+# Acceptance runs things and compares with the contract: the worker's model, not the owner's or the reviewer's.
+run_pi "${PI_VERIFY_MODEL:-${PI_WORKER_MODEL:-${PI_REVIEW_MODEL:-${PI_OWNER_MODEL:-${PI_LEAD_MODEL:-}}}}}" "$@"
