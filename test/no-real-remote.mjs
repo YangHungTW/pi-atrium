@@ -105,7 +105,22 @@ export function isSessionShell(name, opts) {
 
 // a test file, or a pi CLI (run by a test): a session here needs pi-atrium in the test HOME (its permission gate)
 const entry = process.argv[1] ?? "";
-const checked = entry.endsWith(".test.mjs") || /pi-coding-agent[\\/](dist|src)[\\/]cli\.(js|ts)$/.test(real(entry));
+/** The pi CLI's files (package.json's bin, e.g. dist/bundle/cli.js, and dist/cli.js), as path endings; undefined when not known. */
+function piCliEnds() {
+	try {
+		for (let dir = dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))); dir !== dirname(dir); dir = dirname(dir)) {
+			if (!existsSync(join(dir, "package.json"))) continue;
+			const { name, bin } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+			const files = typeof bin === "string" ? [bin] : Object.values(bin ?? {});
+			if (name !== "@earendil-works/pi-coding-agent" || !files.length) return undefined;
+			return [...files, "dist/cli.js", "src/cli.ts"].map((f) => join("pi-coding-agent", f));
+		}
+	} catch {}
+	return undefined;
+}
+const CLI_ENDS = piCliEnds();
+// not known which file is pi's CLI: every process is checked
+const checked = entry.endsWith(".test.mjs") || !CLI_ENDS || CLI_ENDS.some((end) => real(entry).endsWith(sep + end));
 /** Why a pi session may not work in `cwd` in this process, or undefined. */
 function sessionProblem(cwd) {
 	if (checked) {

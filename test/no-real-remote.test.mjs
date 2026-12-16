@@ -218,7 +218,10 @@ for (const [what, env, ok] of [["the test HOME without pi-atrium: stops, says wh
 	check(`a session made in a helper, ${what}`, ok ? r.code === 0 && existsSync(mark) : r.code === 1 && r.out.includes("沒有安裝 pi-atrium") && !existsSync(mark), show(r));
 }
 // a pi CLI a test starts (the guard in NODE_OPTIONS, as the test hands on): its session's commands
-const CLI = join(dirname(fileURLToPath(PI)), "cli.js");
+// the real `pi`: node_modules/.bin/pi, the file package.json's bin names (dist/bundle/cli.js)
+const CLI = realpathSync(join(ROOT, "node_modules/.bin/pi"));
+const PI_DIR = dirname(dirname(fileURLToPath(PI)));
+check("the pi CLI tested is the file package.json's bin names", CLI === realpathSync(join(PI_DIR, JSON.parse(readFileSync(join(PI_DIR, "package.json"), "utf8")).bin.pi)), CLI);
 writeFileSync(
 	`${B}/faux-ext.mjs`,
 	`import { fauxAssistantMessage, fauxProvider, fauxToolCall } from ${show(PI_AI)};
