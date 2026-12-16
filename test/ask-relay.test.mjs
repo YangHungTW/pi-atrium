@@ -3,6 +3,7 @@
 // The asking agents are real askPermission calls in this process, each waiting on its dialog; `hc` is a fake
 // (get, read, keys) that draws each dialog as pi does (a list, Yes then No, wrapped at the pane's width) and
 // answers it on `enter`, as pi would. Nothing here reaches a real herdr.
+import "./no-real-remote.mjs"; // first: git and pi sessions kept to the test folders and local remotes
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

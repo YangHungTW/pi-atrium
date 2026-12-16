@@ -4,6 +4,7 @@
 // decides (engine mode: or an answer with a source in engine-decisions); an answer written into the store
 // without one decides nothing. No UI, or no store: as before.
 // The gate runs in child processes (as test/engine-guard.test.mjs): one pi each, with its own pid.
+import "./no-real-remote.mjs"; // first: git and pi sessions kept to the test folders and local remotes
 import { execSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -1,6 +1,7 @@
 // A gate result is evidence of one commit and one set of commands (lib/gate-core.ts): a requirement's recorded
 // full pass is used again only while nothing it is evidence of has changed; anything else runs for real.
 // runGate itself, with real git and real commands (each run appends a line to a counter file).
+import "./no-real-remote.mjs"; // first: git and pi sessions kept to the test folders and local remotes
 import { execSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 

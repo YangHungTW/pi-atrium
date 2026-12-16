@@ -1,6 +1,7 @@
 // The role prompt and project memory are system prompt sections, not a returned (forced) prompt:
 // a forced prompt made pi drop every other section, so agents (Atrium's pi colleagues among them,
 // which run as "solo" with an office MCP server added by `-e`) did not know their MCP tools.
+import "./no-real-remote.mjs"; // first: git and pi sessions kept to the test folders and local remotes
 import { execSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
