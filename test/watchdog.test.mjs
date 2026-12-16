@@ -1,5 +1,6 @@
 // Every result reaches the dispatcher: reports that could not be sent are kept (lib/outbox.ts) and taken by the
 // dispatcher, and the watch (lib/watchdog.ts) reports owners or workers that are gone and work that stalled.
+import "./no-real-remote.mjs";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

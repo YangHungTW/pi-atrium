@@ -2,7 +2,7 @@
 // test/run.sh) had no permission gate (the test HOME had no install), its folder was no repo (req_worktree had
 // failed), and the `git push origin HEAD` it scripts found the checkout above it and pushed to GitHub.
 //
-// Loaded by every test that runs git or a pi session (imported first thing, or through exec-ready.mjs) and by
+// Loaded by every test file (imported first thing, or through exec-ready.mjs) and by
 // every node process test/run.sh starts (NODE_OPTIONS), so one test file run with plain node is guarded too:
 // - git uses local paths and file:// (GIT_ALLOW_PROTOCOL; for a process that gets no environment from here,
 //   protocol.allow in the test HOME's .gitconfig): https and the rest fail before any connection. ssh (also
@@ -10,11 +10,13 @@
 //   (sandbox.test.mjs's GIT_SSH attack). A push to a bare repo a test made goes through.
 // - git looks for a repo no higher than the folders holding PIKIT_TEST_TMP and PIKIT_TEST_HOME
 //   (GIT_CEILING_DIRECTORIES), so a test folder that is no repo never finds the checkout around it.
-// - every child process gets both, also one started with an environment of its own: the bash tool hands on only
-//   the variables on its list (extensions/lib/shell-env.ts), so child_process is wrapped here.
+// - every child process gets both, also one started with an environment of its own (GIT_DIR / GIT_WORK_TREE
+//   taken out of it): the bash tool hands on only the variables on its list (extensions/lib/shell-env.ts), so
+//   child_process is wrapped here.
 // - a test file stops before it starts when PIKIT_TEST_HOME / PIKIT_TEST_TMP are missing, relative or hold the
-//   real home; one that runs pi sessions also when pi-atrium is not installed in the test HOME, and when a
-//   session's folder is missing or outside PIKIT_TEST_TMP (also checked for each command a session's tool runs).
+//   real home; when it makes a pi session (itself or in a helper), also when pi-atrium is not installed in the
+//   test HOME or the session's folder is missing or outside PIKIT_TEST_TMP. Both are checked again for each
+//   command a session's shell runs, there and in a pi CLI a test starts.
 // test/no-real-remote.test.mjs tests all of it.
 import childProcess from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
@@ -78,7 +80,7 @@ const CEILINGS = areaProblem() ? [] : [env.PIKIT_TEST_TMP, env.PIKIT_TEST_HOME].
 // ssh goes through no-real-remote-ssh, which runs only a test's own fake ssh (a GIT_SSH program in PIKIT_TEST_TMP)
 const SSH = { GIT_SSH_COMMAND: join(dirname(SELF), "no-real-remote-ssh"), ...(areaProblem() ? {} : { PIKIT_TEST_SSH_DIR: real(env.PIKIT_TEST_TMP) }) };
 /** `e` with git kept to local remotes and below the test folders. */
-export function guarded(e) {
+export function guarded({ GIT_DIR: _dir, GIT_WORK_TREE: _tree, ...e }) {
 	const have = (e.GIT_CEILING_DIRECTORIES ?? "").split(":").filter(Boolean);
 	const ceilings = [...have, ...CEILINGS.filter((c) => !have.includes(c))];
 	return { ...e, GIT_ALLOW_PROTOCOL: "file:ssh", ...SSH, ...(ceilings.length ? { GIT_CEILING_DIRECTORIES: ceilings.join(":") } : {}) };
@@ -101,6 +103,33 @@ export function isSessionShell(name, opts) {
 	return /pi-coding-agent[\\/](dist|src)[\\/]core[\\/]tools[\\/]bash\.(js|ts)/.test(stack);
 }
 
+// a test file, or a pi CLI (run by a test): a session here needs pi-atrium in the test HOME (its permission gate)
+const entry = process.argv[1] ?? "";
+/** The pi CLI's files (package.json's bin, e.g. dist/bundle/cli.js, and dist/cli.js), as path endings; undefined when not known. */
+function piCliEnds() {
+	try {
+		for (let dir = dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))); dir !== dirname(dir); dir = dirname(dir)) {
+			if (!existsSync(join(dir, "package.json"))) continue;
+			const { name, bin } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+			const files = typeof bin === "string" ? [bin] : Object.values(bin ?? {});
+			if (name !== "@earendil-works/pi-coding-agent" || !files.length) return undefined;
+			return [...files, "dist/cli.js", "src/cli.ts"].map((f) => join("pi-coding-agent", f));
+		}
+	} catch {}
+	return undefined;
+}
+const CLI_ENDS = piCliEnds();
+// not known which file is pi's CLI: every process is checked
+const checked = entry.endsWith(".test.mjs") || !CLI_ENDS || CLI_ENDS.some((end) => real(entry).endsWith(sep + end));
+/** Why a pi session may not work in `cwd` in this process, or undefined. */
+function sessionProblem(cwd) {
+	if (checked) {
+		const why = areaProblem() ?? installProblem(env.PIKIT_TEST_HOME);
+		if (why) return why;
+	}
+	return cwdProblem(cwd);
+}
+
 if (!childProcess.__noRealRemote) {
 	// inherited from a git hook, they would make git skip the ceiling
 	delete env.GIT_DIR;
@@ -115,7 +144,7 @@ if (!childProcess.__noRealRemote) {
 			const i = args.findIndex((a, n) => n > 0 && a && typeof a === "object" && !Array.isArray(a));
 			if (i > 0 && args[i].env) args[i] = { ...args[i], env: guarded(args[i].env) };
 			if (isSessionShell(name, i > 0 ? args[i] : undefined)) {
-				const why = cwdProblem(String((i > 0 && args[i].cwd) || process.cwd()));
+				const why = sessionProblem(String((i > 0 && args[i].cwd) || process.cwd()));
 				if (why) stop(why);
 			}
 			return fn.apply(this, args);
@@ -126,7 +155,6 @@ if (!childProcess.__noRealRemote) {
 }
 
 // a test file run on its own: stop before it starts when the test folders are not right
-const entry = process.argv[1] ?? "";
 if (entry.endsWith(".test.mjs")) {
 	const why = areaProblem();
 	if (why) stop(why);
@@ -136,16 +164,12 @@ if (entry.endsWith(".test.mjs")) {
 	if (!existsSync(gitconfig) || !readFileSync(gitconfig, "utf8").includes("allow = never")) {
 		appendFileSync(gitconfig, '[protocol]\n\tallow = never\n[protocol "file"]\n\tallow = always\n');
 	}
-	if (/\bcreateAgentSession\s*\(/.test(readFileSync(entry, "utf8"))) {
-		const missing = installProblem(env.PIKIT_TEST_HOME);
-		if (missing) stop(missing);
-		// a session's folder is checked when it is made (pi makes its settings for that folder first)
-		const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
-		const create = SettingsManager.create;
-		SettingsManager.create = function (cwd, ...rest) {
-			const bad = cwdProblem(resolve(cwd));
-			if (bad) stop(bad);
-			return create.call(this, cwd, ...rest);
-		};
-	}
+	// a session is checked when it is made, wherever the call is written (pi makes its settings for its folder first)
+	const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
+	const create = SettingsManager.create;
+	SettingsManager.create = function (cwd, ...rest) {
+		const bad = sessionProblem(resolve(cwd ?? process.cwd()));
+		if (bad) stop(bad);
+		return create.call(this, cwd, ...rest);
+	};
 }

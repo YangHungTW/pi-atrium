@@ -3,6 +3,7 @@
 // Every PI_ATRIUM_* path is pointed at a sentinel under /tmp, run.sh runs up to the end of its install
 // (PIKIT_STOP_AFTER_INSTALL=1), and not one sentinel may be created or written: the install went into the
 // test HOME only. Without the clearing in run.sh this fails (its guard stops before the install, exit 1).
+import "./no-real-remote.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
