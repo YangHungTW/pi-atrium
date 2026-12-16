@@ -49,7 +49,7 @@ if [ -n "$pi_bin" ]; then
 else
   echo "找不到 pi，沒有取消 pi package 的註冊：之後在有 pi 的地方執行 pi remove $ATRIUM_HOME" >&2
 fi
-for b in pi-dispatcher pi-owner pi-lead pi-worker pi-reviewer pi-verifier pi-assistant pi-admin pi-atrium; do
+for b in pi-dispatcher pi-owner pi-lead pi-worker pi-reviewer pi-verifier pi-researcher pi-assistant pi-admin pi-atrium; do
   [ -L "$BIN_DIR/$b" ] && rm -f "$BIN_DIR/$b"
 done
 for t in pi-owner pi-worker pi-worker-fast pi-reviewer pi-verifier pi-assistant pi-admin; do

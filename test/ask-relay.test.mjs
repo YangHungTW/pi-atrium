@@ -161,7 +161,7 @@ a4.resolve(false);
 await a4.done;
 
 // 7. a slash command of the dispatcher only, and no tool anywhere (R1, R7) ---------------------------------------------
-const TOOLS = "projects_list board req_update owner_reply req_define req_worktree open_pr req_verify req_kill stage_done req_realign stage_approve owner_dispatch agent_send worker_start reviewer_start verifier_start terminals run_gate impossible memory_read memory_propose metrics bash task_start task_update task_accept verify_report owner_report".split(" ");
+const TOOLS = "projects_list board req_update owner_reply req_define req_worktree open_pr req_verify req_kill stage_done req_realign stage_approve owner_dispatch agent_send worker_start reviewer_start verifier_start terminals run_gate impossible memory_read memory_propose metrics bash task_start task_update task_accept verify_report owner_report research_start research_report".split(" ");
 /** Every extension loaded as pi loads them (extensions/*.ts), in one pi with this environment: what it registered. */
 function registered(env) {
 	const res = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module"], {
@@ -177,7 +177,7 @@ process.exit(0);`,
 	if (res.status !== 0) throw new Error(res.stderr);
 	return JSON.parse(res.stdout.trim().split("\n").at(-1));
 }
-const ROLES = ["dispatcher", "owner", "worker", "reviewer", "verifier", "assistant", "admin", "solo"];
+const ROLES = ["dispatcher", "owner", "worker", "reviewer", "verifier", "researcher", "assistant", "admin", "solo"];
 const by = Object.fromEntries(ROLES.map((r) => [r, registered({ PI_ATRIUM_ROLE: r })]));
 check("/asks is a command of the dispatcher", by.dispatcher.commands.includes("asks"), show(by.dispatcher.commands));
 check("no other role has it", ROLES.slice(1).every((r) => !by[r].commands.includes("asks") && by[r].commands.includes("status")), show(by));

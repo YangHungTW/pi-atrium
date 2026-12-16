@@ -7,6 +7,8 @@
  *   worker_start(id, brief?)          (owner) the requirement's worker, in its worktree as the board has it
  *   reviewer_start(id, brief?)        (owner) its reviewer, there too
  *   verifier_start(id, brief?)        (owner) its verifier (acceptance, lib/acceptance.ts), there too
+ *   research_start(id, question)      (owner) a researcher (lib/research.ts) in the project's main checkout: a question
+ *                                      that needs commands run, with no requirement and no worktree
  *
  * Every hc call is waited for, so a failure comes back as an error naming its cause (not in herdr / hc not
  * running, no such project, the name taken by something else, the start failed), never as a reason for the
@@ -22,13 +24,14 @@ import { loadProject } from "./lib/project.ts";
 import { projectPath } from "./lib/dispatch.ts";
 import { checkoutOf } from "./lib/main-checkout.ts";
 import { testChangesIn, testNote } from "./lib/test-changes.ts";
-import { type Agent, endedText, finished, hcError, look, ownerHandoff, sendOrStart, StartError, unreachable, worktreeHandoff } from "./lib/restart.ts";
+import { type Agent, endedText, finished, hcError, look, ownerHandoff, researchHandoff, sendOrStart, StartError, unreachable, worktreeHandoff } from "./lib/restart.ts";
+import { researchDir } from "./lib/research.ts";
 
 /** Why a dispatch did not happen. */
 export type DispatchFailure = "not_in_herdr" | "unknown_project" | "name_conflict" | "start_failed";
 
-/** Who each role may message: the dispatcher owners, task assistants and the admin; the owner its workers, reviewers and verifiers. */
-const SEND_TO: Record<string, RegExp> = { dispatcher: /^(owner|a|admin)-/, owner: /^(w|r|v)-/ };
+/** Who each role may message: the dispatcher owners, task assistants and the admin; the owner its workers, reviewers, verifiers and researchers. */
+const SEND_TO: Record<string, RegExp> = { dispatcher: /^(owner|a|admin)-/, owner: /^(w|r|v|q)-/ };
 
 class Failed extends Error {
 	constructor(kind: DispatchFailure, message: string) {
@@ -169,6 +172,42 @@ export default function dispatchTools(pi: ExtensionAPI) {
 			throw e;
 		}
 	}
+
+	pi.registerTool({
+		name: "research_start",
+		label: "Research start",
+		description:
+			"Start a researcher (q-<id>) in this project's main checkout for a question that needs commands run to answer (counting, running a script, git history, trying the tests), when reading the code yourself is not enough. No requirement, no worktree: it changes nothing in the project, writes only its notes under .pi-task/research/<id>/, and answers you with research_report. When it already runs, the question is sent to it. Not for changing code: that is a requirement (req_worktree, worker_start).",
+		parameters: Type.Object({
+			id: Type.String({ description: "YYYYMMDD-short-english, e.g. 20261216-ask-counts" }),
+			question: Type.String({ description: "The question in full: what to find out, the background, where the data is, what the answer should contain" }),
+		}),
+		async execute(_id, p, _signal, _onUpdate, ctx) {
+			const id = slug(p.id);
+			const question = p.question.trim();
+			if (!id) throw new Error("id 是空的：用 YYYYMMDD-簡短英文。");
+			if (!question) throw new Error("問題是空的。");
+			const here = checkoutOf(ctx.cwd);
+			const main = here?.mainTop ?? here?.top;
+			if (!main) throw new Error(`${ctx.cwd} 不是 git repo：研究員只在專案的主 checkout 裡啟動。`);
+			const project = slug(basename(main));
+			const dir = researchDir(main, id);
+			const name = agentName(`q-${id}`);
+			const task = `研究 ${project}/${id}，負責人的問題：\n\n${question}\n\n筆記和要跑的腳本用 write 寫進 ${dir}/；研究完把答案寫成 ${dir}/ANSWER.md，用 research_report（id=${id}，kind=done）回報負責人。`;
+			const record = (ok: boolean, extra: Record<string, unknown>) => appendLedger({ type: "dispatch", by: getRole(), project, research: id, to: name, ok, ...extra });
+			try {
+				if (!process.env.HC_TERMINAL_ID) throw notInHerdr("沒有 HC_TERMINAL_ID");
+				const got = await reach({ name, cwd: main, message: task, send: question, run: (m) => ["run", "--bg", "--name", name, "--cwd", main, "env", `PI_ATRIUM_RESEARCH_ID=${id}`, "pi-researcher", m], handoff: researchHandoff(name, dir) });
+				record(true, { action: got.action, cwd: main });
+				if (got.action === "sent") return text(`${name} 已經在 ${main} 跑，已把問題送給它。`);
+				if (got.action === "restarted") return text(`${name} 之前已經結束（${endedText(got.prev!)}）：已清掉舊的，在主 checkout ${main} 重新啟動，交接已附在任務前面。它會用 research_report 回報。`);
+				return text(`已在主 checkout ${main} 啟動研究員 ${name}（沒有需求、沒有 worktree）。它會用 research_report 回報，答案在 ${dir}/ANSWER.md。`);
+			} catch (e) {
+				if (e instanceof Failed) record(false, { error: e.message.split("\n")[0] });
+				throw e;
+			}
+		},
+	});
 
 	/** When the verifier was last given the requirement: the watch (lib/watchdog.ts) looks for a report after it. */
 	function markVerifyStarted(project: string, id: string) {

@@ -20,6 +20,7 @@ const ROLES = [
 	["w-", "worker"],
 	["r-", "reviewer"],
 	["v-", "verifier"],
+	["q-", "researcher"],
 	["a-", "assistant"],
 ];
 

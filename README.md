@@ -96,7 +96,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | pi-atrium 本體 | `~/.pi/atrium/`（註冊為 pi package） |
 | 模型來源、模型 | `~/.pi/atrium.env` |
 | 其他設定（背壓、資料夾、herdr layout、確認次數） | `~/.pi/atrium.json`（`PI_ATRIUM_CONFIG` 可改），見〈設定檔〉 |
-| 啟動指令 | `~/.local/bin/pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer`、`pi-verifier`、`pi-assistant`、`pi-admin` |
+| 啟動指令 | `~/.local/bin/pi-dispatcher`、`pi-owner`、`pi-worker`、`pi-reviewer`、`pi-verifier`、`pi-researcher`、`pi-assistant`、`pi-admin` |
 | 引擎介面（給 atrium 等前端讀狀態） | `~/.local/bin/pi-atrium`，見 [docs/engine-protocol.md](docs/engine-protocol.md) |
 | herdr templates | `~/.config/herdr-core/templates/pi-owner.md`、`pi-worker*.md`、`pi-reviewer.md`、`pi-verifier.md`、`pi-assistant.md`、`pi-admin.md` |
 | 需求看板 | `~/.pi/board/<專案>/<需求 id>.json` |
@@ -451,6 +451,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | fast worker | `pi-worker --fast` | `PI_FAST_MODEL` | 同上，用便宜模型 |
 | reviewer | `pi-reviewer` | `PI_REVIEW_MODEL` | 唯讀，只寫 `.pi-task/REVIEW.md` |
 | 驗收員 | `pi-verifier`（負責人用 `verifier_start` 啟動） | `PI_VERIFY_MODEL` | 不能改程式；跑閘門、實際操作每一條完成定義、用 `verify_report` 回報，只寫 `.pi-task/` 底下（VERIFY.md、截圖）。見〈驗收〉 |
+| 研究員 | `pi-researcher`（負責人用 `research_start` 啟動，終端 `q-<id>`） | `PI_RESEARCH_MODEL`（沒設用 `PI_OWNER_MODEL`） | 回答要跑指令才答得出來的專案問題。在專案的**主 checkout** 跑（看得到專案層的 skill 和 MCP），不開需求、不建 worktree；bash 只能讀（git 只讀、不用指令寫檔、不裝套件），只寫 `.pi-task/research/<id>/`，答案寫成 ANSWER.md，用 `research_report` 回報負責人 |
 | 助理 | `pi-assistant`（總管啟動） | `PI_ASSISTANT_MODEL` | 無專案任務：在任務資料夾裡讀寫、執行指令，交付 RESULT.md。不能碰專案的需求和 PR |
 | 管理員 | `pi-admin`（總管啟動，先經你確認） | `PI_ADMIN_MODEL` | 全域設定與 skills。每個寫入（附 diff）和每個非唯讀指令都要你核准，改之前自動備份 |
 
@@ -765,7 +766,7 @@ jq -r 'select(.type=="gate") | "\(.decision) \(.rule)"' ~/.pi/ledger/*.jsonl | s
 extensions/   permission-gate、roles、board（看板、合約、PR、驗證、殺掉）、tasks（無專案任務）、admin（管理員的確認閘）、gate、metrics、impossible、memory、ledger；lib/ 是共用程式
 roles/        總管、負責人、worker、reviewer、驗收員、助理、管理員的系統提示
 herdr-templates/  負責人、worker、reviewer、驗收員、助理、管理員的 herdr template
-bin/          pi-dispatcher、pi-owner、pi-worker、pi-reviewer、pi-verifier、pi-assistant、pi-admin；pi-atrium（引擎介面）
+bin/          pi-dispatcher、pi-owner、pi-worker、pi-reviewer、pi-verifier、pi-researcher、pi-assistant、pi-admin；pi-atrium（引擎介面）
 skills/       安裝時裝進 ~/.agents/skills 的開發用 skill（scripts/install-skills.mjs 負責裝和移除）
 tools/webwright/  webwright 瀏覽器的套件清單（雜湊鎖住）
 docs/         引擎介面的說明與 JSON Schema
