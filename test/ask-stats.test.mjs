@@ -1,6 +1,6 @@
 // scripts/ask-stats.mjs: a made-up ledger in, the expected numbers out. The commands in it are strings the script
-// reads again with the rules; nothing runs them (no git either: the guard is there because the scan of
-// test/no-real-remote.test.mjs sees git in the strings). HOME is a throwaway folder. Run on its own (node --test, no
+// reads again with the rules; nothing runs them, no git either (the guard is there as in every test file).
+// HOME is a throwaway folder. Run on its own (node --test, no
 // PIKIT_TEST_*) it makes a throwaway area of its own, as no-real-remote.test.mjs does.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
