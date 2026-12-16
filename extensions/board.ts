@@ -81,7 +81,7 @@ import { approveFlow, blockedBy, completeStage, flowApproved, isStageDone, point
 import { flowMismatch, realign } from "./lib/flow.ts";
 import { type LoadedProject, loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
 import { callProvider, type ProviderSetting, resolveProvider } from "./lib/providers.ts";
-import { BASH_RULES } from "./lib/rules.ts";
+import { BASH_RULES, ODD_BLANK } from "./lib/rules.ts";
 import { describeShared, shareIgnoredFiles } from "./lib/worktree-files.ts";
 
 /**
@@ -900,6 +900,8 @@ export default function board(pi: ExtensionAPI) {
 				note = "PR 已 merge";
 			} else if (stage.type === "hook") {
 				const run = stage.run!;
+				// as before (the rules' reading overflowed on these): not run, now with the reason
+				if (ODD_BLANK.test(run)) return text("關卡指令裡有 \\r、NBSP 這類 bash 不當空白的字元，不執行。請使用者改掉流程設定裡的指令。");
 				const risky = BASH_RULES.filter((rule) => rule.pattern.test(run)).map((rule) => rule.label);
 				if (risky.length) {
 					const { ok, shown } = await confirmReq(ctx, "run_hook", r, `流程要執行有風險的指令`, `${r.project} / ${r.id}\n$ ${run}\n\n${risky.map((x) => `⚠ ${x}`).join("\n")}`);
