@@ -8,8 +8,8 @@
 // Only the processes this test started are looked at and signalled: run.sh in a group of its own (detached).
 import "./no-real-remote.mjs";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -58,8 +58,11 @@ async function start(name, wrap) {
 	// the event: both lanes say their processes run (a file each), or run.sh ends early
 	let ended = false;
 	exited.then(() => (ended = true));
-	while (!ended && (!existsSync(ready) || readdirSync(ready).length < 2)) await sleep(50);
-	return { p, exited, out: () => out, ended };
+	const files = () => (existsSync(ready) ? readdirSync(ready).filter((f) => !f.endsWith(".part")) : []);
+	while (!ended && files().length < 2) await sleep(50);
+	// the work folder this run.sh made: each lane names the PIKIT_TEST_TMP it got ($WORK/tmp)
+	const works = new Set(files().map((f) => dirname(readFileSync(`${ready}/${f}`, "utf8"))));
+	return { p, exited, out: () => out, ended, works };
 }
 function stillThere(before) {
 	return table().filter((p) => before.pids.has(p.pid) || before.pgids.has(p.pgid));
@@ -77,13 +80,13 @@ async function gone(left, ms) {
 /** The lanes' processes (their groups, not run.sh's own): the children, the shells ignoring TERM, the sleeps. */
 const laneProcs = (before, runPgid) => () => stillThere(before).filter((p) => p.pgid !== runPgid);
 
-/** run.sh's work folders (.test-work-*) in the checkout: the outer run's own is there too. */
-const works = () => new Set(readdirSync(ROOT).filter((f) => f.startsWith(".test-work-")));
-
 // 1. TERM to run.sh
+// Its work folder is the one its lanes name, not "any new .test-work-* in the checkout": a test in another lane
+// (env-isolation) runs a run.sh of its own in the same checkout, whose folder may come and go meanwhile.
 {
-	const had = works();
 	const r = await start("term");
+	const [work] = r.works;
+	const workThere = r.works.size === 1 && existsSync(work) && realpathSync(dirname(work)) === realpathSync(ROOT) && basename(work).startsWith(".test-work-");
 	const before = tree(r.p.pid);
 	const lanes = [...before.pgids].filter((g) => g !== r.p.pid);
 	const ignoring = before.procs.filter((p) => p.cmd.startsWith("/bin/sh -c trap '' TERM"));
@@ -97,8 +100,7 @@ const works = () => new Set(readdirSync(ROOT).filter((f) => f.startsWith(".test-
 		JSON.stringify({ lanes, ignoring: ignoring.length, size: before.pids.size, lanesGone, out: r.out().slice(-500) }),
 	);
 	check("TERM to run.sh: then nothing of it is left at all, its own group included", all.ms !== undefined, JSON.stringify({ all, out: r.out().slice(-500) }));
-	const newWork = [...works()].filter((f) => !had.has(f));
-	check("TERM to run.sh: it exits 143, its work folder removed", how.code === 143 && newWork.length === 0, JSON.stringify({ how, newWork }));
+	check("TERM to run.sh: it exits 143, its work folder removed", how.code === 143 && workThere && !existsSync(work), JSON.stringify({ how, works: [...r.works], workThere }));
 }
 
 // 2. the one that started it killed (no signal reaches run.sh: it has to notice)
