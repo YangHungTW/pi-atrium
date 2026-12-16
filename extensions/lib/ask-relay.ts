@@ -151,6 +151,23 @@ export async function answerAsks(ui: Pick<ExtensionUIContext, "select" | "notify
 		return ui.notify(`讀不到確認紀錄（${(e as Error).message}）。請到各終端回答。`, "error");
 	}
 	if (!asks.length) return ui.notify("目前沒有 agent 在等權限確認。", "info");
+	// more than one: all of them at once first, to take them in order or go straight to one (its own dialog follows,
+	// with every check as below)
+	if (asks.length > 1) {
+		const label = (a: (typeof asks)[number]) => {
+			const { project, id } = placeOf(a.subject);
+			const where = a.subject?.project ? `[${project}]${id === PROJECT_ONLY ? "" : ` ${id}`}　` : "";
+			// the detail is "who　rule　folder" then the command: the command says what is asked
+			const lines = (a.detail ?? "").split("\n").filter((l) => l.trim());
+			const first = (lines.length > 1 ? lines[1] : lines[0]) ?? "";
+			return `${where}${a.title}${first ? `：${first.length > 80 ? `${first.slice(0, 79)}…` : first}` : ""}`;
+		};
+		const all = `依序處理全部（${asks.length} 筆）`;
+		const options = [all, ...asks.map((a, i) => `${i + 1}. ${label(a)}`)];
+		const picked = options.indexOf((await ui.select(`等你核准的權限（${asks.length} 筆）：依序處理，或選一筆`, options)) ?? "");
+		if (picked < 0) return ui.notify("已停止，沒有處理任何一筆。", "info");
+		if (picked > 0) asks = [asks[picked - 1]!];
+	}
 	for (const [i, a] of asks.entries()) {
 		const t = parsePermissionAsk(a)?.terminal ?? "該終端";
 		const { project, id } = placeOf(a.subject);

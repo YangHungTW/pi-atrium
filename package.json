@@ -12,7 +12,8 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
-    "typebox": "*"
+    "typebox": "*",
+    "@earendil-works/pi-tui": "*"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p packages/provenflow/tsconfig.json && tsc -p packages/provenflow/tsconfig.test.json",
@@ -25,7 +26,8 @@
     "@earendil-works/pi-coding-agent": "^1.8.0",
     "@types/node": "^22.0.0",
     "typebox": "^1.3.27",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "@earendil-works/pi-tui": "^1.8.0"
   },
   "engines": {
     "node": ">=22.19.0"
