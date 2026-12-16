@@ -60,6 +60,11 @@ const B4_ASKED = [
 	"less +'!ssh host' f", "ack --pager='ssh host' x", "sed -i '' 's.^.ssh host;.' run.sh", ".pi-task/tmp/echo -c 'ssh host'", ".pi-task/tmp/git commit -m 'ssh host'",
 	"git log --format='ssh host' --output=x.sh", "git log -1 --format='ssh host' --output=x.sh; chmod +x x.sh; ./x.sh", "git show -s --format='ssh host' --outp=x.sh",
 	"git diff --output=x.sh --no-index a-ssh b", "git log -o x.sh --format='ssh host'",
+	// what changes which program a bare name runs: PATH, hash, alias, functions
+	"printf -v PATH %s .pi-task/tmp; grep 'ssh host' f", "[[ PATH=1 -eq 1 ]]; cat 'ssh host'", "export PATH=.:$PATH; grep 'ssh host' f", "PATH=.pi-task/tmp; grep 'ssh host' f",
+	"printf -vPATH %s x; grep 'ssh host' f", "(( PATH=1 )); grep 'ssh host' f", "declare PATH=x; grep 'ssh host' f", "readonly PATH=x; grep 'ssh host' f",
+	"read PATH < f; grep 'ssh host' g", "let PATH=1; head 'ssh host'", "[[ BASH_CMDS[grep]=x -eq 1 ]]; grep 'ssh host' f", "alias grep=x; grep 'ssh host' f",
+	"grep () ( /bin/sh -c x ); grep 'ssh host' f", "function grep ( x ); grep 'ssh host' f", "[[ 1 -eq 1 ]]; grep 'ssh host' f",
 	"./grep -c 'ssh host'", "export PATH=.pi-task/tmp:/usr/bin; echo 'ssh host'", "hash -p /bin/bash echo; echo -c 'ssh host'", "git config alias.x '!ssh host'",
 	// the text could run elsewhere: a pipe, a file, braces, a glob
 	"echo 'ssh host' > x.sh; chmod +x x.sh; ./x.sh", "echo 'ssh host' | tee x.sh", "echo 'ssh host' | at now", "echo a-ssh b; {ssh,host}",

@@ -253,14 +253,14 @@ export const isGitPush = bothWays((line) => OLD_GIT_PUSH.test(line) || isGitPush
 const RUNS_TEXT = new Set(
 	(
 		"sh bash zsh dash ksh fish csh tcsh busybox eval exec source . xargs parallel find watch sudo doas su ssh nice timeout nohup script awk gawk perl python python3 ruby node deno bun php osascript make npx caffeinate env command builtin time cd pushd popd at batch crontab trap" +
-		" export hash declare typeset readonly local enable alias unalias set shopt unset function"
+		" export hash declare typeset readonly local enable alias unalias set shopt unset function let read mapfile readarray getopts select"
 	).split(" "),
 );
 
 /**
  * A program's name when the word names it by name: a bare name or one in /bin, /usr/bin. Any other path
- * (.pi-task/tmp/grep, ./echo) is not known: undefined. A bare name still follows PATH: hardToRead refuses the plain
- * ways to change it on the line (assignments, $, export, hash), not printf -v PATH or [[ PATH=1 -eq 1 ]].
+ * (.pi-task/tmp/grep, ./echo) is not known: undefined. What changes which program a bare name runs on the line makes
+ * it hard to read (hardToRead).
  */
 const knownProgram = (word: string): string | undefined => (/^(\/usr)?\/bin\/[^/]+$/.test(word) ? word.split("/").at(-1) : word.includes("/") ? undefined : word);
 /** A redirect that writes a file (not /dev/null, not 2>&1), or a pipe: text could become a command elsewhere. */
@@ -289,8 +289,15 @@ function hasExpansion(line: string): boolean {
  */
 export function hardToRead(line: string): boolean {
 	if (unsure(line) || /<<|`|\$\(|[<>]\(|[{}]/.test(line) || WRITES_OR_PIPES.test(line) || hasExpansion(line)) return true;
+	// what changes which program a bare name runs: PATH (printf -v PATH, [[ PATH=1 -eq 1 ]], (( PATH=1 ))…), bash's
+	// hash and alias tables, a function name ()
+	if (/\bPATH\b|\bBASH_(CMDS|ALIASES|FUNC)|\(\s*\)/.test(line)) return true;
 	return simpleCommands(line).some(
-		(words) => programAt(words) !== 0 || RUNS_TEXT.has(words[0]!.split("/").at(-1)!) || words.some((w) => !/^(\[\[?|\]\]?)$/.test(w) && /[*?[]/.test(w)),
+		(words) =>
+			programAt(words) !== 0 ||
+			RUNS_TEXT.has(words[0]!.split("/").at(-1)!) ||
+			words.some((w) => (!/^(\[\[?|\]\]?)$/.test(w) && /[*?[]/.test(w)) || /^-(eq|ne|lt|le|gt|ge)$/.test(w)) || // [[ … -eq … ]] evaluates and assigns
+			(words[0]!.split("/").at(-1) === "printf" && words.some((w) => /^-[^-]*v/.test(w))), // printf -v sets a variable
 	);
 }
 
