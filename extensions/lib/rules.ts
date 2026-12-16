@@ -247,6 +247,127 @@ function isGitPushParsed(line: string): boolean {
  */
 export const isGitPush = bothWays((line) => OLD_GIT_PUSH.test(line) || isGitPushParsed(line));
 
+// ---- what a reading that lets a command through cannot pin down (hc-remote's ssh) ---------------------------
+
+/** Programs that run text as a command, or a command built from their input or arguments. */
+const RUNS_TEXT = new Set(
+	(
+		"sh bash zsh dash ksh fish csh tcsh busybox eval exec source . xargs parallel find watch sudo doas su ssh nice timeout nohup script awk gawk perl python python3 ruby node deno bun php osascript make npx caffeinate env command builtin time cd pushd popd at batch crontab trap" +
+		" export hash declare typeset readonly local enable alias unalias set shopt unset function let read mapfile readarray getopts select"
+	).split(" "),
+);
+
+/**
+ * A program's name when the word names it by name: a bare name or one in /bin, /usr/bin. Any other path
+ * (.pi-task/tmp/grep, ./echo) is not known: undefined. What changes which program a bare name runs on the line makes
+ * it hard to read (hardToRead).
+ */
+const knownProgram = (word: string): string | undefined => (/^(\/usr)?\/bin\/[^/]+$/.test(word) ? word.split("/").at(-1) : word.includes("/") ? undefined : word);
+/** A redirect that writes a file (not /dev/null, not 2>&1), or a pipe: text could become a command elsewhere. */
+const WRITES_OR_PIPES = /(>(?!>?\s*\/dev\/null(?=[\s;|&)]|$)|&(\d+|-)(?=[\s;|&)]|$))|(^|[^|])\|(?!\|))/;
+
+/** Whether a $ stands outside single quotes: a variable, $'…' or $( ), whose value the text does not show. */
+function hasExpansion(line: string): boolean {
+	let quote: "'" | '"' | null = null;
+	for (let i = 0; i < line.length; i++) {
+		const c = line[i]!;
+		if (quote === "'") {
+			if (c === "'") quote = null;
+		} else if (c === "\\") i++;
+		else if (c === "$") return true;
+		else if (c === '"') quote = quote ? null : '"';
+		else if (c === "'" && !quote) quote = "'";
+	}
+	return false;
+}
+
+/**
+ * Whether a reading that lets a command through must not hold on this line: unsure (a comment, \⏎, $'…', $[, <<,
+ * <( ), IFS…), $( ), backticks, a variable, braces ({a,b}: bash expands them), a glob, a redirect into a file or a
+ * pipe, or a simple command with anything in front of its program (assignments, env, nohup…) or a program that
+ * runs text (shells, eval, xargs, find, cd, python, node, perl…). Then such readings are off: the rules ask as before.
+ */
+export function hardToRead(line: string): boolean {
+	if (unsure(line) || /<<|`|\$\(|[<>]\(|[{}]/.test(line) || WRITES_OR_PIPES.test(line) || hasExpansion(line)) return true;
+	// what changes which program a bare name runs: PATH (printf -v PATH, [[ PATH=1 -eq 1 ]], (( PATH=1 ))…), bash's
+	// hash and alias tables, a function name ()
+	if (/\bPATH\b|\bBASH_(CMDS|ALIASES|FUNC)|\(\s*\)/.test(line)) return true;
+	return simpleCommands(line).some(
+		(words) =>
+			programAt(words) !== 0 ||
+			RUNS_TEXT.has(words[0]!.split("/").at(-1)!) ||
+			words.some((w) => (!/^(\[\[?|\]\]?)$/.test(w) && /[*?[]/.test(w)) || /^-(eq|ne|lt|le|gt|ge)$/.test(w)) || // [[ … -eq … ]] evaluates and assigns
+			(words[0]!.split("/").at(-1) === "printf" && words.some((w) => /^-[^-]*v/.test(w))), // printf -v sets a variable
+	);
+}
+
+// ---- hc-remote's ssh: only ssh that runs ---------------------------------------------------------------
+
+/** The old hc-remote match on ssh: whatever it did not match is not asked as ssh now either. */
+export const OLD_SSH = /\bssh\s+(?!-V\b)\S/;
+/** ssh as a word, a path's last part, a value (--rsh=ssh, alias.x=!ssh, -essh): not inside a name (no-real-remote-ssh). */
+const isSsh = (word: string) => /(^|[^\w-]|^-[A-Za-z])ssh$/.test(word);
+/**
+ * Programs whose arguments are only text for B4 (not ARGS_AS_TEXT: rg --pre, sort --compress-program, man -P, less
+ * and ack run theirs), and git's subcommands likewise (not git grep -O). Programs whose arguments are file names: ssh
+ * as a word among them asks (ln -s /usr/bin/ssh x). Any other program, a path to one, or git subcommand: any ssh in
+ * its arguments asks (sed -i 's.^.ssh host;.' run.sh, rg --pre ssh, man -P 'ssh host').
+ */
+const SSH_TEXT_ONLY = new Set(["echo", "printf", "grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls", "stat", "test", "[", "[[", "true", "false", ":"]);
+const SSH_GIT_TEXT_ONLY = new Set(["commit", "log", "show", "status", "diff", "tag", "shortlog"]);
+const FILE_ARGS = new Set(["chmod", "chown", "cp", "mv", "ln", "mkdir", "touch", "rm", "rmdir", "shellcheck", "file", "basename", "dirname", "realpath", "readlink", "du"]);
+const SSH_GIT_FILE_ARGS = new Set(["add", "rm", "mv", "restore"]);
+
+function sshAmong(words: string[], from: number, to: number): boolean {
+	for (let k = from; k < to; k++) if (isSsh(words[k]!) || (/[ \t\n;&|()]/.test(words[k]!) && runsSsh(words[k]!))) return true;
+	return false;
+}
+
+/** Whether one simple command runs ssh: as its program, in front of it, or among the arguments of a program that does not take them as text. */
+function sshIn(words: string[]): boolean {
+	const i = programAt(words);
+	if (sshAmong(words, 0, i)) return true;
+	if (i >= words.length) return false;
+	const program = words[i]!;
+	if (isSsh(program)) return words[i + 1] !== "-V";
+	const name = knownProgram(program);
+	if (name === "git") {
+		let j = i + 1;
+		while (j < words.length && words[j]!.startsWith("-")) j += GIT_VALUE_OPTIONS.has(words[j]!) ? 2 : 1;
+		if (sshAmong(words, i + 1, Math.min(j, words.length))) return true;
+		// git log / show / diff --output=<file> writes the text (--format='ssh host') into a file: not only text
+		const text = SSH_GIT_TEXT_ONLY.has(words[j] ?? "") && !words.some((w) => /^(--o|-o)/.test(w));
+		return readsSsh(words, j, text, SSH_GIT_FILE_ARGS.has(words[j] ?? ""));
+	}
+	return readsSsh(words, i, !!name && SSH_TEXT_ONLY.has(name), !!name && FILE_ARGS.has(name));
+}
+
+/** The arguments after words[at]: only text, file names (ssh as a word asks), or anything else (any ssh asks). */
+function readsSsh(words: string[], at: number, text: boolean, files: boolean): boolean {
+	if (text) return false;
+	return files ? sshAmong(words, at + 1, words.length) : words.slice(at + 1).some((w) => w.includes("ssh"));
+}
+
+const runsSsh = (line: string): boolean => simpleCommands(line).some(sshIn);
+
+/**
+ * hc-remote's ssh: the old match, and then ssh runs (ssh host, /usr/bin/ssh, git -c core.sshCommand=ssh, rsync -e ssh),
+ * or the line is hard to read (env ssh, xargs ssh, bash -c 'ssh …', ssh $H). ssh only inside a name
+ * (test/no-real-remote-ssh) or as text (grep 'ssh host', git commit -m "… ssh …") is not asked.
+ */
+export function isRemoteSsh(line: string): boolean {
+	return OLD_SSH.test(line) && (hardToRead(line) || runsSsh(line));
+}
+
+const HC_ON = /\bhc\s+(run|exec|file|put|attach)\b[^|;&]*\s--on\b|\bhc\s+machine\s+(add|login|rm)\b/;
+
+/** The rule's pattern: test is HC_ON or isRemoteSsh, exec the old plain match (the ledger's `match`). */
+class HcRemote extends RegExp {
+	override test(line: string): boolean {
+		return HC_ON.test(line) || isRemoteSsh(line);
+	}
+}
+
 // ---- rm -r: the plain match, and the reading (quotes, backslashes, braces, options after the targets) ----------
 
 export const RM_RE = /\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b/;
@@ -407,7 +528,7 @@ export const BASH_RULES: BashRule[] = [
 	{
 		id: "hc-remote",
 		label: "在其他機器上執行（herdr、ssh）",
-		pattern: /\bssh\s+(?!-V\b)\S|\bhc\s+(run|exec|file|put|attach)\b[^|;&]*\s--on\b|\bhc\s+machine\s+(add|login|rm)\b/,
+		pattern: new HcRemote(`${OLD_SSH.source}|${HC_ON.source}`),
 	},
 	{ id: "hc-keys", label: "對其他 agent 按鍵（可能代為核准）", pattern: /\bhc\s+keys\b/ },
 	{ id: "hc-force", label: "強制送訊息給 blocked 的 agent", pattern: /\bhc\s+send\b.*\s--force\b/ },
