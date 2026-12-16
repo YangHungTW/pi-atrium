@@ -1,7 +1,7 @@
 // The permission gate's readings never let through what bash would run otherwise (req 20261216-rm-bypass-fix):
 // brace expansion and dot globs in rm targets, a comment whose quote joins lines, here-documents, $'…', \r and
 // NBSP. Every command here is a string handed to the rules' functions, never run. And the change only tightens:
-// origin/main's extensions (git archive) are loaded beside this checkout's and compared on the same commands.
+// main's extensions before #24 (git archive of BEFORE) are loaded beside this checkout's and compared on the same commands.
 // Plain node or `node --test` both work; on its own it makes a throwaway area (like no-real-remote.test.mjs).
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -20,12 +20,21 @@ Object.assign(process.env, { HOME: process.env.PIKIT_TEST_HOME, PI_ATRIUM_CONFIG
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const T = realpathSync(mkdtempSync(join(process.env.PIKIT_TEST_TMP, "bypass-fix-")));
-const OLD = `${T}/origin-main`;
+// "Before" is pinned: main just before PR #24 (req 20261216-rm-bypass-fix) merged, the first parent of its merge
+// commit c4a06f9. Not origin/main: once #24 is on main, origin/main would be compared with itself and "only tightens"
+// would hold trivially.
+const BEFORE = "f31208a6e17f6f3135a017c450f08c75a8345943";
+try {
+	execFileSync("git", ["-C", ROOT, "cat-file", "-e", `${BEFORE}^{commit}`], { stdio: "ignore" });
+} catch {
+	throw new Error(`bypass-fix: commit ${BEFORE} (main before PR #24) is not in this clone (shallow clone? not fetched?); the before/after comparison needs it, so this test fails rather than skip. Fetch full history (git fetch --unshallow origin) and run again.`);
+}
+const OLD = `${T}/before-pr24`;
 mkdirSync(OLD);
 // through a file, not tar's stdin: bsdtar stops reading at the end-of-archive blocks and exits 0, and the padding
 // git archive puts after them (up to a 10240-byte record) was then still being written, now and then: EPIPE
-execFileSync("git", ["-C", ROOT, "archive", "-o", `${T}/origin-main.tar`, "origin/main", "extensions", "packages/provenflow/src"]);
-execFileSync("tar", ["-x", "-f", `${T}/origin-main.tar`, "-C", OLD]);
+execFileSync("git", ["-C", ROOT, "archive", "-o", `${T}/before-pr24.tar`, BEFORE, "extensions", "packages/provenflow/src"]);
+execFileSync("tar", ["-x", "-f", `${T}/before-pr24.tar`, "-C", OLD]);
 const load = async (dir) => ({
 	...(await import(`${dir}/extensions/lib/rules.ts`)),
 	...(await import(`${dir}/extensions/lib/routine.ts`)),
@@ -73,7 +82,7 @@ const bypasses = [
 	"ls a\rb", "rm -rf tmp/cache\r", "ls a\u00a0b", "ls\u2028x", "echo '修正\u3000問題'", "\ufeffls", "ls a\vb",
 	// IFS, and an option from a variable, $( ) or a backtick: what rm gets is not in the text
 	"rm$IFS-rf$IFS~", "rm${IFS}-rf${IFS}~", "/bin/rm$IFS-rf$IFS~", "o=-rf; rm $o ~", 'rm "$o" ~', "rm $(echo -rf) ~", "rm `echo -rf` ~",
-	// the plain match spans two commands (asked on origin/main): the reading must not let the line through
+	// the plain match spans two commands (asked before #24): the reading must not let the line through
 	`rm${NL}-rf x; rm tmp/cache -rf`, `rm${NL}-rf x; rm --rec tmp/cache`, `echo rm${NL}-r; rm tmp/cache -r`, `rm${NL}-rf x; rm .pi-task/tmp/x -rf`,
 ];
 const daily = [
@@ -85,19 +94,19 @@ const daily = [
 ];
 const all = [...bypasses, ...daily];
 
-// 1. never fewer asks than origin/main, in any rule (an exception there counts as blocked)
+// 1. never fewer asks than before #24, in any rule (an exception there counts as blocked)
 const looser = all.filter((c) => {
 	const [b, n] = [gate(before, c), gate(now, c)];
 	return n.level < b.level || (b.level === 1 && n.level === 1 && b.rules.some((r) => !n.rules.includes(r)));
 });
-check(`no command asks less than on origin/main (${all.length} commands)`, all.length > 60 && looser.length === 0, show(looser));
-for (const c of all.filter((c) => gate(now, c).level > gate(before, c).level)) console.log(`INFO  asks more than origin/main: ${show(c)} ${show(gate(before, c))} -> ${show(gate(now, c))}`);
+check(`no command asks less than before #24 (${all.length} commands)`, all.length > 60 && looser.length === 0, show(looser));
+for (const c of all.filter((c) => gate(now, c).level > gate(before, c).level)) console.log(`INFO  asks more than before #24: ${show(c)} ${show(gate(before, c))} -> ${show(gate(now, c))}`);
 
 // 2. every bypass asks or is blocked now, in a requirement's worktree
 for (const c of bypasses) check(`asks or blocks in the worktree: ${show(c)}`, gate(now, c).level >= 1, show(gate(now, c)));
 check("rm -r: what bash runs as rm -r hits the rule", ['"rm" -rf ~', "{rm,-rf,~}", "rm ~ -rf", "$'\\x72m' -rf ~", "rm -i -r ~"].every((c) => now.isRmRecursive(c)), "");
 const spans = [`rm${NL}-rf x; rm tmp/cache -rf`, `rm${NL}-rf x; rm --rec tmp/cache`, `echo rm${NL}-r; rm tmp/cache -r`, `rm${NL}-rf x; rm .pi-task/tmp/x -rf`];
-check("rm -r matched across two commands asks rm-recursive, as on origin/main", spans.every((c) => show(gate(now, c)) === show({ level: 1, rules: ["rm-recursive"] }) && show(gate(before, c)) === show(gate(now, c))), show(spans.map((c) => [gate(before, c), gate(now, c)])));
+check("rm -r matched across two commands asks rm-recursive, as before #24", spans.every((c) => show(gate(now, c)) === show({ level: 1, rules: ["rm-recursive"] }) && show(gate(before, c)) === show(gate(now, c))), show(spans.map((c) => [gate(before, c), gate(now, c)])));
 check("rm -r: IFS, or an option rm gets from a variable, $( ) or a backtick, hits the rule", ["rm$IFS-rf$IFS~", "rm${IFS}-rf${IFS}~", "o=-rf; rm $o ~", "rm $(echo -rf) ~", "rm `echo -rf` ~", "rm $f"].every((c) => now.isRmRecursive(c)) && !now.isRmRecursive("rm f") && !now.isRmRecursive("rm -- $f"), "");
 check("unsure: $IFS", now.unsure("rm$IFS-rf") && now.unsure("a ${IFS} b") && !now.unsure("echo IFSX"), "");
 check("git push and the engine's writes under a comment's quote are found", now.isGitPush(`grep foo f #'${NL}"git" push${NL}#'`) && now.isEngineWrite(`grep foo f #'${NL}"pi-atrium" decide x${NL}#'`), "");
@@ -113,11 +122,11 @@ check("unsure: comments, \\⏎, $' $\" ${ $[, <<, <( ), !x, odd blanks; not quot
 check("isEngineWrite and isGitPush return on \\r and NBSP", [`ls a\rb`, `ls a\u00a0b`, `bash -c 'a\rb c'`].every((c) => !now.isEngineWrite(c) && !now.isGitPush(c)), "");
 check("a line with \\r or NBSP is blocked (odd-blank)", ["ls a\rb", "ls a\u00a0b"].every((c) => show(gate(now, c)) === show({ level: 2, rules: ["odd-blank"] })), "");
 
-// 5. allowCommands: * no longer covers what bash reads otherwise, and never more than on origin/main
+// 5. allowCommands: * no longer covers what bash reads otherwise, and never more than before #24
 const patterns = ["bin/seed-test *", "bin/deploy * --dry-run", "psql -c 'TRUNCATE TABLE *'", "make *", "rm -rf node_modules"];
 const tries = [...all, "bin/deploy prod # --dry-run", "bin/deploy prod \\ --dry-run", "psql -c 'TRUNCATE TABLE x' -c 'DROP DATABASE prod'", "bin/seed-test {rm,-rf,~}", "bin/seed-test --fast", "make test", "bin/deploy prod --dry-run"];
 const wider = patterns.flatMap((p) => tries.filter((c) => now.allowMatches(p, c) && !before.allowMatches(p, c)).map((c) => [p, c]));
-check("allowMatches covers nothing origin/main did not", wider.length === 0, show(wider));
+check("allowMatches covers nothing it did not cover before #24", wider.length === 0, show(wider));
 check("allowMatches: * stops at # \\ ' \" { }", ["bin/deploy prod # --dry-run", "bin/deploy prod \\ --dry-run"].every((c) => !now.allowMatches("bin/deploy * --dry-run", c)) && !now.allowMatches("psql -c 'TRUNCATE TABLE *'", "psql -c 'TRUNCATE TABLE x' -c 'DROP DATABASE prod'") && now.allowMatches("bin/deploy * --dry-run", "bin/deploy prod --dry-run"), "");
 
 if (own) rmSync(AREA, { recursive: true, force: true });
