@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-	activeByProject, agentLabels, agentTree, askText, dispatcherLabel, paneRenames, targetLabel, groupAgents, projectOf, reqSpaceAction, within, worktreeSpace, dispatcherSpaceRename, dispatcherSpaceStep, DISPATCHER_SPACE_NAME, isAgentName, kindLabel, statusWord, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
+	activeByProject, agentLabels, agentTree, askText, dispatcherLabel, paneRenames, targetLabel, groupAgents, markExited, projectOf, reqSpaceAction, within, worktreeSpace, dispatcherSpaceRename, dispatcherSpaceStep, DISPATCHER_SPACE_NAME, isAgentName, kindLabel, statusWord, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
 } from "../herdr-mods/atrium/lib.js";
 
 const LAYOUT = readFileSync(fileURLToPath(new URL("../herdr-layouts/pi-atrium.json", import.meta.url)), "utf8");
@@ -360,6 +360,25 @@ test("groupAgents: a researcher under the project whose main checkout it runs in
 	// projectOf names a project as pi-atrium does
 	const { slug } = await import("../extensions/lib/common.ts");
 	for (const f of ["/p/My Shop", "/p/pi-atrium", "/p/__x__", "/p/" + "a".repeat(60), "/p/中文", "/p/A.B_c"]) assert.equal(projectOf(f), slug(f.split("/").pop()), f);
+});
+
+test("markExited: an agent in a pane whose terminal finished is \"exited\" (kept, its pane is still there); live or unknown ones unchanged", () => {
+	const shown = [
+		{ address: "t1", status: "idle" },
+		{ address: "t2", status: "done" },
+		{ address: "t3", status: "working" },
+	];
+	const terms = [
+		{ address: "t1", state: "live" },
+		{ address: "t2", state: "finished", exit_code: 0 },
+		{ address: "t9", state: "finished" },
+	];
+	assert.deepEqual(markExited(shown, terms).map((a) => [a.address, a.status]), [["t1", "idle"], ["t2", "exited"], ["t3", "working"]]);
+	assert.equal(shown[1].status, "done", "the input is not changed");
+	assert.deepEqual(markExited(undefined, terms), []);
+	assert.deepEqual(markExited(shown, undefined), shown);
+	// an exited one is never the most urgent of a folded group
+	assert.equal(topStatus([{ status: "exited" }, { status: "idle" }]), "idle");
 });
 
 test("groupAgents and agentTree: the dispatcher's helpers (assistant, admin, a researcher or worker no project took) under it, in full; Others only what is not pi-atrium's", () => {

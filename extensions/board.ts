@@ -74,6 +74,7 @@ import { hostGit } from "./lib/engine-git.ts";
 import { planHashes, runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, hcSend, reportToDispatcher } from "./lib/herdr.ts";
 import { type OutboxEntry, outboxMessage, redeliverToOwners, takeOutbox } from "./lib/outbox.ts";
+import { sweepFinished } from "./lib/sweep.ts";
 import { watchOnce } from "./lib/watchdog.ts";
 import { watchMerges } from "./lib/merge-watch.ts";
 import { applyKill, killConfirm, recordKillDecision } from "./lib/kill.ts";
@@ -295,6 +296,11 @@ export default function board(pi: ExtensionAPI) {
 			if (merged) pi.sendMessage({ customType: "atrium-merge", content: merged, display: true }, { triggerTurn: true, deliverAs: "followUp" });
 			const found = await watchOnce(listReqs(), exec, config().watchdog);
 			if (found) pi.sendMessage({ customType: "atrium-watchdog", content: found, display: true }, { triggerTurn: true, deliverAs: "followUp" });
+			// finished agents' terminals nothing needs any more (lib/sweep.ts): their work is in sessions, .pi-task and the ledger
+			if (process.env.HC_TERMINAL_ID) {
+				const removed = await sweepFinished((args, timeout) => exec("hc", args, { timeout: timeout ?? 30_000 }), listReqs(), clock().getTime());
+				if (removed.length) appendLedger({ type: "terminal-sweep", removed });
+			}
 		} catch (e) {
 			appendLedger({ type: "watchdog-error", error: (e as Error).message });
 		} finally {

@@ -12,11 +12,11 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, checking, exec, home, panes, props, readTextFile, run, setShared, settings, spaces, terminals, watchFolder, window } from "herdr";
-import { agentLabels, agentTree, dispatcherAddress, dispatcherSpaceStep, groupAgents, LABELS_KEY, paneRenames, reqSpaceAction } from "./lib.js";
+import { agentLabels, agentTree, dispatcherAddress, dispatcherSpaceStep, groupAgents, LABELS_KEY, markExited, paneRenames, reqSpaceAction } from "./lib.js";
 import { parseRegister } from "./names.js";
 import { groupRule } from "./ui.js";
 
-const WORD = { blocked: "Needs you", working: "Working", done: "Done", idle: "" };
+const WORD = { blocked: "Needs you", working: "Working", done: "Done", idle: "", exited: "Exited" };
 
 export function initAgents(v, cx) {
 	v.reqs = [];
@@ -121,7 +121,7 @@ function guideEl(t, guide) {
 
 /** Every agent's name in one color (the dispatcher too), so an agent reads as an agent; projects and requirements are
  * the plain structure around them. Whether it needs you is the status word's job. */
-const agentColor = (t) => t.ansi6 ?? t.foreground;
+const agentColor = (t, a) => (a?.status === "exited" ? t.dim : (t.ansi6 ?? t.foreground));
 
 const STATUS_RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 
@@ -155,7 +155,7 @@ function treeRow(t, v, r, mono, others) {
 				? r.done
 					? t.dim
 					: t.muted
-				: agentColor(t);
+				: agentColor(t, a);
 	// on the right: an agent's status; a folded branch says what is inside (Needs you, else how many)
 	const right = branch
 		? top === "blocked"
@@ -209,9 +209,11 @@ function treeRow(t, v, r, mono, others) {
 export function renderAgents(v, t, cx) {
 	// agents() has the terminals shown in panes; pi-atrium's owners and workers run in the background, as live
 	// core terminals (Herdr's own list nests them under the dispatcher as helpers): both count here
-	const shown = agents();
-	const core = terminals().filter((x) => x.state === "live");
-	const names = new Map(core.map((x) => [x.address, x.name ?? null]));
+	const all = terminals();
+	// an agent in a pane whose program ended: kept (its pane is still there), greyed, with its name to place it
+	const shown = markExited(agents(), all);
+	const core = all.filter((x) => x.state === "live");
+	const names = new Map(all.map((x) => [x.address, x.name ?? null]));
 	const inPanes = new Set(shown.map((a) => a.address));
 	const word = (s) => (s === "error" ? "blocked" : s === "done" ? "idle" : s);
 	const live = [...shown, ...core.filter((x) => !inPanes.has(x.address)).map((x) => ({ address: x.address, status: word(x.status), title: x.name, background: true }))];
@@ -223,7 +225,8 @@ export function renderAgents(v, t, cx) {
 		live.length -
 		core.filter((x) => !inPanes.has(x.address)).length +
 		g.projects.reduce((n, p) => n + (p.owner?.background ? 1 : 0) + (p.research ?? []).filter((q) => q.agent.background).length + p.reqs.reduce((m, r) => m + r.members.filter((x) => x.agent.background).length, 0), 0) +
-		g.helpers.filter((a) => a.background).length;
+		g.helpers.filter((a) => a.background).length -
+		shown.filter((a) => a.status === "exited").length; // running ones only
 	const needs = live.filter((a) => a.status === "blocked").length;
 	const mono = settings()?.font_family ?? "JetBrains Mono";
 	const liveNames = live.map((a) => ({ address: a.address, name: names.get(a.address) }));
@@ -263,7 +266,7 @@ export function renderAgents(v, t, cx) {
 					.when(Boolean(d.focused), (el) => el.bg(t.selected))
 					.hover((s) => s.bg(t.hover))
 					.on_click(() => goTo(d.address))
-					.child(div().flex_none().text_size(13.5).font_semibold().text_color(agentColor(t)).child(r.label))
+					.child(div().flex_none().text_size(13.5).font_semibold().text_color(agentColor(t, d)).child(r.label))
 					.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child("All work and reports go through here"))
 					.when(Boolean(statusWord(t, d.status)), (el) => el.child(statusWord(t, d.status))),
 			);
