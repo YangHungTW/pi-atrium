@@ -16,6 +16,7 @@ import { appendLedger, clock, getRole, realPath, TASK_DIR } from "./lib/common.t
 import { listReqs, writeReq } from "./lib/board-store.ts";
 import { checkoutOf } from "./lib/main-checkout.ts";
 import { reportToOwnerWith } from "./lib/herdr.ts";
+import { displayName, withTerminal } from "./lib/agent-names.ts";
 import { type AcceptanceItem, ownerMessage, recordAcceptance, renderVerifyMd, reportError, type Verdict } from "./lib/acceptance.ts";
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });
@@ -72,7 +73,8 @@ export default function verifyTools(pi: ExtensionAPI) {
 				return text(`已記錄到看板，但寫不出 ${file}：${(e as Error).message}`);
 			}
 			appendLedger({ type: "acceptance", project: r.project, id: r.id, verdict: a.verdict, round: a.round, commit: a.commit, failed: a.items.filter((i) => !i.pass).map((i) => i.done) });
-			const msg = ownerMessage(r, a, file);
+			const by = role === "verifier" ? withTerminal(displayName(`v-${r.id}`), process.env.HC_TERMINAL_ID) : undefined;
+			const msg = ownerMessage(r, a, file, by);
 			// report-always-back: to the owner the board has, else owner-<project> (the owner now, after a hand-over);
 			// when neither takes it, kept in the outbox, sent to owner-<project> again, then the dispatcher (lib/outbox.ts)
 			const sent = reportToOwnerWith((cmd, args, opts) => pi.exec(cmd, args, opts), r, msg);

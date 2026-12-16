@@ -36,6 +36,11 @@ sh("git init -q -b main && git -c user.name=t -c user.email=t@t commit -q --allo
 const WT = `${T}/wt`;
 mkdirSync(`${DATA}/board/shop`, { recursive: true });
 writeFileSync(`${DATA}/board/shop/add-cart.json`, show({ project: "shop", id: "add-cart", title: "購物車", status: "implementing", worktree: WT, projectPath: `${T}/shop`, branch: "req/add-cart", updated: "2026-12-15T00:00:00.000Z", history: [] }));
+// who asks, as the asks name it: its display name (lib/agent-names.ts, tested in agent-names.test.mjs) and terminal
+const { displayName } = await import(lib("lib/agent-names.ts"));
+const WORKER = `${displayName("w-add-cart")} (w1:p7)`;
+const OWNER = `${displayName("owner-shop")} (w1:p7)`;
+if (!/^worker - [A-Z][a-z]+ · add-cart \(w1:p7\)$/.test(WORKER) || !/^owner - [A-Z][a-z]+ · shop \(w1:p7\)$/.test(OWNER)) throw new Error(`display names: ${WORKER} / ${OWNER}`);
 
 /**
  * One pi: the gate's tool_call handler on `calls` ([toolName, input]), in `env`. Each dialog is answered by the
@@ -102,18 +107,18 @@ const [d1, d2, d3, d4] = a.shown;
 const ask1 = d1.asks[0];
 check("the dialog itself is as before: the rule's label, the command, blockedKind permission", d1.title === "需要確認：sudo" && d1.detail === LONG && d1.kind === "permission", show(d1).slice(0, 300));
 check("while it waits: one open ask of kind permission, on the worktree's requirement, owned by the asking process", d1.asks.length === 1 && ask1.kind === "permission" && show(ask1.subject) === show({ project: "shop", req: "add-cart" }) && show(d1.owners) === show([`${ask1.id}.${a.pid}`]), show(d1).slice(0, 400));
-check("the ask's title: the rule's label, the agent's name and its terminal", ask1.title === "需要確認：sudo（w-add-cart w1:p7）", ask1.title);
-check("the ask's detail: agent, role, terminal, rule id and folder, then the whole command (not cut at 300)", ask1.detail === `w-add-cart（worker，終端 w1:p7）　規則 sudo　位置 ${WT}\n${LONG}`, ask1.detail.slice(0, 200));
+check("the ask's title: the rule's label, the agent's name and its terminal", ask1.title === `需要確認：sudo（${WORKER}）`, ask1.title);
+check("the ask's detail: agent, role, terminal, rule id and folder, then the whole command (not cut at 300)", ask1.detail === `${WORKER}　規則 sudo　位置 ${WT}\n${LONG}`, ask1.detail.slice(0, 200));
 check("secrets-read, outside-cwd: recorded the same way, each under its rule", d3.asks.length === 1 && d3.asks[0].detail.includes(`規則 secrets-read　位置 ${WT}\n${WT}/.env`) && d4.asks[0].detail.includes("規則 outside-cwd") && d4.asks[0].title.startsWith("需要確認：寫到目前專案以外的位置（"), show([d3.asks, d4.asks]));
 check("the asking process is not told of its own ask (its dialog is in its own pane)", a.shown.every((d) => d.notice === ""), show(a.shown.map((d) => d.notice)));
 const answers1 = await events("confirm.answered");
 check("after the dialogs: nothing open, no owner file, each answered by the person as the dialog was (approve, deny, approve, deny)", openAsks().length === 0 && readdirSync(`${DATA}/atrium-state/ask-owners`).length === 0 && show(answers1.map((e) => [e.by.kind, e.choice])) === show([["person", "approve"], ["person", "deny"], ["person", "approve"], ["person", "deny"]]), show(answers1));
 check("the gate decides as the dialog did, with the same messages and ledger as before", a.out[0] === null && a.out[1]?.reason === "使用者未核准：sudo。請換個做法，或請使用者自己執行。" && a.out[2] === null && a.out[3]?.reason === `使用者未核准寫到專案外：${OUTSIDE}` && show(ledger().filter((e) => e.type === "gate").map((e) => [e.rule, e.decision])) === show([["sudo", "allowed"], ["sudo", "denied"], ["secrets-read", "allowed"], ["outside-cwd", "denied"]]), show([a.out, ledger().filter((e) => e.type === "gate")]).slice(0, 600));
 const owner = pi([["bash", { command: "sudo ls" }]], [true], {}, { role: "owner", cwd: `${T}/shop` });
-check("an owner in the main checkout: its herdr name, the project, no requirement", owner.shown[0].asks[0].title === "需要確認：sudo（owner-shop w1:p7）" && show(owner.shown[0].asks[0].subject) === show({ project: "shop" }), show(owner.shown[0].asks));
+check("an owner in the main checkout: its herdr name, the project, no requirement", owner.shown[0].asks[0].title === `需要確認：sudo（${OWNER}）` && show(owner.shown[0].asks[0].subject) === show({ project: "shop" }), show(owner.shown[0].asks));
 writeFileSync(`${T}/allow.json`, show({ allowCommands: ["gh pr merge 7"] }));
 const allow = pi([["bash", { command: "gh pr merge 7" }]], [true], { PI_ATRIUM_CONFIG: `${T}/allow.json` });
-check("an allow-list approval dialog is recorded too (rule global-allow)", allow.out[0] === null && allow.shown.length === 1 && allow.shown[0].asks[0]?.title.startsWith("全域免確認清單和上次核准的不同，要允許嗎？（w-add-cart") && allow.shown[0].asks[0].detail.includes("規則 global-allow"), show(allow).slice(0, 400));
+check("an allow-list approval dialog is recorded too (rule global-allow)", allow.out[0] === null && allow.shown.length === 1 && allow.shown[0].asks[0]?.title.startsWith(`全域免確認清單和上次核准的不同，要允許嗎？（${WORKER}`) && allow.shown[0].asks[0].detail.includes("規則 global-allow"), show(allow).slice(0, 400));
 
 // 2. the store is a record, not a way to approve (invariants 1, 2) ---------------------------------------------
 const forged = pi([["bash", { command: "sudo ls" }]], ["forge"]);
@@ -137,15 +142,15 @@ const open = openAsks();
 check("a pi that ended while its dialog waited: the ask is still open, its owner file left", open.length === 1 && existsSync(`${DATA}/atrium-state/ask-owners/${open[0].id}.${dead.pid}`), show(open.map((x) => x.id)));
 const told = new Set();
 const notice = permissionNotice(told);
-check("the dispatcher's message: tagged, with requirement, agent, terminal, rule label, rule id and the command", notice.startsWith('<atrium-permission count="1">') && notice.endsWith("</atrium-permission>") && notice.includes("- [shop] add-cart　需要確認：sudo（w-add-cart w1:p7）") && notice.includes("規則 sudo") && notice.includes("sudo echo xxxx"), notice.slice(0, 500));
+check("the dispatcher's message: tagged, with requirement, agent, terminal, rule label, rule id and the command", notice.startsWith('<atrium-permission count="1">') && notice.endsWith("</atrium-permission>") && notice.includes(`- [shop] add-cart　需要確認：sudo（${WORKER}）`) && notice.includes("規則 sudo") && notice.includes("sudo echo xxxx"), notice.slice(0, 500));
 check("a long command is cut with how many characters are left, never silently", notice.includes(`…（還有 ${open[0].detail.length - PERMISSION_SHOWN} 個字元）`) && !notice.includes("x".repeat(4990)));
 check("once per ask: the next rounds say nothing", permissionNotice(told) === "" && permissionNotice(told) === "");
 const status = engineStatus([]);
 const text = renderAttention(status);
 const item = status.awaiting.items[0];
-check("engine status: a question item like the others (confirmKind permission, the whole detail), and in attention's question", status.awaiting.count === 1 && item.kind === "question" && item.confirmKind === "permission" && item.askId === open[0].id && item.project === "shop" && item.id === "add-cart" && item.question.detail === open[0].detail && show(item.choices.map((c) => c.id)) === show(["approve", "deny"]) && show(status.attention[0]) === show({ kind: "question", items: [{ project: "shop", id: "add-cart", title: open[0].title, detail: `w-add-cart（worker，終端 w1:p7）　規則 sudo　位置 ${WT}` }] }), show(status).slice(0, 600));
+check("engine status: a question item like the others (confirmKind permission, the whole detail), and in attention's question", status.awaiting.count === 1 && item.kind === "question" && item.confirmKind === "permission" && item.askId === open[0].id && item.project === "shop" && item.id === "add-cart" && item.question.detail === open[0].detail && show(item.choices.map((c) => c.id)) === show(["approve", "deny"]) && show(status.attention[0]) === show({ kind: "question", items: [{ project: "shop", id: "add-cart", title: open[0].title, detail: `${WORKER}　規則 sudo　位置 ${WT}` }] }), show(status).slice(0, 600));
 check("the approves written into the store with no source (above) are listed as blocked, as every unsourced answer", status.attention[1]?.kind === "blocked" && status.attention[1].items.length === 3 && status.attention[1].items.every((i) => i.detail.startsWith("來源不明的回答：approve")), show(status.attention[1]));
-check("/status and board view=attention: the permission asks first, with terminal, agent, rule and command, not again under the questions", text.startsWith("等你驗證：0\n■ 等你核准的權限，請在總管輸入 /asks 回答，或到該終端按同意或拒絕（1）\n  • [shop] add-cart　需要確認：sudo（w-add-cart w1:p7）\n      w-add-cart（worker，終端 w1:p7）　規則 sudo") && text.includes("      sudo echo xxxx") && text.includes("個字元）") && !text.includes("等你回答的確認"), text.slice(0, 400));
+check("/status and board view=attention: the permission asks first, with terminal, agent, rule and command, not again under the questions", text.startsWith(`等你驗證：0\n■ 等你核准的權限，請在總管輸入 /asks 回答，或到該終端按同意或拒絕（1）\n  • [shop] add-cart　需要確認：sudo（${WORKER}）\n      ${WORKER}　規則 sudo`) && text.includes("      sudo echo xxxx") && text.includes("個字元）") && !text.includes("等你回答的確認"), text.slice(0, 400));
 // the dispatcher's own round (board.ts), every 50 ms for a while, the ask waited on by a live process (this one)
 writeFileSync(`${DATA}/atrium-state/ask-owners/${open[0].id}.${process.pid}`, "");
 const round = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module"], {

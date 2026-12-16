@@ -27,6 +27,8 @@ export interface OutboxEntry {
 	why: "no-dispatcher" | "send-failed";
 	/** Who wrote it: the sender's herdr terminal, when it runs in herdr. */
 	from?: string;
+	/** The sender's display name ("worker - Mina · add-cart (t3p)", lib/agent-names.ts), when its session set one. */
+	name?: string;
 	/** Meant for this project's owner (with `req`, the requirement): sent again to owner-<project> first (redeliverToOwners). */
 	project?: string;
 	req?: string;
@@ -35,8 +37,15 @@ export interface OutboxEntry {
 }
 
 /** Keep a report for the dispatcher. Never throws: a report that cannot be kept is logged to the ledger. */
-export function queueReport(entry: Omit<OutboxEntry, "ts" | "from">, file = OUTBOX_FILE): void {
-	const full: OutboxEntry = { ts: clock().toISOString(), ...entry, ...(process.env.HC_TERMINAL_ID ? { from: process.env.HC_TERMINAL_ID } : {}) };
+export function queueReport(entry: Omit<OutboxEntry, "ts" | "from" | "name">, file = OUTBOX_FILE): void {
+	// agent-names.ts setSelfLabel (read here directly: that module imports the board, which comes back here)
+	const name = (globalThis as { [k: symbol]: unknown })[Symbol.for("pi-atrium.selfLabel")];
+	const full: OutboxEntry = {
+		ts: clock().toISOString(),
+		...entry,
+		...(process.env.HC_TERMINAL_ID ? { from: process.env.HC_TERMINAL_ID } : {}),
+		...(typeof name === "string" && name ? { name } : {}),
+	};
 	try {
 		mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
 		appendFileSync(file, `${JSON.stringify(full)}\n`, { mode: 0o600 });
@@ -130,7 +139,7 @@ export async function redeliverToOwners(entries: OutboxEntry[], exec: Exec, file
 		}
 		let ok = false;
 		try {
-			ok = (await exec("hc", ["send", to, `（這則稍早沒送到，現在補上）${e.text}`], { timeout: 30_000 })).code === 0;
+			ok = (await exec("hc", ["send", to, `（這則${e.name ? `是 ${e.name} 的回報，` : ""}稍早沒送到，現在補上）${e.text}`], { timeout: 30_000 })).code === 0;
 		} catch {}
 		appendLedger({ type: "report-redelivered", project: e.project, id: e.req, to, ok, text: e.text.slice(0, 200) });
 		if (ok) continue;
@@ -145,11 +154,12 @@ export async function redeliverToOwners(entries: OutboxEntry[], exec: Exec, file
 
 /** One kept report as the dispatcher reads it: one meant for a project's owner says whose it was and where it goes now. */
 function outboxLine(e: OutboxEntry): string {
-	if (!e.project || !e.req) return `- ${e.ts}　${e.text}`;
+	const by = e.name ? `來自 ${e.name}：` : "";
+	if (!e.project || !e.req) return `- ${e.ts}　${by}${e.text}`;
 	const to = ownerOf(e.project);
 	const failed = e.redelivery === "failed" ? "，自動重送也失敗" : e.redelivery === "skipped" ? "，自動重送也失敗：同一個負責人這輪剛送不到，這則沒有再試" : "";
 	const was = e.to ? `（原收件人 ${e.to}）` : "";
-	return `- ${e.ts}　原本要給 ${e.project} 的負責人（需求 ${e.req}）${failed}${was}。請轉給 ${to}（負責人不在就用 owner_dispatch 交給它）：${e.text}`;
+	return `- ${e.ts}　原本要給 ${e.project} 的負責人（需求 ${e.req}）${failed}${was}。請轉給 ${to}（負責人不在就用 owner_dispatch 交給它）：${by}${e.text}`;
 }
 
 /** At most this many kept reports go into one message (the newest); the board has the rest's outcome. */

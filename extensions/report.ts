@@ -15,14 +15,16 @@ import { appendLedger, getRole, realPath } from "./lib/common.ts";
 import { listReqs } from "./lib/board-store.ts";
 import { checkoutOf } from "./lib/main-checkout.ts";
 import { reportToOwnerWith } from "./lib/herdr.ts";
+import { displayName, withTerminal } from "./lib/agent-names.ts";
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });
 
 const KINDS: Record<string, string> = { done: "完成", stuck: "卡住", question: "提問", note: "通知" };
 
-/** The first line the owner reads: which agent, which requirement, what kind of report. */
+/** The first line the owner reads: which agent ("worker - Mina · add-login (t3p)"), which requirement, what kind of report. */
 export function reportHeader(role: string, who: string | undefined, project: string, id: string, kind: string): string {
-	return `[${role}${who ? ` ${who}` : ""} · ${project}/${id} · ${KINDS[kind] ?? kind}]`;
+	const label = role === "worker" || role === "reviewer" ? displayName(`${role[0]}-${id}`) : role;
+	return `[${withTerminal(label, who)} · ${project}/${id} · ${KINDS[kind] ?? kind}]`;
 }
 
 export default function reportTools(pi: ExtensionAPI) {

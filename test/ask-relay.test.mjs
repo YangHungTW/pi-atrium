@@ -61,7 +61,7 @@ async function asking(terminal, command, { role = "worker", label = "sudo" } = {
 	d.done = askPermission({ cwd: T, hasUI: true, ui: { confirm: () => new Promise((r) => (d.resolve = r)) } }, d.title, command, "sudo");
 	Object.assign(process.env, ENV);
 	while (!d.resolve) await new Promise((r) => setTimeout(r, 10));
-	d.id = openAsks().find((a) => a.title.endsWith(` ${terminal}）`) && a.title.startsWith(d.title)).id;
+	d.id = openAsks().find((a) => a.title.endsWith(` (${terminal})）`) && a.title.startsWith(d.title)).id;
 	return (world[terminal] = d);
 }
 /** A person at the dispatcher's dialog: each select is answered by the next of `picks` (an option's index, or undefined: esc). */
@@ -82,7 +82,7 @@ const a1 = await asking("t7", LONG);
 const a2 = await asking("t9", "sudo ls");
 ui = person([1, 2]);
 await answerAsks(ui, hc, FAST);
-check("each ask in its own dialog, oldest first: who asks, role, terminal, rule, folder and the whole command, not cut", ui.titles.length === 2 && ui.titles[0] === `權限確認 1/2　需要確認：sudo（worker t7）\nworker（worker，終端 t7）　規則 sudo　位置 ${T}\n${LONG}` && ui.titles[1].startsWith("權限確認 2/2　需要確認：sudo（worker t9）"), show(ui.titles));
+check("each ask in its own dialog, oldest first: who asks, role, terminal, rule, folder and the whole command, not cut", ui.titles.length === 2 && ui.titles[0] === `權限確認 1/2　需要確認：sudo（worker (t7)）\nworker (t7)　規則 sudo　位置 ${T}\n${LONG}` && ui.titles[1].startsWith("權限確認 2/2　需要確認：sudo（worker (t9)）"), show(ui.titles));
 check("approve: the arrow is already on Yes, so enter alone, once, in the asker's terminal; deny: j, then enter once the arrow is seen on No", show(keys()) === show(["t7 enter", "t9 j", "t9 enter"]), show(keys()));
 check("the asking dialogs decided as the person chose: approve true, deny false", (await a1.done) === true && (await a2.done) === false);
 check("every other hc call only reads (get, read --json --lines), the guards run again after the arrow moved", calls.every((c) => ["get", "read", "keys"].includes(c[0])) && calls.filter((c) => c[0] === "read" && c[1] === "t9").length === 2 && show(calls[1]) === show(["read", "t7", "--json", "--lines", "200"]), show(calls));

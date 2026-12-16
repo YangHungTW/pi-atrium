@@ -7,8 +7,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-	activeByProject, agentTree, askText, groupAgents, reqSpaceAction, within, worktreeSpace, dispatcherSpaceRename, dispatcherSpaceStep, DISPATCHER_SPACE_NAME, isAgentName, kindLabel, statusWord, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
+	activeByProject, agentLabels, agentTree, askText, dispatcherLabel, paneRenames, targetLabel, groupAgents, reqSpaceAction, within, worktreeSpace, dispatcherSpaceRename, dispatcherSpaceStep, DISPATCHER_SPACE_NAME, isAgentName, kindLabel, statusWord, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
 } from "../herdr-mods/atrium/lib.js";
+import { displayNames } from "../herdr-mods/atrium/names.js";
 
 const LAYOUT = readFileSync(fileURLToPath(new URL("../herdr-layouts/pi-atrium.json", import.meta.url)), "utf8");
 
@@ -65,6 +66,63 @@ test("askTerminal: only the first line's 終端, never a word in the command", (
 	assert.equal(askTerminal("x（worker，終端 t1n）　規則 r"), "t1n");
 	assert.equal(askTerminal("x（worker）\necho 終端 t9"), null);
 	assert.equal(askTerminal(undefined), null);
+	// as written since display names: the id in parentheses after the name, before the rule
+	assert.equal(askTerminal("worker - Mina · add-cart (t3p)　規則 rm-rf　位置 /w\nrm x"), "t3p");
+	assert.equal(askTerminal("owner (w1:p7)　規則 sudo　位置 /w"), "w1:p7");
+	assert.equal(askTerminal("worker - Mina · add-cart　規則 rm-rf　位置 /w (t9)"), null);
+	assert.equal(askTerminal("worker　規則 r\necho (t9)　規則 x"), null);
+});
+
+test("agentLabels: pi-atrium's agents by address, named as the messages name them; others left out", () => {
+	const reqs = [{ project: "shop", id: "20261201-add-cart", open: true, worktree: "/wt/a" }];
+	const want = displayNames(reqs);
+	const terms = [
+		{ address: "t1", name: null },
+		{ address: "t2", name: "o7-owner-shop" },
+		{ address: "t3", name: "o7-w-20261201-add-cart" },
+		{ address: "t4", name: "zsh" },
+		{ address: "t5", name: "o7-admin-20261202-disk" },
+	];
+	const l = agentLabels(terms, reqs, { dispatcher: "t1", office: "o7-" });
+	assert.deepEqual([...l.keys()], ["t1", "t2", "t3", "t5"]);
+	assert.equal(l.get("t1"), `${want.get("dispatcher")} (t1)`);
+	assert.equal(l.get("t2"), `${want.get("owner-shop")} (t2)`);
+	assert.match(l.get("t3"), /^worker - [A-Z][a-z]+ · add-cart \(t3\)$/);
+	assert.equal(l.get("t3"), `${want.get("w-20261201-add-cart")} (t3)`);
+	assert.match(l.get("t5"), /^admin - [A-Z][a-z]+ · disk \(t5\)$/);
+	// a name past 32 characters, cut with a hash, is still found by the board's requirement
+	const long = { project: "shop", id: "20261201-a-very-long-requirement-name", open: true, worktree: "/wt/b" };
+	const cut = agentLabels([{ address: "t9", name: "w-20261201-a-very-long-0123abcd" }], [long]);
+	assert.match(cut.get("t9"), /^worker - [A-Z][a-z]+ · a-very-long-requirement-name \(t9\)$/);
+	// the tree shows them; without a label, the role word as before
+	const g = groupAgents({ agents: terms.map((t) => ({ address: t.address })), names: new Map(terms.map((t) => [t.address, t.name])), reqs, dispatcher: "t1", office: "o7-" });
+	assert.deepEqual(agentTree(g, new Set(), l).filter((r) => r.agent).map((r) => r.label), [l.get("t1"), l.get("t2"), l.get("t3"), null, l.get("t5")]);
+	assert.deepEqual(agentTree(g).filter((r) => r.agent).map((r) => r.label), ["Dispatcher", "Owner", "Worker", null, null]);
+	// the pinned dispatcher's heading and Changes' ask list
+	assert.equal(dispatcherLabel(Object.fromEntries(l)), l.get("t1"));
+	assert.equal(dispatcherLabel(undefined), "Dispatcher");
+	assert.equal(targetLabel({ address: "t3" }, "w-x", Object.fromEntries(l)), l.get("t3"));
+	assert.equal(targetLabel({ address: "t4", pane_name: "mine" }, null, Object.fromEntries(l)), "mine");
+	assert.equal(targetLabel({ address: "toString", app: "pi", tab_name: "x" }, null, {}), "pi · x");
+});
+
+test("paneRenames: an agent's pane nobody named, or still named by the panel; never one someone named or cleared", () => {
+	const labels = new Map([["t1", "worker - Mina · x (t1)"], ["t2", "owner - Ada · shop (t2)"], ["t3", "reviewer - Bo · x (t3)"], ["t4", "verifier - Cy · x (t4)"]]);
+	const panes = [
+		{ pane: "p1", terminal: "t1", name: null },
+		{ pane: "p2", terminal: "t2", name: "my owner" },
+		{ pane: "p3", terminal: "t3", name: "reviewer - Bo · old (t3)" },
+		{ pane: "p4", terminal: "t4", name: null },
+		{ pane: "p5", terminal: "t5", name: null },
+		{ pane: "p6", terminal: null, mod: "atrium", name: null },
+		{ pane: "p7", terminal: "t1", name: "worker - Mina · x (t1)" },
+	];
+	const ours = new Map([["p3", "reviewer - Bo · old (t3)"], ["p4", "verifier - Cy · x (t4)"]]);
+	assert.deepEqual(paneRenames(panes, labels, ours), [
+		{ pane: "p1", name: "worker - Mina · x (t1)" },
+		{ pane: "p3", name: "reviewer - Bo · x (t3)" },
+	]);
+	assert.deepEqual(paneRenames(panes, new Map()), []);
 });
 
 test("activeByProject: open ones only, projects by name with tasks last, progress counted from 1", () => {
@@ -104,7 +162,7 @@ test("kindLabel: English for each kind, an unknown kind by its own name", () => 
 const CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
 const CJK_ALLOWED = {
 	"lib.js": [
-		'const m = /終端\\s+([A-Za-z0-9/_.-]+)/.exec(String(detail ?? "").split("\\n")[0]);',
+		'const m = /^[a-z]+(?: - [^　]*?)? \\(([A-Za-z0-9][\\w:./-]*)\\)　規則 /.exec(line) ?? /終端\\s+([A-Za-z0-9/_.:-]+)/.exec(line);',
 		'title: String(it.title ?? "").replace(/^需要確認：/, ""),',
 		'const cut = rows.length > ASK_MAX_LINES ? `\\n（只附前 ${ASK_MAX_LINES} 行，共 ${rows.length} 行）` : "";',
 		'const span = lineSpan(rows, ["舊", "新"]); // sent to the agent: askText stays Chinese',
