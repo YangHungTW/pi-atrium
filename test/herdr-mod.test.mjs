@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-	activeByProject, agentLabels, agentTree, askText, dispatcherLabel, paneRenames, targetLabel, groupAgents, reqSpaceAction, within, worktreeSpace, dispatcherSpaceRename, dispatcherSpaceStep, DISPATCHER_SPACE_NAME, isAgentName, kindLabel, statusWord, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
+	activeByProject, agentLabels, agentTree, askText, dispatcherLabel, paneRenames, targetLabel, groupAgents, projectOf, reqSpaceAction, within, worktreeSpace, dispatcherSpaceRename, dispatcherSpaceStep, DISPATCHER_SPACE_NAME, isAgentName, kindLabel, statusWord, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
 } from "../herdr-mods/atrium/lib.js";
 
 const LAYOUT = readFileSync(fileURLToPath(new URL("../herdr-layouts/pi-atrium.json", import.meta.url)), "utf8");
@@ -92,10 +92,10 @@ test("agentLabels: pi-atrium's agents by address, named from the register the me
 	// a name past 32 characters, cut with a hash, is still found by its entry
 	const cut = agentLabels([{ address: "t9", name: "w-20261201-a-very-long-0123abcd" }], reg);
 	assert.equal(cut.get("t9"), "worker - Bea · a-very-long-requirement-name (t9)");
-	// the tree shows them; without a label, the role word as before
+	// the tree shows them (the admin under the dispatcher); without a label, the role word as before
 	const g = groupAgents({ agents: terms.map((t) => ({ address: t.address })), names: new Map(terms.map((t) => [t.address, t.name])), reqs, dispatcher: "t1", office: "o7-" });
-	assert.deepEqual(agentTree(g, new Set(), l).filter((r) => r.agent).map((r) => r.label), [l.get("t1"), l.get("t2"), l.get("t3"), null, l.get("t5")]);
-	assert.deepEqual(agentTree(g).filter((r) => r.agent).map((r) => r.label), ["Dispatcher", "Owner", "Worker", null, null]);
+	assert.deepEqual(agentTree(g, new Set(), l).filter((r) => r.agent).map((r) => r.label), [l.get("t1"), l.get("t5"), l.get("t2"), l.get("t3"), null]);
+	assert.deepEqual(agentTree(g).filter((r) => r.agent).map((r) => r.label), ["Dispatcher", null, "Owner", "Worker", null]);
 	// the pinned dispatcher's heading and Changes' ask list
 	assert.equal(dispatcherLabel(Object.fromEntries(l)), l.get("t1"));
 	assert.equal(dispatcherLabel(undefined), "Dispatcher");
@@ -294,7 +294,7 @@ test("isAgentName: pi-atrium's names, with an office prefix, and cut with a hash
 	assert.equal(isAgentName(null, "w-1"), false);
 });
 
-test("groupAgents: the dispatcher, each project's owner and requirements with their agents, the rest", () => {
+test("groupAgents: the dispatcher, each project's owner and requirements with their agents, pi-atrium's other agents (helpers), the rest", () => {
 	const names = new Map([
 		["t1", null], ["t2", "owner-shop"], ["t3", "w-r1"], ["t4", "v-r1"], ["t5", "r-r2"], ["t6", "owner-blog"], ["t7", null], ["t8", "w-gone"],
 	]);
@@ -313,9 +313,76 @@ test("groupAgents: the dispatcher, each project's owner and requirements with th
 		["r1", true, [["Worker", "t3"], ["Verifier", "t4"]]],
 		["r2", false, [["Reviewer", "t5"]]],
 	]);
-	assert.deepEqual(g.others.map((a) => a.address), ["t7", "t8"]);
+	// a worker whose requirement status does not list is pi-atrium's: under the dispatcher, not in Others
+	assert.deepEqual(g.helpers.map((a) => a.address), ["t8"]);
+	assert.deepEqual(g.others.map((a) => a.address), ["t7"]);
 	assert.equal(topStatus(shop.reqs[0].members.map((m) => m.agent)), "blocked");
 	assert.equal(groupAgents({ agents: [], names: new Map(), reqs: [] }).projects.length, 0);
+});
+
+test("agentTree: an owner and a requirement's agents without the project or requirement (brief); the dispatcher and what is under it in full", () => {
+	const names = new Map([["t1", "dispatcher-x"], ["t2", "owner-shop"], ["t3", "w-r1"], ["t7", "q-20261216-scope"]]);
+	const terms = [...names].map(([address, name]) => ({ address, name }));
+	const reg = { dispatcher: "Kai", "owner-shop": "Ann", "w-r1": "Mina", "q-20261216-scope": "Bo" };
+	const labels = agentLabels(terms, reg, { dispatcher: "t1" });
+	const brief = agentLabels(terms, reg, { dispatcher: "t1", brief: true });
+	assert.equal(labels.get("t2"), "owner - Ann · shop (t2)");
+	assert.equal(brief.get("t2"), "owner - Ann (t2)");
+	assert.equal(brief.get("t3"), "worker - Mina (t3)");
+	const agents = [...names.keys()].map((address) => ({ address, status: "idle" }));
+	const g = groupAgents({ agents, names, reqs: [{ project: "shop", id: "r1", title: "First", open: true }], dispatcher: "t1" });
+	const rows = agentTree(g, new Set(), labels, brief).map((r) => r.label);
+	assert.deepEqual(rows, ["dispatcher - Kai (t1)", "researcher - Bo · scope (t7)", "shop", "owner - Ann (t2)", "First", "worker - Mina (t3)"]);
+	// without a brief map: the full labels, as before
+	assert.equal(agentTree(g, new Set(), labels)[3].label, "owner - Ann · shop (t2)");
+});
+
+test("groupAgents: a researcher under the project whose main checkout it runs in, right after the owner; without its folder, under the dispatcher", async () => {
+	const names = new Map([["t2", "owner-my-shop"], ["t3", "w-r1"], ["t7", "q-20261216-scope"], ["t8", "q-20261216-blog-q"], ["t9", "q-20261216-nowhere"]]);
+	const cwds = new Map([["t2", "/p/My Shop"], ["t3", "/wt/my-shop/req-r1"], ["t7", "/p/My Shop/"], ["t8", "/p/blog"], ["t9", null]]);
+	const agents = [...names.keys()].map((address) => ({ address, status: "idle", background: true }));
+	const reqs = [{ project: "my-shop", id: "r1", title: "First", open: true }];
+	const g = groupAgents({ agents, names, reqs, cwds });
+	assert.deepEqual(g.projects.map((p) => [p.project, p.owner?.address ?? null, p.research.map((q) => [q.id, q.agent.address])]), [
+		["blog", null, [["20261216-blog-q", "t8"]]], // a researcher alone still shows its project
+		["my-shop", "t2", [["20261216-scope", "t7"]]],
+	]);
+	assert.deepEqual(g.helpers.map((a) => a.address), ["t9"]);
+	assert.deepEqual(g.others, []);
+	const reg = { "owner-my-shop": "Ann", "w-r1": "Mina", "q-20261216-scope": "Bo" };
+	const terms = [...names].map(([address, name]) => ({ address, name }));
+	const rows = agentTree(g, new Set(), agentLabels(terms, reg), agentLabels(terms, reg, { brief: true }));
+	assert.deepEqual(
+		rows.map((r) => `${r.guide}${r.label}`),
+		["└─ researcher · nowhere (t9)", "blog", "└─ researcher · blog-q (t8)", "my-shop", "├─ owner - Ann (t2)", "├─ researcher - Bo · scope (t7)", "└─ First", "   └─ worker - Mina (t3)"],
+	);
+	assert.equal(rows.find((r) => r.label === "my-shop").members.length, 3);
+	// projectOf names a project as pi-atrium does
+	const { slug } = await import("../extensions/lib/common.ts");
+	for (const f of ["/p/My Shop", "/p/pi-atrium", "/p/__x__", "/p/" + "a".repeat(60), "/p/中文", "/p/A.B_c"]) assert.equal(projectOf(f), slug(f.split("/").pop()), f);
+});
+
+test("groupAgents and agentTree: the dispatcher's helpers (assistant, admin, a researcher or worker no project took) under it, in full; Others only what is not pi-atrium's", () => {
+	const names = new Map([["t1", "dispatcher-x"], ["t2", "a-20261216-notes"], ["t3", "admin-1"], ["t4", "q-20261216-x"], ["t5", "build"], ["t6", null], ["t7", "o1-a-20261216-y"]]);
+	const agents = [...names.keys()].map((address) => ({ address, status: "idle", background: address !== "t6" }));
+	const g = groupAgents({ agents, names, reqs: [], dispatcher: "t1" });
+	assert.deepEqual(g.helpers.map((a) => a.address), ["t2", "t3", "t4"]);
+	assert.deepEqual(g.others.map((a) => a.address), ["t5", "t6", "t7"]); // t7 is another office's
+	const reg = { dispatcher: "Kai", "a-20261216-notes": "Lu" };
+	const labels = agentLabels([...names].map(([address, name]) => ({ address, name })), reg, { dispatcher: "t1" });
+	const rows = agentTree(g, new Set(), labels);
+	assert.deepEqual(
+		rows.slice(0, 4).map((r) => [r.kind, `${r.guide}${r.label}`, r.underDispatcher ?? false]),
+		[
+			["dispatcher", "dispatcher - Kai (t1)", false],
+			["agent", "├─ assistant - Lu · notes (t2)", true],
+			["agent", "├─ admin · 1 (t3)", true],
+			["agent", "└─ researcher · x (t4)", true],
+		],
+	);
+	assert.equal(groupAgents({ agents: [], names: new Map(), reqs: [] }).helpers.length, 0);
+	// with an office, only its own names are pi-atrium's
+	assert.deepEqual(groupAgents({ agents, names, reqs: [], office: "o1-" }).helpers.map((a) => a.address), ["t7"]);
 });
 
 test("agentTree: NERDTree-style rows, guides, folding", () => {
