@@ -123,6 +123,16 @@ export function activeByProject(status) {
 /** Requirements only waiting on another one: nothing for the person to do. */
 export const onHold = (status) => status?.onHold ?? [];
 
+/**
+ * Herdr's agents() (the ones shown in panes) with status "exited" for each whose terminal has finished: Herdr keeps
+ * a pane after its program ends, so its last screen can be read, and agents() keeps listing it. `terminals`:
+ * Herdr's terminals(), any state.
+ */
+export function markExited(shown, terminals) {
+	const ended = new Set((terminals ?? []).filter((t) => t?.state && t.state !== "live").map((t) => t.address));
+	return (shown ?? []).map((a) => (ended.has(a.address) ? { ...a, status: "exited" } : a));
+}
+
 /** A terminal by address or by name ("owner-shop", "w-<id>"), among `terminals()`; null when it is gone. */
 export function findTerminal(terminals, ref) {
 	if (!ref) return null;
