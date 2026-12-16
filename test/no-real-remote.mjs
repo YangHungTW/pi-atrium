@@ -88,17 +88,16 @@ if (!childProcess.__noRealRemote) {
 	Object.assign(env, guarded(env));
 	// node processes started from here load this too, also when a test is run with plain node
 	if (!(env.NODE_OPTIONS ?? "").includes(SELF)) env.NODE_OPTIONS = `${env.NODE_OPTIONS ? `${env.NODE_OPTIONS} ` : ""}--import=${SELF}`;
-	// an environment given to a child process gets the same; a command the model runs with a pi tool (called
-	// right from pi's core/tools, not a person's `!` command through bash-executor) runs inside PIKIT_TEST_TMP
+	// an environment given to a child process gets the same; a command a pi session runs (spawned right from pi's
+	// core/tools: the model's tools, and a person's `!` command, which bash-executor hands to the same shell) runs
+	// inside PIKIT_TEST_TMP
 	const TOOLS = `${sep}pi-coding-agent${sep}dist${sep}core${sep}tools${sep}`;
-	const BANG = `${sep}pi-coding-agent${sep}dist${sep}core${sep}bash-executor.js`;
 	for (const name of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) {
 		const fn = childProcess[name];
 		childProcess[name] = function (...args) {
 			const i = args.findIndex((a, n) => n > 0 && a && typeof a === "object" && !Array.isArray(a));
 			if (i > 0 && args[i].env) args[i] = { ...args[i], env: guarded(args[i].env) };
-			const frames = (new Error().stack ?? "").split("\n");
-			if (frames[2]?.includes(TOOLS) && !frames.some((f) => f.includes(BANG))) {
+			if ((new Error().stack ?? "").split("\n")[2]?.includes(TOOLS)) {
 				const why = cwdProblem(String((i > 0 && args[i].cwd) || process.cwd()));
 				if (why) stop(why);
 			}

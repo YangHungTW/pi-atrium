@@ -86,11 +86,14 @@ if (mode === "git") {
 	const extra = mode === "shell-env" ? [${show(join(ROOT, "extensions/shell-env.ts"))}] : [];
 	const loader = new pi.DefaultResourceLoader({ cwd, agentDir, additionalExtensionPaths: extra, extensionFactories: [(p) => p.registerProvider(faux.provider)] });
 	await loader.reload();
-	const { session } = await pi.${SESSION}({ cwd, agentDir, resourceLoader: loader, sessionManager: pi.SessionManager.inMemory(), model: faux.getModel() });
+	// "bang": a person's \`!\` command, run where the session manager is (cwd); the session itself in PIKIT_TEST_TMP
+	const at = mode === "bang" ? process.env.PIKIT_TEST_TMP : cwd;
+	const { session } = await pi.${SESSION}({ cwd: at, agentDir, resourceLoader: loader, sessionManager: pi.SessionManager.inMemory(cwd), model: faux.getModel() });
 	await session.bindExtensions({});
 	const out = [];
 	session.subscribe((e) => { if (e.type === "tool_execution_end") out.push(JSON.stringify(e.result?.content ?? e.result)); });
-	await session.prompt("go");
+	if (mode === "bang") out.push((await session.executeBash(command)).output);
+	else await session.prompt("go");
 	session.dispose();
 	console.log(JSON.stringify({ code: 0, out: out.join("\\n") }));
 }
@@ -136,6 +139,10 @@ check(
 );
 const s4 = child("shell-env", PLAIN, "git rev-parse --show-toplevel 2>&1");
 check("pi session with the environment list, in the plain folder: git finds no repo", /not a git repository/.test(s4.out), show(s4));
+const b1 = child("bang", SHOP, "pwd");
+check("control: a session's `!` command inside PIKIT_TEST_TMP runs, where the session manager is", b1.out?.trim() === SHOP, show(b1));
+const b2 = node([`${B}/child.mjs`, "bang", OUTER, "touch made-by-bang"]);
+check("a session's `!` command outside PIKIT_TEST_TMP: the run stops, the command does not run", b2.code === 1 && b2.out.includes("不在測試暫存區") && !existsSync(`${OUTER}/made-by-bang`), show(b2));
 const s5 = node([`${B}/child.mjs`, "session", OUTER, "touch made-by-session"]);
 check("a session's command outside PIKIT_TEST_TMP: the run stops, the command does not run", s5.code === 1 && s5.out.includes("不在測試暫存區") && !existsSync(`${OUTER}/made-by-session`), show(s5));
 
