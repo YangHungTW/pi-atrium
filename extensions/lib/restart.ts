@@ -200,6 +200,10 @@ export async function ownerHandoff(hc: HcExec, project: string, path: string, pr
 export const taskHandoff = (name: string, dir: string, admin: boolean) => (prev: Terminal) =>
 	`${opening(name, prev, admin ? "管理員" : "助理")}先讀任務資料夾 ${dir} 的 TASK.md 和已有的成果（RESULT.md 和其他已經產出的檔案），接上進度再繼續。\n\n---`;
 
+/** A restarted researcher: the notes it left. */
+export const researchHandoff = (name: string, dir: string) => (prev: Terminal) =>
+	`${opening(name, prev, "研究員")}先看 ${dir}/ 裡已有的筆記和腳本，接上進度再繼續。\n\n---`;
+
 /** A restarted worker, reviewer or verifier: the contract and what the worktree already has. */
 export const worktreeHandoff = (name: string, who: string, reqMd: string, wt: string) => (prev: Terminal) =>
 	`${opening(name, prev, who)}先讀合約 ${reqMd}，和 worktree 裡已有的 ${wt}/${TASK_DIR}/SUMMARY.md、REVIEW.md、VERIFY.md（有的話），接上進度再繼續。\n\n---`;

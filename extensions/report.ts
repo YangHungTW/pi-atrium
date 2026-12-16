@@ -1,7 +1,8 @@
 /**
  * owner_report: a worker's or reviewer's report to its requirement's owner (done, stuck, a question).
  *
- *   owner_report(kind, text)   (worker / reviewer, in the requirement's worktree; solo as with verify_report)
+ *   owner_report(kind, text)          (worker / reviewer, in the requirement's worktree; solo as with verify_report)
+ *   research_report(id, kind, text)   (researcher, in the project's main checkout: lib/research.ts)
  *
  * Not to the `reach` address of the task message (the terminal that started it, gone after a hand-over): to the
  * owner the board has now (r.owner), else owner-<project>, else the outbox with project and requirement, which
@@ -9,13 +10,15 @@
  * lib/outbox.ts redeliverToOwners). The message starts with who sends it and for which requirement.
  * Anywhere but the board's worktree of a requirement, on its branch, it is refused and nothing is sent.
  */
+import { basename } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { appendLedger, getRole, realPath } from "./lib/common.ts";
+import { appendLedger, getRole, realPath, slug } from "./lib/common.ts";
 import { listReqs } from "./lib/board-store.ts";
 import { checkoutOf } from "./lib/main-checkout.ts";
 import { reportToOwnerWith } from "./lib/herdr.ts";
 import { displayName, withTerminal } from "./lib/agent-names.ts";
+import { researchDir } from "./lib/research.ts";
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });
 
@@ -23,7 +26,7 @@ const KINDS: Record<string, string> = { done: "完成", stuck: "卡住", questio
 
 /** The first line the owner reads: which agent ("worker - Mina · add-login (t3p)"), which requirement, what kind of report. */
 export function reportHeader(role: string, who: string | undefined, project: string, id: string, kind: string): string {
-	const label = role === "worker" || role === "reviewer" ? displayName(`${role[0]}-${id}`) : role;
+	const label = role === "worker" || role === "reviewer" ? displayName(`${role[0]}-${id}`) : role === "researcher" ? displayName(`q-${id}`) : role;
 	return `[${withTerminal(label, who)} · ${project}/${id} · ${KINDS[kind] ?? kind}]`;
 }
 
@@ -55,6 +58,35 @@ export default function reportTools(pi: ExtensionAPI) {
 			appendLedger({ type: "owner-report", project: r.project, id: r.id, kind: p.kind, from: who ?? role });
 			const sent = reportToOwnerWith((cmd, args, opts) => pi.exec(cmd, args, opts), r, msg);
 			return text(sent || "你就是這個需求的負責人，沒有另外送出。");
+		},
+	});
+
+	pi.registerTool({
+		name: "research_report",
+		label: "Research report",
+		description:
+			"Researcher: report to the project's owner (done: one line and the absolute path of ANSWER.md; stuck; question; note). It reaches the owner even after the owner changed, and is kept and resent when no owner can be reached.",
+		parameters: Type.Object({
+			id: Type.String({ description: "The research id from your task, e.g. 20261216-ask-counts" }),
+			kind: Type.String({ description: "done, stuck, question or note" }),
+			text: Type.String({ description: "The report itself" }),
+		}),
+		async execute(_id, p, _signal, _onUpdate, ctx) {
+			const role = getRole();
+			if (role !== "researcher" && role !== "solo") return text("只有研究員用 research_report 回報負責人。");
+			if (!Object.hasOwn(KINDS, p.kind)) return text(`kind 要是 ${Object.keys(KINDS).join("、")} 其中之一，沒有送出。`);
+			const body = String(p.text ?? "").trim();
+			if (!body) return text("回報內容是空的，沒有送出。");
+			const c = checkoutOf(ctx.cwd);
+			if (!c?.main) return text("research_report 只在專案的主 checkout 裡用，沒有送出。");
+			const id = slug(String(p.id ?? ""));
+			if (!id) return text("id 是空的，沒有送出。");
+			const project = slug(basename(c.top));
+			const who = process.env.HC_TERMINAL_ID;
+			const msg = `${reportHeader("researcher", who, project, id, p.kind)} ${body}${p.kind === "done" ? `（答案：${researchDir(c.top, id)}/ANSWER.md）` : ""}`;
+			appendLedger({ type: "research-report", project, id, kind: p.kind, from: who ?? role });
+			const sent = reportToOwnerWith((cmd, args, opts) => pi.exec(cmd, args, opts), { project, id }, msg);
+			return text(sent || "沒有可回報的負責人。");
 		},
 	});
 }

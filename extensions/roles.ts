@@ -8,7 +8,9 @@
  *   worker_start / reviewer_start / verifier_start, which start them in the requirement's worktree. Reviewer
  *   and verifier: no edit, `write` inside .pi-task/ only; the verifier records its acceptance with verify_report.
  *   Worker and reviewer report to the requirement's owner with owner_report (extensions/report.ts).
- * - Worker, reviewer and verifier start only in a requirement's worktree (not a main checkout, on its req/<id> branch,
+ * - Researcher (research_start, lib/research.ts): in the project's main checkout, no requirement, no worktree; bash
+ *   that only reads, `write` inside .pi-task/research/ only, no edit; answers with research_report.
+ * - The researcher starts only in a project's main checkout. Worker, reviewer and verifier start only in a requirement's worktree (not a main checkout, on its req/<id> branch,
  *   as the board has it). Anywhere else: nothing they are asked reaches the model, every tool is refused.
  * - Dispatcher and owner: herdr reports (`<hc from=...>`) that arrive while busy are
  *   queued as follow-ups instead of steering the current turn.
@@ -17,9 +19,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { appendLedger, getRole, isTaskPath, realPath, type Role, TASK_DIR } from "./lib/common.ts";
+import { absPath, appendLedger, getRole, isTaskPath, realPath, type Role, TASK_DIR } from "./lib/common.ts";
 import { listReqs } from "./lib/board-store.ts";
-import { checkoutOf } from "./lib/main-checkout.ts";
+import { checkoutOf, HOOK_BYPASS } from "./lib/main-checkout.ts";
+import { researchBashBlock, researchDir, researchMayWrite } from "./lib/research.ts";
 import { loadConfig } from "./lib/config.ts";
 import { asker, askerLabel } from "./lib/permission-ask.ts";
 import { setSelfLabel, withTerminal } from "./lib/agent-names.ts";
@@ -55,6 +58,8 @@ const ATRIUM_TOOLS = [
 	"verifier_start",
 	"verify_report",
 	"owner_report",
+	"research_start",
+	"research_report",
 ];
 
 /** pi's own tools that only read: all the dispatcher has besides the dispatch tools. */
@@ -91,6 +96,7 @@ const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean
 			"worker_start",
 			"reviewer_start",
 			"verifier_start",
+			"research_start",
 			"agent_send",
 			"terminals",
 			"open_pr",
@@ -108,6 +114,7 @@ const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean
 	worker: { kit: ["memory_read", "run_gate", "owner_report"], noEdit: false, noWrite: false },
 	reviewer: { kit: ["memory_read", "run_gate", "owner_report"], noEdit: true, noWrite: false },
 	verifier: { kit: ["memory_read", "run_gate", "verify_report"], noEdit: true, noWrite: false },
+	researcher: { kit: ["memory_read", "research_report"], noEdit: true, noWrite: false },
 	assistant: { kit: ["task_update"], noEdit: false, noWrite: false },
 	admin: { kit: ["task_update"], noEdit: false, noWrite: false },
 };
@@ -118,6 +125,7 @@ const LABEL: Record<Role, string> = {
 	worker: "WORKER",
 	reviewer: "REVIEWER",
 	verifier: "驗收員",
+	researcher: "研究員",
 	assistant: "助理",
 	admin: "管理員",
 	solo: "SOLO",
@@ -150,6 +158,8 @@ export default function roles(pi: ExtensionAPI) {
 	const rolePrompt = loadRolePrompt(role);
 	/** Set at session start for a worker, reviewer or verifier outside its requirement's worktree. */
 	let refused: string | undefined;
+	/** The researcher's main checkout, the only place it writes (into .pi-task/research/). */
+	let researchMain: string | undefined;
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (role === "worker" || role === "reviewer" || role === "verifier") {
@@ -161,6 +171,17 @@ export default function roles(pi: ExtensionAPI) {
 					if (ctx.hasUI) ctx.ui.notify(refused, "error");
 				} catch {}
 			}
+		}
+		if (role === "researcher") {
+			const c = checkoutOf(ctx.cwd);
+			const why = !c ? `${ctx.cwd} 不是 git repo。` : !c.main ? `${c.top} 是 worktree，不是專案的主 checkout。` : undefined;
+			if (why) {
+				refused = `研究員只在專案的主 checkout 裡研究，不啟動：${why}請負責人用 research_start 重新開。`;
+				appendLedger({ type: "gate", rule: "not-main-checkout", decision: "blocked", detail: `researcher ${ctx.cwd}` });
+				try {
+					if (ctx.hasUI) ctx.ui.notify(refused, "error");
+				} catch {}
+			} else researchMain = c!.top;
 		}
 		// Restrictions first: nothing below may prevent them from applying.
 		if (role !== "solo") {
@@ -216,6 +237,24 @@ export default function roles(pi: ExtensionAPI) {
 		}
 		if (role === "owner" && event.toolName === "bash" && /\bgit\s+worktree\s+add\b/.test(String((event.input as { command?: unknown }).command ?? ""))) {
 			return { block: true, reason: "請用 req_worktree 建立需求的 worktree，位置和分支才會一致，也會記錄到看板。" };
+		}
+		if (role === "researcher") {
+			if (event.toolName === "bash") {
+				const command = String((event.input as { command?: unknown }).command ?? "");
+				const why = HOOK_BYPASS.test(command) ? "不能繞過 pre-commit hook。" : researchBashBlock(command);
+				if (why) {
+					appendLedger({ type: "gate", rule: "research-read-only", decision: "blocked", detail: command.slice(0, 300) });
+					return { block: true, reason: `${why}研究員不改專案；要改的事寫進答案，交給負責人開需求。` };
+				}
+			}
+			if (event.toolName === "write") {
+				const path = String((event.input as { path?: unknown }).path ?? "");
+				if (!researchMain || !researchMayWrite(absPath(ctx.cwd, path), researchMain)) {
+					appendLedger({ type: "gate", rule: "research-read-only", decision: "blocked", detail: path });
+					return { block: true, reason: `研究員只能寫 ${researchDir(researchMain ?? ctx.cwd)}/<id>/ 底下的檔案（筆記、腳本、ANSWER.md）。` };
+				}
+				return undefined;
+			}
 		}
 		if (event.toolName === "edit") {
 			return { block: true, reason: `${LABEL[role]} 不改程式碼。${role === "dispatcher" ? "請交給專案負責人。" : "請派給 worker。"}` };

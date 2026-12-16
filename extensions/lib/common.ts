@@ -10,11 +10,11 @@ import { config, dataPath, expandHome } from "./config.ts";
 
 export { expandHome };
 
-export type Role = "dispatcher" | "owner" | "worker" | "reviewer" | "verifier" | "assistant" | "admin" | "solo";
+export type Role = "dispatcher" | "owner" | "worker" | "reviewer" | "verifier" | "researcher" | "assistant" | "admin" | "solo";
 
-const ROLES: readonly Role[] = ["dispatcher", "owner", "worker", "reviewer", "verifier", "assistant", "admin"];
+const ROLES: readonly Role[] = ["dispatcher", "owner", "worker", "reviewer", "verifier", "researcher", "assistant", "admin"];
 
-/** Role comes from the launcher (pi-dispatcher, pi-owner, pi-worker, pi-reviewer, pi-verifier, pi-assistant, pi-admin). Plain `pi` is "solo". */
+/** Role comes from the launcher (pi-dispatcher, pi-owner, pi-worker, pi-reviewer, pi-verifier, pi-researcher, pi-assistant, pi-admin). Plain `pi` is "solo". */
 export function getRole(): Role {
 	const r = process.env.PI_ATRIUM_ROLE as Role | undefined;
 	return r && ROLES.includes(r) ? r : "solo";

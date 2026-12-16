@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Researcher: started by the owner (research_start) in a project's main checkout; reads, runs, changes nothing.
+set -euo pipefail
+# resolve the symlink in ~/.local/bin without readlink -f (missing on older macOS)
+self="$0"
+while [ -L "$self" ]; do
+  target="$(readlink "$self")"
+  case "$target" in /*) self="$target" ;; *) self="$(dirname "$self")/$target" ;; esac
+done
+. "$(cd "$(dirname "$self")" && pwd)/pi-atrium-env.sh"
+export PI_ATRIUM_ROLE=researcher
+run_pi "${PI_RESEARCH_MODEL:-${PI_OWNER_MODEL:-${PI_LEAD_MODEL:-}}}" "$@"

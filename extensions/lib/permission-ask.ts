@@ -45,6 +45,8 @@ export function asker(cwd: string, role: string = getRole()): { name: string; ba
 		const project = slug(basename(main));
 		const top = realPath(here.top);
 		const req = here.main ? undefined : listReqs().find((r) => r.project === project && r.worktree && realPath(r.worktree) === top);
+		const research = role === "researcher" && process.env.PI_ATRIUM_RESEARCH_ID ? slug(process.env.PI_ATRIUM_RESEARCH_ID) : "";
+		if (research) return { name: agentName(`q-${research}`), base: `q-${research}`, subject: { project } };
 		const base = role === "owner" ? `owner-${project}` : req && ["worker", "reviewer", "verifier"].includes(role) ? `${role[0]}-${req.id}` : undefined;
 		const name = role === "owner" ? ownerOf(project) : base ? agentName(base) : role;
 		return { name, ...(base ? { base } : {}), subject: { project, ...(req ? { req: req.id } : {}) } };
