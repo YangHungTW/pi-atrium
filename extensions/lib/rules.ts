@@ -92,7 +92,7 @@ export const ODD_BLANK = /[^\S \t\n]/;
  * (routine.ts, envListing, main-checkout's reads) never holds on such a line; one that adds asks reads it flat too.
  */
 export function unsure(line: string): boolean {
-	return ODD_BLANK.test(line) || scan(line).unsure;
+	return ODD_BLANK.test(line) || /\bIFS\b/.test(line) || scan(line).unsure; // $IFS: words split where the text shows none
 }
 
 /** The line with $'…' decoded, quotes, backslashes and odd blanks taken off: a second way to read an unsure line. */
@@ -249,7 +249,7 @@ export const isGitPush = bothWays((line) => OLD_GIT_PUSH.test(line) || isGitPush
 
 // ---- rm -r: the plain match, and the reading (quotes, backslashes, braces, options after the targets) ----------
 
-const RM_RE = /\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b/;
+export const RM_RE = /\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b/;
 const recursive = (w: string) => /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(w) || (w.length > 2 && "--recursive".startsWith(w));
 
 /** A word's brace expansion ({a,b}, {a..c}), as far as the rm reading needs it; undefined past 1024 words. */
@@ -287,15 +287,18 @@ function rmRecursiveIn(words: string[]): boolean {
 	}
 	const i = programAt(ws);
 	const text = ARGS_AS_TEXT.has(ws[i]?.split("/").at(-1) ?? "");
-	const after = (k: number) => ws.slice(k + 1, ws.indexOf("--", k) < 0 ? undefined : ws.indexOf("--", k)).some(recursive);
-	return ws.some((w, k) => (k <= i || !text) && ((w.split("/").at(-1) === "rm" && after(k)) || (/[ \t\n]/.test(w) && isRmRecursive(w))));
+	// an option from a variable, $( ) or a backtick ($Q, see isRmRecursive) may be -r: asked
+	const after = (k: number) => ws.slice(k + 1, ws.indexOf("--", k) < 0 ? undefined : ws.indexOf("--", k)).some((w) => recursive(w) || w.includes("$"));
+	return ws.some((w, k) => (k <= i || !text) && ((w.split("/").at(-1) === "rm" && after(k)) || /(^|\/)rm\$/.test(w) || (/[ \t\n]/.test(w) && isRmRecursive(w))));
 }
 
 /**
  * Whether a command line deletes recursively with rm: the plain match, or the reading, which also sees "rm" -rf,
  * r\m -rf, {rm,-rf,x}, rm x -rf (GNU rm), rm --rec, and on an unsure line the flat text ($'\x72m' -rf, a comment's quotes).
  */
-export const isRmRecursive: (line: string) => boolean = bothWays((line) => RM_RE.test(line) || simpleCommands(line).some(rmRecursiveIn));
+export const isRmRecursive: (line: string) => boolean = bothWays(
+	(line) => RM_RE.test(line) || simpleCommands(line).some(rmRecursiveIn) || simpleCommands(line.replace(/\$\(|`/g, "$Q")).some(rmRecursiveIn),
+);
 
 /** The rule's pattern: test is isRmRecursive, exec the plain match (the ledger's `match`). */
 class RmRecursive extends RegExp {

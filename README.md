@@ -503,7 +503,7 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 
 | 類別 | 例子 |
 | --- | --- |
-| 刪除與覆寫 | `rm -r`（也認得 `"rm" -rf`、`r\m -rf`、`{rm,-rf,x}`、`rm x -rf`、`rm --rec`；指令裡有註解、`$'…'` 這類看不準的寫法時，另外把引號和反斜線拿掉、解開 `$'…'` 再看一次）、`git reset --hard`、`git clean -f`、`git branch -D` |
+| 刪除與覆寫 | `rm -r`（也認得 `"rm" -rf`、`r\m -rf`、`{rm,-rf,x}`、`rm x -rf`、`rm --rec`；`rm` 的選項位置有變數、`$(…)` 或反引號（`rm $f`、`rm $(echo -rf) x`）或 `rm$IFS…` 看不出有沒有 `-r`，也問；指令裡有註解、`$'…'` 這類看不準的寫法時，另外把引號和反斜線拿掉、解開 `$'…'` 再看一次）、`git reset --hard`、`git clean -f`、`git branch -D` |
 | 對外動作 | `git push`、`gh pr merge`、`gh api -X POST`、`gh gist` |
 | 機密 | `.env`、`config/master.key`、`rails credentials:show`、`~/.aws`、`~/.ssh`、Keychain；別的程式的 `printenv`（`docker compose run web printenv`）。bash 工具自己的 `env`、`env \| …`、`printenv [名稱]` 不問，見下面 |
 | 雲端與基礎設施 | `aws`（`sts get-caller-identity` 除外）、`gcloud`、`az`、`kubectl apply/delete`、`terraform apply` |
@@ -578,7 +578,7 @@ bash 工具執行的指令，和你在 pi 裡打的 `!`、`!!` 指令，不會�
 | `exfiltration` | 只有 `curl`，而且每個網址都在本機：`localhost`、`127.x`、`::1`、`0.0.0.0`、`*.localhost`、`host.docker.internal`，或 worktree 裡 compose 檔的服務名稱（`local-post`） | 任何外部網址、`--resolve`、`--connect-to`、`-x`（proxy）、`-K`、`-L`、網址帶帳密、前面設 `https_proxy=`、`scp`、`wget` |
 | `secrets` | 唯一提到的機密是 docker（compose）`--env-file` 的值，而且是 `.env` 檔（compose 本來就會自己讀 `.env`）（`compose-env-file`） | `cat .env`、`cp ../shop/.env .`、`source .env`、`--env-file .env run web cat .env`、`--env-file .env run web printenv` |
 
-指令裡有 `cd`、`pushd`，或命中的地方拆不到單一個指令上，都照舊問。**拆指令的方式可能跟 bash 不同的寫法，上面每一條（和 `env-listing`、主 checkout 的「只是讀」）都不成立、照問**：字首沒加引號的 `#`（註解：註解裡的引號會讓後面幾行看起來像同一個字，例如 `grep foo f #'⏎rm -rf ~⏎#'`）、反斜線接換行、`$'…'`、`$"…"`、`${…}`、`$[…]`、here-document（`<<`）、`<(…)`、`>(…)`、extglob（`@(…)` 等）、`!x`。`rm -r` 的目標任何一段有 `{`、`}`（`x/{..,a}/y` 在 bash 是 `x/../y`），或是以 `.`、`[` 開頭的萬用字元（`.*`、`.?` 在 bash 3.2 會比對到 `..`），也不算寫死的路徑，照問。所以帶註解的日常指令（`rm -rf tmp/cache # 清快取`）現在也會問。其他規則（`git push`、production、`sudo`、引擎、改安全機制…）不會因為在 worktree 裡就不問。
+指令裡有 `cd`、`pushd`，或命中的地方拆不到單一個指令上，都照舊問。**拆指令的方式可能跟 bash 不同的寫法，上面每一條（和 `env-listing`、主 checkout 的「只是讀」）都不成立、照問**：字首沒加引號的 `#`（註解：註解裡的引號會讓後面幾行看起來像同一個字，例如 `grep foo f #'⏎rm -rf ~⏎#'`）、反斜線接換行、`$'…'`、`$"…"`、`${…}`、`$[…]`、here-document（`<<`）、`<(…)`、`>(…)`、extglob（`@(…)` 等）、`!x`、`IFS`。整行符合 `rm -r` 但切開後沒有一段符合（`rm⏎-rf x`）也照問。`rm -r` 的目標任何一段有 `{`、`}`（`x/{..,a}/y` 在 bash 是 `x/../y`），或是以 `.`、`[` 開頭的萬用字元（`.*`、`.?` 在 bash 3.2 會比對到 `..`），也不算寫死的路徑，照問。所以帶註解的日常指令（`rm -rf tmp/cache # 清快取`）現在也會問。其他規則（`git push`、production、`sudo`、引擎、改安全機制…）不會因為在 worktree 裡就不問。
 
 **專案自己的免確認清單**：專案設定（`.pi-task/project.json` 或 `.pi/project.json`）可以加 `allowCommands`，列出不用確認的指令：
 

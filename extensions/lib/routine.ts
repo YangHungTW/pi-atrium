@@ -37,7 +37,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isWithin, realPath } from "./common.ts";
 import { checkoutOf } from "./main-checkout.ts";
-import { BASH_RULES, ENV_LISTING, programAt, SECRET_FILES, simpleCommands, unsure } from "./rules.ts";
+import { BASH_RULES, ENV_LISTING, programAt, RM_RE, SECRET_FILES, simpleCommands, unsure } from "./rules.ts";
 
 /** Why a hit was not asked: the ledger's `reason`. */
 export const ROUTINE = {
@@ -322,6 +322,8 @@ export function routineReason(ruleId: string, command: string, ctx: WorktreeCont
 	if (!hits) return undefined;
 	const rule = ruleId as RoutineRule;
 	if (rule === "rm-recursive") {
+		// the plain match spans commands (rm⏎-rf x) and hits none alone: asked, as before the reading (isRmRecursive)
+		if (RM_RE.test(command) && !all.some((w) => RM_RE.test(w.join(" ")))) return undefined;
 		const inert = runsNoText(command, all);
 		const where = hits.map((w) => (inert && searchText(w) ? "worktree" : rmRoutine(w, ctx)));
 		if (where.includes(undefined)) return undefined;

@@ -225,6 +225,7 @@ export default function permissionGate(pi: ExtensionAPI) {
 			const denied = BASH_RULES.find((r) => r.severity === "deny" && r.pattern.test(command));
 			if (denied) {
 				appendLedger({ type: "gate", rule: denied.id, decision: "blocked", ...matched(denied.pattern, command), detail: command.slice(0, 300) });
+				if (denied.id === "odd-blank") return { block: true, reason: `不允許：${denied.label}。把 \\r、NBSP、全形空白換成一般空白再試。` };
 				return { block: true, reason: `不允許：${denied.label}。這類動作只能由使用者或引擎執行，不能由 agent 執行，也不能核准。` };
 			}
 			if (WORKTREE_ROLES.has(getRole())) {
