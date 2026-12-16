@@ -1,5 +1,6 @@
 // Acceptance (lib/acceptance.ts): what verify_report accepts, what it records, when open_pr may go ahead,
 // the project setting, VERIFY.md and the PR footer. The watch's verifier-gone is in test/watchdog.test.mjs.
+import "./no-real-remote.mjs";
 const A = await import("../extensions/lib/acceptance.ts");
 
 let failures = 0;
