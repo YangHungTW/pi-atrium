@@ -4,7 +4,7 @@
 import "./no-real-remote.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { agentLabel, agentRole, parseRegister, PERSON_NAMES, register, withTerminal } from "../herdr-mods/atrium/names.js";
@@ -94,6 +94,22 @@ test("the register file: written under a lock, read back, kept across processes;
 	assert.equal(displayName("w-20261216-new", file), "worker · new");
 	unlinkSync(`${file}.lock`);
 	assert.equal(displayName("zsh", file), "zsh");
+	// a register that cannot be read, or is not one, is never written over: role only this time, the file as it was
+	const keep = (text, mode = 0o600) => {
+		writeFileSync(file, text);
+		chmodSync(file, mode);
+		assert.equal(displayName("w-20261216-other", file), "worker · other", text);
+		chmodSync(file, 0o600);
+		assert.equal(readFileSync(file, "utf8"), text);
+	};
+	keep('{"w-20261216-cart": "Ada",');
+	keep("");
+	keep("[]");
+	keep('{"w-20261216-cart": "Ada"}', 0o000);
+	// a register with an entry the mod skips keeps it when another is added
+	writeFileSync(file, '{"w-20261216-cart": "Ada", "note": 1}');
+	assert.match(displayName("w-20261216-other", file), /^worker - [A-Z][a-z]+(?: [A-Z])? · other$/);
+	assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, "utf8"))), ["w-20261216-cart", "note", "w-20261216-other"]);
 });
 
 test("a permission ask: who, role and terminal read back from the display name", () => {

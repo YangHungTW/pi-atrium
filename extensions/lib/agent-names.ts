@@ -7,17 +7,29 @@
  */
 import { openSync, closeSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { agentLabel, agentRole, parseRegister, register, withTerminal } from "../../herdr-mods/atrium/names.js";
+import { agentLabel, agentRole, register, withTerminal } from "../../herdr-mods/atrium/names.js";
 import { STATE_DIR } from "./common.ts";
 
 export { withTerminal };
 
 export const NAMES_FILE = join(STATE_DIR, "agent-names.json");
-const read = (file: string) => {
+/**
+ * The register as its file has it (every entry, even one the mod would skip); {} only when there is no file yet.
+ * undefined when it cannot be read (permissions…) or is not a JSON object (broken, empty): then it is never written
+ * over, nor moved aside (a fresh register would give names again, some others than before), until someone fixes it.
+ */
+const read = (file: string): Record<string, unknown> | undefined => {
+	let text: string;
 	try {
-		return parseRegister(readFileSync(file, "utf8"));
+		text = readFileSync(file, "utf8");
+	} catch (e) {
+		return (e as NodeJS.ErrnoException).code === "ENOENT" ? {} : undefined;
+	}
+	try {
+		const r: unknown = JSON.parse(text);
+		return r && typeof r === "object" && !Array.isArray(r) ? (r as Record<string, unknown>) : undefined;
 	} catch {
-		return {};
+		return undefined;
 	}
 };
 
@@ -46,21 +58,23 @@ function locked(file: string, fn: () => void): boolean {
 
 /**
  * "worker - Mina · agent-names" for a herdr name without the office prefix (w-<id>, owner-<project>, dispatcher…): its
- * name in the register, given now if it has none. The register cannot be written: "worker · agent-names".
+ * name in the register, given now if it has none. The register cannot be read or written: "worker · agent-names".
  */
 export function displayName(base: string, file = NAMES_FILE): string {
-	let name = read(file)[base];
-	if (!name && agentRole(base)) {
+	const now = read(file);
+	let name = typeof now?.[base] === "string" ? (now[base] as string) : undefined;
+	if (!name && now && agentRole(base)) {
 		try {
 			mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
 			locked(file, () => {
 				const before = read(file);
-				const after = register(before, base);
+				if (!before) return;
+				const after = register(before as Record<string, string>, base);
 				if (after !== before) {
 					writeFileSync(`${file}.tmp-${process.pid}`, `${JSON.stringify(after, null, 1)}\n`, { mode: 0o600 });
 					renameSync(`${file}.tmp-${process.pid}`, file);
 				}
-				name = after[base];
+				name = typeof after[base] === "string" ? after[base] : undefined;
 			});
 		} catch {
 			// only for showing: the role and what it works on still say who it is
