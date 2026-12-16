@@ -446,6 +446,8 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 ## 角色
 
+**負責人輸入框上方的狀態**：負責人的 pi 在輸入框上方列出這個專案進行中的需求、各自的階段，和正在做它的 agent 與狀態（工作中、待命、等你核准），最後是在跑的研究員（`extensions/owner-widget.ts`）。session 開始、每跑完一輪、以及每 15 秒更新一次（`PI_ATRIUM_OWNER_WIDGET_MS` 可改，`0` 只在前兩種時候更新）；沒有進行中的需求就不顯示。
+
 **貴的模型只做判斷。** 負責人通常用最貴的模型，而且一個專案從頭到尾都是同一個 session，所以讀進來的每個檔案之後每一輪都要再付一次。分工是：負責人寫合約、看證據決定過不過、決定上線或殺掉、回答總管；讀程式碼和跑指令交給研究員，寫程式交給 worker（機械性的用 fast），逐條驗證交給驗收員，看 diff 交給 reviewer。研究員和驗收員沒設模型時用 worker 的模型，不會退回負責人的。負責人只讀這些 agent 交回來的報告（ANSWER.md、SUMMARY.md、VERIFY.md、REVIEW.md），報告都要求簡短、用檔案:行號指位置。它的 context 超過 `owner.compactAtTokens` 就會自動壓縮。reviewer 建議還是用強的模型：找出不明顯的 bug 是少數真正需要它的工作。
 
 | 角色 | 啟動 | 模型 | 可以做的事 |
@@ -835,6 +837,7 @@ npm run lint:sh    # 需要 shellcheck
 | `owner-context`（`node --test test/owner-context.test.mjs`） | 負責人閒下來、context 超過 `owner.compactAtTokens` 時壓縮，帶負責人的摘要指示；同時只壓一次；別的角色、中斷的、忙碌中、有排隊訊息、低於門檻、設成 `null` 都不壓；ledger 有 `owner-compact`（成功和失敗）；設定檔和 `PI_ATRIUM_OWNER_COMPACT_TOKENS`（`none`）、錯的值報錯 |
 | `prompt-cache`（`node --test test/prompt-cache.test.mjs`） | 啟動腳本的 `PI_CACHE_RETENTION`：負責人預設 `long`、其他角色不設；`PI_<角色>_CACHE_RETENTION` 優先，再來是已設的 `PI_CACHE_RETENTION`；錯的值警告並略過；不繼承上一層啟動腳本設的。`lib/prompt-cache.ts`：只補 Bedrock、OpenRouter 上的 Claude，每個一次，已有的不動、其他欄位保留；CLI 的 plan 不寫、apply 寫成 0600、沒有檔案就建、讀不懂不改（exit 3） |
 | `sweep`（`node --test test/sweep.test.mjs`） | 自動清掉結束的 terminal：需求結案或不在看板上的 `w-`/`r-`/`v-`、任務結案的 `a-`/`admin-`、結束滿一天的 `q-`；還在跑的、`spawn_pending`、在 pane 裡的、負責人、總管、其他 office 和不是 pi-atrium 取名的都不清；被雜湊截短的長名字也認得；用 address `hc rm`，hc 失敗或讀不懂就略過、不會丟錯 |
+| `owner-widget`（`node --test test/owner-widget.test.mjs`） | 負責人輸入框上方的狀態：只列自己專案進行中的需求（不含任務、結案的、別的專案的）、階段和在跑的 agent（簡短名稱、herdr 狀態換成中文），超過上限的計數；在主 checkout 跑的研究員；沒有進行中的就清掉；被雜湊截短的名字和 office 前綴也認得；只有負責人、有 UI 才設定 |
 | `worktree-only` | 開發一定在需求的 worktree：負責人沒有 bash，`worker_start`、`reviewer_start` 的 cwd 取自看板；worker、reviewer 在主 checkout 或不對的分支上拒絕啟動；write、edit、bash 寫主 checkout 被擋（大小寫、symlink、`git -C`、`cd`），繞過 hook 的寫法被擋，舊規則照樣命中；pre-commit hook 擋 main 上的 commit、`PI_ATRIUM_ALLOW_MAIN_COMMIT=1` 可以過、既有的 hook 保留並照樣執行、`core.hooksPath` 不裝；端到端：變更只在 `req/<id>`，main 的 HEAD 和工作目錄不變；引擎模式記下沙箱外建好的 worktree |
 | `routine` | worktree 裡的日常動作不問：`rm -r` 在 worktree 裡、`RAILS_ENV=test` 的 `db:` 任務、`curl` 打本機或 compose 服務、docker 的 `--env-file .env` 直接放行（ledger 記 `auto-allowed`、`by: "context"`）；超出的寫法（`rm -rf .`、`..`、指向外面的連結、`cd`、沒寫環境、`DATABASE_URL`、SQL、外部網址、`--resolve`、proxy、`cat .env`…）照舊問；主 checkout 沒有這個放行；`allowCommands` 的比對（`*` 蓋不到接在後面的指令）、要先核准整份清單、改了再問、蓋不掉 `git push`；全域的 `allowCommands`（`atrium.json`）：蓋不掉機密檔和專案清單蓋不掉的、預設清單每條都有理由、都會被問、沒有 `*`，沒核准時照舊擋、核准後放行並記 `by: "global-allow"`、清單改了再問；`req_worktree` 依 `worktreeFiles` 複製 `.env`、連結 `node_modules`，不放追蹤中的檔案、連到主 checkout 外的檔案、已經有的檔案 |
 | `bypass-fix` | 讓規則看錯指令的寫法照問或擋下：`rm -r` 目標的 brace expansion（`.pi-task/tmp/{..,a}/{..,a}/y`）和以 `.` 開頭的萬用字元、註解裡的引號（`grep foo f #'⏎rm -rf ~⏎#'`）、here-document、`$'…'`、反斜線換行、extglob 都不再被當成 worktree 裡的日常動作；`"rm" -rf`、`{rm,-rf,~}`、`rm ~ -rf`、`$'\x72m' -rf` 會問；`\r`、NBSP 直接擋（`odd-blank`）而不是無限遞迴；`allowCommands` 的 `*` 蓋不到 `#`、引號、反斜線、大括號；跟 `git archive origin/main` 的舊版逐條比較，沒有任何指令變成少問 |
