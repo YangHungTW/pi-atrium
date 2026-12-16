@@ -8,6 +8,7 @@
  *   board          (everyone)    list requirements across projects
  *   req_update     (owner)       create a requirement / change its status (blocked: with the reason, lib/blocked.ts);
  *                                reports to the dispatcher
+ *   owner_reply    (owner)       answer a question about the project the dispatcher passed on; no requirement
  *   req_define     (owner)       the contract: goal, guardrails, definition of done, checks, real constraints
  *   req_worktree   (owner)       the requirement's worktree, in herdr's worktree folder
  *   req_realign    (owner)       move a requirement onto the project's flow after the flow changed
@@ -81,7 +82,7 @@ import { approveFlow, blockedBy, completeStage, flowApproved, isStageDone, point
 import { flowMismatch, realign } from "./lib/flow.ts";
 import { type LoadedProject, loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
 import { callProvider, type ProviderSetting, resolveProvider } from "./lib/providers.ts";
-import { BASH_RULES } from "./lib/rules.ts";
+import { BASH_RULES, ODD_BLANK } from "./lib/rules.ts";
 import { describeShared, shareIgnoredFiles } from "./lib/worktree-files.ts";
 
 /**
@@ -455,6 +456,28 @@ export default function board(pi: ExtensionAPI) {
 			// requirements that waited on this one (lib/blocked.ts): their owner is this one
 			const freed = releaseWaiters(r, role, exec, true);
 			return text(`已更新 ${r.project}/${r.id} → ${statusText(r)}。${sent}${flowNote}${freed ? `\n${freed}` : ""}`);
+		},
+	});
+
+	// owner_reply ------------------------------------------------------------------------
+	// A question about the project (what it needs, how something works, what a change would take) is answered
+	// by its owner, who knows it, not looked into by the dispatcher: no requirement, nothing on the board.
+	pi.registerTool({
+		name: "owner_reply",
+		label: "Answer the dispatcher",
+		description:
+			"Answer a question the dispatcher passed on about this project (what it needs, how something works, what a change would take), after looking into it yourself. No requirement is created and nothing changes on the board. If the answer is that work is needed, say so and propose it; open a requirement with req_update only when the person asks for the work.",
+		parameters: Type.Object({
+			text: Type.String({ description: "The answer, complete: what you found, where (files), and what you suggest" }),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			if (role !== "owner" && role !== "solo") return text("只有專案負責人用 owner_reply 回答總管。");
+			const answer = params.text.trim();
+			if (!answer) return text("回答是空的。");
+			const proj = await currentProject(ctx.cwd);
+			appendLedger({ type: "answer", project: proj.name });
+			const sent = reportToDispatcher(pi, `[${proj.name}] 負責人的回答：\n${answer}`);
+			return text(`已把回答交給總管。${sent}`);
 		},
 	});
 
@@ -900,6 +923,8 @@ export default function board(pi: ExtensionAPI) {
 				note = "PR 已 merge";
 			} else if (stage.type === "hook") {
 				const run = stage.run!;
+				// as before (the rules' reading overflowed on these): not run, now with the reason
+				if (ODD_BLANK.test(run)) return text("關卡指令裡有 \\r、NBSP 這類 bash 不當空白的字元，不執行。請使用者改掉流程設定裡的指令。");
 				const risky = BASH_RULES.filter((rule) => rule.pattern.test(run)).map((rule) => rule.label);
 				if (risky.length) {
 					const { ok, shown } = await confirmReq(ctx, "run_hook", r, `流程要執行有風險的指令`, `${r.project} / ${r.id}\n$ ${run}\n\n${risky.map((x) => `⚠ ${x}`).join("\n")}`);

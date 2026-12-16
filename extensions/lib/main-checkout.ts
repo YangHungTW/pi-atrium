@@ -15,7 +15,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isReallyWithin, projectRoots, realPath } from "./common.ts";
-import { programAt, simpleCommands } from "./rules.ts";
+import { programAt, simpleCommands, unsure } from "./rules.ts";
 
 /** The hook's marker: a pre-commit hook with it is ours. */
 export const HOOK_MARK = "# pi-atrium: no commits on the main checkout's default branch";
@@ -174,7 +174,7 @@ function onlyReads(stage: string): boolean {
  * the split differs from rules.ts simpleCommands, or the line may change what a program's name runs.
  */
 function withoutReads(command: string): string {
-	const all = REDEFINES.test(command) ? undefined : pipelines(command);
+	const all = REDEFINES.test(command) || unsure(command) ? undefined : pipelines(command); // unsure: cat a #'⏎echo x > <main>/f⏎#'
 	if (!all || all.flat().length !== simpleCommands(command.replace(NO_FILE_REDIRECT, " ")).length) return command;
 	return all.filter((stages) => !stages.every(onlyReads)).map((stages) => stages.join(" | ")).join(" ; ");
 }

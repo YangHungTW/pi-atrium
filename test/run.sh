@@ -391,11 +391,11 @@ fi
 # `bash test/run.sh slow` (npm run test:slow) runs only the slow test left out of npm test (the gate):
 # install-elsewhere, a fresh clone installed from scratch (the install, not a security boundary). Every
 # plan's checker runs it.
-ORDER="env-isolation no-real-remote rules ask-stats config watchdog merge-watch blocked owner-handover owner-report skills-install acceptance test-changes gate-reuse engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off agent-restart worktree-only routine scratch-rules orphans permission-asks ask-relay confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline herdr-layout herdr-mod allow-write"
+ORDER="env-isolation no-real-remote rules ask-stats config watchdog merge-watch blocked owner-handover owner-report skills-install acceptance test-changes gate-reuse engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off agent-restart worktree-only routine scratch-rules bypass-fix orphans permission-asks ask-relay confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline herdr-layout herdr-mod allow-write"
 LANES=(
   "sandbox security approvals"
   "sandbox-rules no-real-remote rules ask-stats config watchdog merge-watch blocked skills-install acceptance test-changes gate-reuse system-prompt shell-env orphans"
-  "confirm-policy tasks worktree-only routine scratch-rules env-isolation"
+  "confirm-policy tasks worktree-only routine scratch-rules bypass-fix env-isolation"
   "baseline sandbox-rest"
   "engine flow"
   "engine-guard confirm-sites admin flow-store dispatcher-hands-off owner-handover owner-report agent-restart"
