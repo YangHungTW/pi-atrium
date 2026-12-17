@@ -4,7 +4,7 @@
  * The rules in rules.ts match the command text alone, so everyday steps of a Rails + Docker project ask
  * every time: clearing tmp/cache, resetting the test database, posting to the app on localhost, passing
  * .env to docker compose. Here, and only when the command runs in a linked git worktree (a requirement's,
- * never a main checkout), a hit of one of four rules is read again, with the command split into its simple
+ * never a main checkout), a hit of a rule is read again, with the command split into its simple
  * commands (rules.ts simpleCommands):
  *
  *   rm-recursive    "rm-in-worktree"     every rm -r is plain rm (or git rm -r), and each of its targets is a path
@@ -14,7 +14,12 @@
  *                   "rm-in-tmp"          the same, with a target written as an absolute path that really is at
  *                                        least one level below /tmp or $TMPDIR (/tmp/x, never /tmp itself)
  *                   "rm-in-worktree"     also: the rule's words are only the text a search program looks for
- *                                        (grep 'rm -rf' uninstall.sh), in a line that runs no text as a command
+ *                                        (grep 'rm -rf' uninstall.sh) or a commit message, in a line that runs
+ *                                        no text as a command
+ *                                        With cd or pushd in the line, only targets written as absolute paths.
+ *   every rule but  "text-only"          the same reading for the other rules (grep "git push" README.md,
+ *   the secrets ones                     git commit -m "Ask before ssh host"), wherever in the line: a search
+ *                                        and a commit message run nothing. Not secrets: grep reads its file.
  *   db-destructive  "test-db"            every db: task runs with RAILS_ENV=test (or RACK_ENV=test), with no
  *                                        other RAILS_ENV, RACK_ENV or DATABASE_URL beside it; SQL
  *                                        (DROP TABLE, TRUNCATE TABLE) still asks
@@ -25,8 +30,9 @@
  *                                        a .env file (compose reads .env on its own anyway)
  *
  * Each read only takes asks away from what it can show is that routine step: a command with cd / pushd in
- * it, a match it cannot pin to one simple command, or anything else it does not recognise is asked as before.
- * Every other rule (git push, production, sudo, the engine's, protected config…) is never excused here.
+ * it (but for the two readings above), a match it cannot pin to one simple command, or anything else it does not
+ * recognise is asked as before. A real git push, sudo, production or protected-config command is never excused.
+ * A here-document is never read as text (its end is not where it looks in every spelling): asked, as any unsure line.
  *
  * One reading is not about the worktree: envListing(), for `env` and `printenv` where the bash tool's
  * environment is the listed one (lib/shell-env.ts). permission-gate.ts checks that before using it.
@@ -37,7 +43,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isWithin, realPath } from "./common.ts";
 import { checkoutOf } from "./main-checkout.ts";
-import { BASH_RULES, ENV_LISTING, programAt, RM_RE, SECRET_FILES, simpleCommands, unsure } from "./rules.ts";
+import { BASH_RULES, ENV_LISTING, pipedInto, programAt, RM_RE, SECRET_FILES, simpleCommands, unsure } from "./rules.ts";
 
 /** Why a hit was not asked: the ledger's `reason`. */
 export const ROUTINE = {
@@ -49,6 +55,8 @@ export const ROUTINE = {
 export type RoutineRule = keyof typeof ROUTINE;
 /** rm-recursive's other reason: a target is a scratch folder under /tmp or $TMPDIR. */
 export const RM_IN_TMP = "rm-in-tmp";
+/** Any rule but the secrets ones: its words are only what a search looks for or a commit message says (textOnly). */
+export const TEXT_ONLY = "text-only";
 /** secrets' other reason, outside a worktree too (envListing). */
 export const ENV_LISTING_REASON = "env-listing";
 
@@ -163,8 +171,11 @@ function routineTarget(target: string, ctx: WorktreeContext): "worktree" | "tmp"
 	return scratchRoots(ctx).some((root) => real !== root && isWithin(real, root)) ? "tmp" : undefined;
 }
 
-/** Whether this rm -r is routine, and where its targets are ("tmp" when any is under a scratch root). */
-function rmRoutine(words: string[], ctx: WorktreeContext): "worktree" | "tmp" | undefined {
+/**
+ * Whether this rm -r is routine, and where its targets are ("tmp" when any is under a scratch root).
+ * `moved`: the line changes folder (cd, pushd), so only targets written as absolute paths can be placed.
+ */
+function rmRoutine(words: string[], ctx: WorktreeContext, moved = false): "worktree" | "tmp" | undefined {
 	const i = programAt(words);
 	if (words.slice(0, i).some((w) => !ASSIGNMENT.test(w))) return undefined; // env -C dir rm…, xargs rm…
 	const program = words[i] ?? "";
@@ -179,6 +190,7 @@ function rmRoutine(words: string[], ctx: WorktreeContext): "worktree" | "tmp" | 
 		else if (options && w.startsWith("-")) continue;
 		else targets.push(w);
 	}
+	if (moved && targets.some((t) => !isAbsolute(t))) return undefined;
 	const where = targets.map((t) => routineTarget(t, ctx));
 	if (!where.length || where.includes(undefined)) return undefined;
 	return where.includes("tmp") ? "tmp" : "worktree";
@@ -195,22 +207,48 @@ const RUNS_TEXT = new Set([
 const NO_FILE_REDIRECT = /^\d*>(\/dev\/null|&\d+)$/;
 
 /**
- * Whether the rule's words in this simple command are only what a search program looks for: grep, rg… run
- * as they are (nothing in front), with no option that runs a command (rg --pre, ack --pager) and no redirect
- * into a file.
+ * Whether the rule's words in this simple command are only text: what a search program looks for (grep, rg… run
+ * as they are, nothing in front, with no option that runs a command: rg --pre, ack --pager), or what `git commit`
+ * is given (its message; `git -c … commit` is not it). No redirect into a file either way.
  */
 function searchText(words: string[]): boolean {
-	if (programAt(words) !== 0 || !SEARCHES.has(words[0]!)) return false;
+	if (programAt(words) !== 0 || !(SEARCHES.has(words[0]!) || (words[0] === "git" && words[1] === "commit"))) return false;
 	return !words.some((w, k) => k > 0 && (/^--(pre|pager|hostname-bin)/.test(w) || (/[<>]/.test(w) && !NO_FILE_REDIRECT.test(w))));
 }
 
-/** Whether nothing in the line runs text as a command: no shell, eval, xargs, source…, no program from a variable, no $( ), backtick or <( ). */
+/** Programs a pipe may lead into beside a search: they filter, count or page text, and run none of it. */
+const FILTERS = new Set(["head", "tail", "wc", "sort", "uniq", "cut", "tr", "nl", "cat", "column", "grep", "egrep", "fgrep", "rg"]);
+
+/**
+ * Whether nothing in the line runs text as a command: no shell, eval, xargs, source…, no program from a variable, no
+ * $( ), backtick or <( ), and no pipe into a program other than FILTERS (grep 'DROP TABLE' x.sql | psql and
+ * | mysql, | sqlite3, | ftp run what they are sent), nor a pipe beside ( ) or { }, where what reads it is not plain.
+ */
 function runsNoText(command: string, all: string[][]): boolean {
 	if (/[`]|\$\(|[<>]\(/.test(command)) return false;
+	const piped = pipedInto(command);
+	if (piped.length && /[(){}]/.test(command)) return false;
+	if (piped.some((words) => programAt(words) !== 0 || !FILTERS.has(words[0]!) || words.some((w, k) => k > 0 && /^--(pre|pager|hostname-bin|compress-program)/.test(w)))) return false;
 	return !all.some((words) => {
 		const program = words[programAt(words)] ?? "";
 		return program.includes("$") || RUNS_TEXT.has(base(program)) || words.slice(0, programAt(words)).some((w) => RUNS_TEXT.has(base(w)));
 	});
+}
+
+/** Rules a search is never excused from: grep reads the file it is given, and these are about reading. */
+const NOT_SEARCHABLE = new Set(["secrets", "secrets-read"]);
+
+/**
+ * Whether the rule hits this line only in text (grep "git push" README.md, grep -n sudo install.sh, git commit -m
+ * "Ask before ssh host"): each simple command it matches is a plain search or a commit, nothing in the line runs
+ * text as a command, and the rest of the line does not match on its own.
+ */
+function textOnly(ruleId: string, command: string, all: string[][]): boolean {
+	const pattern = rulePattern(ruleId);
+	if (!pattern || NOT_SEARCHABLE.has(ruleId)) return false;
+	const hits = all.filter((words) => pattern.test(words.join(" ")));
+	if (!hits.length || !hits.every(searchText) || !runsNoText(command, all)) return false;
+	return !pattern.test(all.filter((words) => !hits.includes(words)).map((words) => words.join(" ")).join("\n"));
 }
 
 // ---- db: tasks against the test database ------------------------------------------------------------
@@ -311,13 +349,16 @@ function composeEnvFile(words: string[]): boolean {
 // ---- the reading ---------------------------------------------------------------------------------
 
 /**
- * Why this hit of `ruleId` is routine in the worktree (ROUTINE's names, or RM_IN_TMP), or undefined: ask as before.
- * Only the four rules in ROUTINE can be routine.
+ * Why this hit of `ruleId` is routine in the worktree (ROUTINE's names, RM_IN_TMP or TEXT_ONLY), or undefined:
+ * ask as before. Only the four rules in ROUTINE can be routine otherwise than as a search's text.
  */
 export function routineReason(ruleId: string, command: string, ctx: WorktreeContext): string | undefined {
-	if (!(ruleId in ROUTINE) || unsure(command)) return undefined; // a comment, <<, $'…'…: the split may not be bash's
+	if (unsure(command)) return undefined; // a comment, <<, $'…'…: the split may not be bash's
 	const all = simpleCommands(command);
-	if (all.some((words) => CHANGES_DIR.has(base(words[programAt(words)] ?? "")))) return undefined; // the folder may not be cwd
+	if (ruleId !== "rm-recursive" && textOnly(ruleId, command, all)) return TEXT_ONLY; // wherever it runs: a search writes nothing
+	if (!(ruleId in ROUTINE)) return undefined;
+	const moved = all.some((words) => CHANGES_DIR.has(base(words[programAt(words)] ?? ""))); // the folder may not be cwd
+	if (moved && ruleId !== "rm-recursive") return undefined;
 	const hits = matching(ruleId, command);
 	if (!hits) return undefined;
 	const rule = ruleId as RoutineRule;
@@ -325,7 +366,7 @@ export function routineReason(ruleId: string, command: string, ctx: WorktreeCont
 		// the plain match spans commands (rm⏎-rf x) and hits none alone: asked, as before the reading (isRmRecursive)
 		if (RM_RE.test(command) && !all.some((w) => RM_RE.test(w.join(" ")))) return undefined;
 		const inert = runsNoText(command, all);
-		const where = hits.map((w) => (inert && searchText(w) ? "worktree" : rmRoutine(w, ctx)));
+		const where = hits.map((w) => (inert && searchText(w) ? "worktree" : rmRoutine(w, ctx, moved)));
 		if (where.includes(undefined)) return undefined;
 		return where.includes("tmp") ? RM_IN_TMP : ROUTINE[rule];
 	}

@@ -105,6 +105,14 @@ const routine = [
 	// rm -rf as the text a search program looks for
 	"grep -n 'ATRIUM_HOME\\|rm -rf' uninstall.sh", "egrep 'rm -rf|rmdir' install.sh", "fgrep 'rm -rf' a b", "rg -n 'rm -rf' .", "ag 'rm -rf' bin", "ack 'rm -rf' bin", "grep -rn 'rm -rf' . 2>/dev/null | head -20",
 	"grep -n 'rm -rf' uninstall.sh; rm -rf tmp/cache",
+	// the line changes folder: only an rm -r whose targets are all absolute paths (under a scratch root, or in the worktree), and a search's text
+	"cd /tmp && rm -rf /tmp/x", "pushd /; rm -rf /tmp/x", "rm -rf /tmp/vprobe && mkdir /tmp/vprobe && cd /tmp/vprobe && npm test", `cd tmp && rm -rf ${WT}/tmp/cache`, "cd x && grep 'rm -rf' a",
+	// a commit message is text too
+	"git commit -qm 'Keep asking when rm -r spans commands'", "git add -A && git commit -m 'stop rm -rf of the cache' && git log --oneline -1",
+	// the other rules, as what a search looks for or a commit message says (text-only), with cd as well
+	"grep 'pi install' install.sh", "grep -n 'git push origin main' README.md", "grep -n 'git push origin main' README.md | head -3 | wc -l", "grep -c 'git push origin HEAD' test/routine.test.mjs; grep -lE 'git push' test/*.test.mjs", "rg -n 'sudo ' install.sh",
+	"cd docs && grep -rn 'git push origin main' .", "grep -rn 'DROP TABLE' db/", "grep -rn 'DROP TABLE' db/ || echo none", "grep -n 'RAILS_ENV=production' config/deploy.rb", "grep -n 'curl -d @' bin/ 2>/dev/null", "grep 'hc keys' roles/worker.md",
+	"npm run typecheck && git add -A && git commit -qm 'Explain why git push is asked' && git status --short", "git commit -m 'docs: sudo is asked'",
 	"RAILS_ENV=test bin/rails db:reset", "bin/rails db:schema:load RAILS_ENV=test", "RAILS_ENV=test bundle exec rails db:drop db:create db:schema:load",
 	"docker compose run --rm -e RAILS_ENV=test web bin/rails db:reset", "docker compose exec -e RAILS_ENV=test web bin/rails db:schema:load",
 	'docker compose run --rm web bash -c "RAILS_ENV=test bin/rails db:reset"', "docker compose run --rm -e RAILS_ENV=test web sh -c 'bin/rails db:reset && bin/rails test'",
@@ -127,12 +135,25 @@ const asks = [
 	["rm -rf /tmp/rv-*", "rm-recursive"], ["rm -rf /*", "rm-recursive"], [`rm -rf ${SCRATCH}`, "rm-recursive"], [`rm -rf ${SCRATCH}/`, "rm-recursive"], [`rm -rf ${SCRATCH}/..`, "rm-recursive"], [`rm -rf ${SCRATCH}/*`, "rm-recursive"],
 	[`rm -rf ${SCRATCH}/out`, "rm-recursive"], [`rm -rf ${SCRATCH}/out/`, "rm-recursive"], [`rm -rf ${SCRATCH}/out/projects`, "rm-recursive"], ["rm -rf $TMPDIR/x", "rm-recursive"], ["rm -rf /tmp/$x", "rm-recursive"],
 	["rm -rf `echo /tmp/x`", "rm-recursive"], ["rm -rf /etc/x", "rm-recursive"], [`rm -rf ${SHOP}/tmp`, "rm-recursive"], [`rm -rf ${T}`, "rm-recursive"], ["rm -rf /tmp/x ~/y", "rm-recursive"],
-	["cd /tmp && rm -rf /tmp/x", "rm-recursive"], ["pushd /; rm -rf /tmp/x", "rm-recursive"], ["xargs rm -rf /tmp/x", "rm-recursive"], ["env -C / rm -rf /tmp/x", "rm-recursive"], ["cd x; rm -rf .pi-task/mut", "rm-recursive"],
+	["cd /tmp && rm -rf x", "rm-recursive"], ["cd /tmp && rm -rf /tmp/x y", "rm-recursive"], ["cd .. && rm -rf /tmp/x ./shop", "rm-recursive"], ["cd /tmp && rm -rf /tmp", "rm-recursive"], ["cd /tmp && rm -rf /etc/x", "rm-recursive"],
+	["cd / && rm -rf /tmp/../etc", "rm-recursive"], ["pushd /tmp; rm -rf $PWD/x", "rm-recursive"], ["xargs rm -rf /tmp/x", "rm-recursive"], ["env -C / rm -rf /tmp/x", "rm-recursive"], ["cd x; rm -rf .pi-task/mut", "rm-recursive"],
 	// rm -rf as text, where something may run it
 	['echo "rm -rf x" | sh', "rm-recursive"], ["grep -l foo | xargs rm -rf", "rm-recursive"], ["grep -n 'rm -rf' uninstall.sh; rm -rf ../x", "rm-recursive"], ["grep 'rm -rf' a | sh", "rm-recursive"],
 	["cat a | grep 'rm -rf' | bash", "rm-recursive"], ["grep 'rm -rf x' a > run.sh", "rm-recursive"], [`sh -c "$(grep 'rm -rf' a)"`, "rm-recursive"], [`eval "$(grep 'rm -rf' a)"`, "rm-recursive"],
 	["grep 'rm -rf' f | while read l; do $l; done", "rm-recursive"], ["rg --pre 'rm -rf x' foo", "rm-recursive"], ["ack --pager='rm -rf x' foo", "rm-recursive"], ["env grep 'rm -rf' a", "rm-recursive"],
-	["source lib.sh; grep 'rm -rf' a", "rm-recursive"], ["grep 'rm -rf' a | xargs -I{} echo {}", "rm-recursive"], ["echo 'rm -rf x'", "rm-recursive"], ["cd x && grep 'rm -rf' a", "rm-recursive"],
+	["source lib.sh; grep 'rm -rf' a", "rm-recursive"], ["grep 'rm -rf' a | xargs -I{} echo {}", "rm-recursive"], ["echo 'rm -rf x'", "rm-recursive"], ["cd x && grep 'rm -rf' a | sh", "rm-recursive"],
+	["git -c core.editor='rm -rf x' commit", "rm-recursive"], ["git commit -m \"$(rm -rf ~)\"", "rm-recursive"], ["git commit -m 'rm -rf x' > out.txt", "rm-recursive"], ["git commit -m x; rm -rf ../x", "rm-recursive"],
+	// the other rules: text only where nothing runs it and no real command of the rule is beside it
+	["git push", "git-push"], ["grep 'git push' README.md; git push", "git-push"], ["grep 'git push origin main' README.md | sh", "git-push"], ["echo 'git push origin main' | sh", "git-push"], ["env grep 'git push origin main' f | sh", "git-push"],
+	["grep -h 'DROP TABLE' db/x.sql | psql shop", "db-destructive"], ["grep -h 'DROP TABLE' db/x.sql | head -1 | mysql", "db-destructive"], ["grep -h 'DROP TABLE' db/x.sql |& sqlite3 x.db", "db-destructive"],
+	["grep -h 'DROP TABLE' db/x.sql |\nsqlite3 x.db", "db-destructive"], ["grep 'DROP TABLE' x | tee run.sql", "db-destructive"], ["grep 'DROP TABLE' x | sort --compress-program=sh", "db-destructive"],
+	["{ grep 'DROP TABLE' x; } | psql", "db-destructive"], ["grep 'rm -rf' a | psql", "rm-recursive"], ["grep 'rm -rf' a | ftp host", "rm-recursive"],
+	["git commit -m 'x' && git push", "git-push"], ["git -c alias.c='!git push' commit", "git-push"], ["grep sudo f && sudo -n true", "sudo"], ["grep 'sudo ls' f > run.sh", "sudo"], ["bash -c \"grep sudo f\"", "sudo"],
+	["eval \"$(grep 'sudo ls' f)\"", "sudo"], ["rg --pre 'sudo x' foo", "sudo"], ["grep -n ssh f; ssh deploy@host ls", "hc-remote"], ["grep 'cp x' ~/.pi/atrium.json; cp x ~/.pi/atrium.json", "protected-config"],
+	["grep 'pi install' install.sh # why", "protected-config"], ["grep 'pi install' <<EOF\nx\nEOF", "protected-config"], ["pi install npm:x", "protected-config"], ["echo x > ~/.pi/atrium.json", "protected-config"],
+	["RAILS_ENV=production grep x f", "production"],
+	// the secrets rules are about reading: a search reads the file it is given
+	["grep KEY .env", "secrets"], ["grep -n 'cat .env' README.md", "secrets"], ["grep cp ~/.pi/atrium-credentials.env", "secrets"], ["git commit -m 'read .env'", "secrets"],
 	["bin/rails db:reset", "db-destructive"], ["RAILS_ENV=development bin/rails db:reset", "db-destructive"], ["RAILS_ENV=test DATABASE_URL=postgres://prod/x bin/rails db:reset", "db-destructive"],
 	["RAILS_ENV=test bin/rails db:reset RAILS_ENV=development", "db-destructive"], ["RAILS_ENV=production bin/rails db:reset", "production,db-destructive"],
 	['RAILS_ENV=test bin/rails runner "ActiveRecord::Base.connection.execute(%q(DROP TABLE users))"', "db-destructive"],

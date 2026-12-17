@@ -82,6 +82,11 @@ export function simpleCommands(line: string): string[][] {
 	return scan(line).out;
 }
 
+/** The simple commands of a line that read another's output: what comes right after a | (or |&), not after ||. */
+export function pipedInto(line: string): string[][] {
+	return scan(line).piped;
+}
+
 /** \r, NBSP and every other blank bash does not split at (rule odd-blank): never read, blocked. */
 export const ODD_BLANK = /[^\S \t\n]/;
 
@@ -108,8 +113,10 @@ function flat(line: string): string {
 /** A reading that adds asks: on the line, and on an unsure line flat as well. */
 const bothWays = (read: (line: string) => boolean) => (line: string) => read(line) || (unsure(line) && read(flat(line)));
 
-function scan(line: string): { out: string[][]; unsure: boolean } {
+function scan(line: string): { out: string[][]; unsure: boolean; piped: string[][] } {
 	const out: string[][] = [];
+	const piped: string[][] = [];
+	let afterPipe = false;
 	let doubt = false;
 	const opened: { close: ")" | "`"; quote: '"' | null }[] = [];
 	let quote: "'" | '"' | null = null;
@@ -123,7 +130,11 @@ function scan(line: string): { out: string[][]; unsure: boolean } {
 	};
 	const endCommand = () => {
 		endWord();
-		if (words.length) out.push(words);
+		if (words.length) {
+			out.push(words);
+			if (afterPipe) piped.push(words);
+			afterPipe = false;
+		}
 		words = [];
 	};
 	for (let i = 0; i < line.length; i++) {
@@ -169,7 +180,12 @@ function scan(line: string): { out: string[][]; unsure: boolean } {
 		} else if (c === ")" && opened.at(-1)?.close === ")") {
 			quote = opened.pop()!.quote;
 			endCommand();
-		} else if (";&|\n()".includes(c)) endCommand();
+		} else if (";&|\n()".includes(c)) {
+			endCommand();
+			// a | b, a |& b, a |⏎b: b reads what a writes. Not a || b.
+			if (c === "|") afterPipe = next !== "|" && line[i - 1] !== "|";
+			else if (!(afterPipe && (c === "\n" || (c === "&" && line[i - 1] === "|")))) afterPipe = false;
+		}
 		else if (c === " " || c === "\t") endWord();
 		else {
 			word += c;
@@ -177,7 +193,7 @@ function scan(line: string): { out: string[][]; unsure: boolean } {
 		}
 	}
 	endCommand();
-	return { out, unsure: doubt };
+	return { out, unsure: doubt, piped };
 }
 
 /** Whether the git at words[at] pushes: its global options skipped, then its subcommand. */

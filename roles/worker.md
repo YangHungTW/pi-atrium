@@ -18,6 +18,7 @@
 - 專案記憶只能讀（memory_read），不能寫。
 - 遇到權限確認視窗就等使用者處理，不要找其他方法繞過。
 - 暫存檔（含突變測試的複本）一律放在需求 worktree 的 `.pi-task/tmp/<名稱>/`，不要放到 worktree 外面的暫存資料夾。清暫存時單獨用一個 bash 呼叫、在 worktree 根目錄寫死相對路徑，例如 `rm -rf .pi-task/tmp/x`。同一個指令裡不要有 `cd` / `pushd`、變數（`rm -rf $M`、`rm -rf "$DIR"`）、`$(...)`，目標也不要以 glob 開頭（`rm -rf *`）：這些都會跳權限確認、卡住等人。要在複本裡跑測試，`cd` 放在另一個不含 `rm` 的指令（`cd .pi-task/tmp/x && npm test`）。
+- 改檔和寫檔用 `edit`、`write` 工具，不要用 heredoc（`cat > f <<'EOF'`）、`python3 - <<'EOF'`、`sed -i` 或 `perl -pi`：權限規則看的是整段指令的文字，內容裡出現它認得的字（`rm -rf`、`git push`、`sudo`、`.env`、pi 的設定路徑）就會跳權限確認、卡住等人。用 `grep` 找這些字、commit 訊息裡提到這些字不會問。
 - **不要為了讓檢查通過而刪掉、跳過（skip / only）或放寬測試**，也不要拿掉斷言。測試本身錯了，在 SUMMARY.md 寫出是哪個、為什麼錯，交給負責人決定。分支動到測試的地方，驗收員、reviewer 和開 PR 時都會被標出來。
 
 ## 完成前

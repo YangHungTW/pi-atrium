@@ -4,7 +4,7 @@
 // is sent or kept. Real git repos, a fake hc only: nothing reaches herdr, nothing under the real ~/.pi.
 import "./no-real-remote.mjs"; // first: git and pi sessions kept to the test folders and local remotes
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -118,6 +118,21 @@ fresh(() => true);
 await report(WT, "done", "可以 merge");
 await settle(() => calls.length >= 1);
 check("a reviewer's report says reviewer and its terminal", calls[0]?.[2]?.startsWith(`[${R} · shop/add-login · 完成] `), show(calls));
+// what the review concluded goes to the ledger (lib/review-policy.ts): REVIEW.md missing, then with two things to fix
+const reviews = () => ledger().filter((e) => e.type === "review");
+check("a reviewer's done without REVIEW.md: recorded as missing", reviews().length === 1 && reviews()[0].verdict === "missing" && reviews()[0].id === "add-login", show(reviews()));
+mkdirSync(`${WT}/.pi-task`, { recursive: true });
+writeFileSync(`${WT}/.pi-task/REVIEW.md`, "# Review：req/add-login\n結論：需要修改\n## 完成定義逐條對照\n- 1 ok\n## 必須修\n- app.rb:3，沒檢查 nil，會 500\n- app.rb:9，少了權限檢查\n## 建議補上的檢查\n- （無）\n## 建議（不擋 merge）\n- 命名\n## 給記憶的建議\n- x\n");
+fresh(() => true);
+await report(WT, "done", "需要修改");
+await report(WT, "question", "base 是哪個？");
+await settle(() => calls.length >= 2);
+check(
+	"a reviewer's done with REVIEW.md: the verdict, 2 to fix, 1 suggestion; a question records none",
+	reviews().length === 2 && show([reviews()[1].verdict, reviews()[1].mustFix, reviews()[1].suggestions, reviews()[1].project]) === show(["fix", 2, 1, "shop"]),
+	show(reviews()),
+);
+rmSync(`${WT}/.pi-task`, { recursive: true, force: true });
 process.env.PI_ATRIUM_ROLE = "worker";
 process.env.HC_TERMINAL_ID = "w-add-login";
 

@@ -96,6 +96,7 @@
    - `verifier_start`（id）派驗收員，同樣在需求的 worktree。它沒寫過這段程式，會實際操作、逐條驗完成定義（畫面類用 webwright 開瀏覽器），用 `verify_report` 記到看板並通知你（`[驗收] …`）。`open_pr` 只接受**目前這個 commit** 的驗收通過；之後 worker 再改任何東西，都要重新 `verifier_start`。
    - 驗收沒過：用 `worker_start`（id，brief=VERIFY.md 的路徑和沒過的條目）派回 worker，修好、`run_gate` 過了，再 `verifier_start`（brief=改了什麼）。連續 3 輪沒過，用 `req_update`（status=blocked）把沒過的條目和你的判斷告訴使用者，由使用者決定（改合約、縮範圍或殺掉）。不要自己放寬完成定義讓它過。
    - `reviewer_start`（id）派 reviewer，同樣在需求的 worktree（可以跟驗收員同時跑）。有「必須修」就用 `worker_start`（id，brief=要修的事）派回 worker（它還在跑就會把 brief 送給它），修完重新驗證和驗收。
+   - `reviewer_start` 回「沒有啟動 reviewer」時：使用者設定了小變更不用 review（`review.smallChangeLines`），這個分支夠小、沒碰敏感路徑、測試也沒被放寬。這不是錯誤，照閘門和驗收員的結果往下走就好。合約的風險讓你判斷還是該看一次（例如改到權限、金流、資料刪除的邏輯，只是檔名看不出來），才用 `force=true` 再呼叫。
    - 驗收員回報「驗不了」（服務起不來、缺測試資料、沒有瀏覽器）：這是缺少的驗證，不是驗收員的錯。先補上（`req_define` 補檢查，或請使用者在專案設定 `verify.app` 寫怎麼啟動服務），補不了就 `req_update`（status=blocked）請使用者決定。
    - 發現檢查漏了重要情況：先用 `req_define` 補上檢查，再修。
 **流程（關卡）**：每個專案有自己的關卡順序。`req_update` 建立需求時會列出這個需求的流程，`board` 也會顯示目前在哪個關卡。關卡要依序完成：

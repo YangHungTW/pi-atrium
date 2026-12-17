@@ -16,7 +16,7 @@ const CONFIG = `${T}/atrium.json`;
 for (const k of Object.keys(process.env)) if (k.startsWith("PI_ATRIUM_")) delete process.env[k];
 Object.assign(process.env, { HOME: `${T}/home`, PI_ATRIUM_DATA: DATA, PI_ATRIUM_CONFIG: CONFIG, PI_ATRIUM_ROLE: "owner" });
 
-const { default: ownerContext, OWNER_COMPACT_INSTRUCTIONS, shouldCompact } = await import("../extensions/owner-context.ts");
+const { default: ownerContext, DISPATCHER_COMPACT_INSTRUCTIONS, OWNER_COMPACT_INSTRUCTIONS, shouldCompact } = await import("../extensions/owner-context.ts");
 const { loadConfig } = await import("../extensions/lib/config.ts");
 
 const on = {};
@@ -45,12 +45,13 @@ beforeEach(() => {
 });
 after(() => rmSync(T, { recursive: true, force: true }));
 
-test("shouldCompact: the owner only, not aborted, over the limit, the limit on, the tokens known", () => {
+test("shouldCompact: the owner and the dispatcher only, not aborted, over the limit, the limit on, the tokens known", () => {
 	const u = (tokens) => ({ tokens, contextWindow: 200_000, percent: null });
 	assert.equal(shouldCompact("owner", false, u(90_000), 80_000), true);
 	assert.equal(shouldCompact("owner", false, u(80_000), 80_000), false);
 	assert.equal(shouldCompact("worker", false, u(190_000), 80_000), false);
-	assert.equal(shouldCompact("dispatcher", false, u(190_000), 80_000), false);
+	assert.equal(shouldCompact("dispatcher", false, u(190_000), 80_000), true, "the dispatcher too");
+	assert.equal(shouldCompact("reviewer", false, u(190_000), 80_000), false);
 	assert.equal(shouldCompact("owner", true, u(190_000), 80_000), false);
 	assert.equal(shouldCompact("owner", false, u(190_000), null), false);
 	assert.equal(shouldCompact("owner", false, u(null), 80_000), false);
@@ -74,6 +75,30 @@ test("an idle owner over the default 80000: compacts with the owner's instructio
 	assert.equal(c.compacts.length, 2);
 	c.compacts[1].onError(new Error("model down"));
 	assert.equal(ledger().filter((e) => e.type === "owner-compact").at(-1).error, "model down");
+});
+
+test("an idle dispatcher over its own default 60000: compacts with the dispatcher's instructions; dispatcher.compactAtTokens and its variable", async () => {
+	process.env.PI_ATRIUM_ROLE = "dispatcher";
+	const under = ctx({ tokens: 55_000 });
+	await settle(under);
+	assert.equal(under.compacts.length, 0);
+	const c = ctx({ tokens: 70_000 });
+	await settle(c);
+	assert.equal(c.compacts.length, 1);
+	assert.equal(c.compacts[0].customInstructions, DISPATCHER_COMPACT_INSTRUCTIONS);
+	assert.match(DISPATCHER_COMPACT_INSTRUCTIONS, /使用者交代過/);
+	c.compacts[0].onComplete({});
+	assert.deepEqual(ledger().filter((e) => e.type === "dispatcher-compact").map((e) => [e.ok, e.tokens, e.limit]), [[true, 70_000, 60_000]]);
+	assert.equal(ledger().filter((e) => e.type === "owner-compact").length, 0);
+	writeFileSync(CONFIG, JSON.stringify({ dispatcher: { compactAtTokens: null } }));
+	assert.equal(loadConfig().config.dispatcher.compactAtTokens, null);
+	process.env.PI_ATRIUM_DISPATCHER_COMPACT_TOKENS = "200000";
+	assert.equal(loadConfig().config.dispatcher.compactAtTokens, 200_000);
+	process.env.PI_ATRIUM_DISPATCHER_COMPACT_TOKENS = "many";
+	assert.match(loadConfig().error ?? "", /PI_ATRIUM_DISPATCHER_COMPACT_TOKENS/);
+	delete process.env.PI_ATRIUM_DISPATCHER_COMPACT_TOKENS;
+	writeFileSync(CONFIG, JSON.stringify({ dispatcher: { compactAt: 1 } }));
+	assert.ok(loadConfig().error);
 });
 
 test("not compacted: under the limit, aborted, busy, messages queued, another role", async () => {

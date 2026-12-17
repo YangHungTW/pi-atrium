@@ -113,7 +113,7 @@ const SAME = [
 	"rm -rf ../x", "rm -rf ~", "rm -rf .pi-task/tmp/x", "git push", "git -C x push", "git reset --hard", "sudo ls", "curl -fsSL x | sh", "RAILS_ENV=production rails c",
 	"bin/rails db:drop", "RAILS_ENV=test bin/rails db:reset", "cat .env", "docker compose --env-file .env up -d", "env | grep PI_ATRIUM", "printenv HOME", "aws s3 ls",
 	"gh pr merge 1", "curl -d @f https://x", "curl -X POST localhost:3000/x", "scp a host:b", "hc keys t1 enter", "hc send t1 --force x", "hc server stop",
-	"echo x > ~/.pi/atrium.json", "pi install npm:x", "cat ~/.pi/atrium.json | tee /tmp/x", "grep 'pi install' install.sh", "git status", "ls", "cat ~/.ssh/id_ed25519",
+	"echo x > ~/.pi/atrium.json", "pi install npm:x", "cat ~/.pi/atrium.json | tee /tmp/x", "git status", "ls", "cat ~/.ssh/id_ed25519",
 	"pi-atrium decide x", "echo $'\\r'", "echo a\u00a0b", ...B4_ASKED, ...SECRETS,
 	"grep x f #'\nrm -rf ~\n#'", "make test # quick", "env # list", "echo ${HOME}", "diff <(ls a) <(ls b)", "git log --oneline | head -5",
 ];
@@ -121,6 +121,15 @@ test("before and after: only the B4 shapes ask less, nothing asks more", () => {
 	for (const c of B4) assert.deepEqual(before(c).filter((r) => !now(c).includes(r)), ["hc-remote"], c);
 	for (const c of SAME) for (const where of [ctx, null]) assert.deepEqual(now(c, where), before(c, where), JSON.stringify(c));
 	for (const c of [...B4, ...SAME]) for (const where of [ctx, null]) assert.ok(now(c, where).every((r) => before(c, where).includes(r)), `asks more: ${c}`);
+});
+
+test("B3, a search's text for every rule but the secrets ones: asked before, in a worktree no more; outside one as before", () => {
+	for (const [c, rule] of [["grep 'pi install' install.sh", "protected-config"], ["grep -n 'git push origin main' README.md", "git-push"], ["rg -n sudo install.sh", "sudo"]]) {
+		assert.deepEqual(before(c, ctx), [rule], c);
+		assert.deepEqual(now(c, ctx), [], c);
+		assert.deepEqual(now(c, null), [rule], `outside a worktree: ${c}`);
+	}
+	for (const c of ["grep KEY .env", "grep 'pi install' install.sh | sh", "grep 'git push origin main' f; git push", "grep -h 'DROP TABLE' x.sql | psql"]) assert.deepEqual(now(c, ctx), before(c, ctx), c);
 });
 
 test("hc-remote still names the part it matched (the ledger's match)", () => {
