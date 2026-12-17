@@ -73,7 +73,7 @@ const exec = (cmd, args) => {
 	return Promise.resolve({ code: live(args[1]) ? 0 : 1, stdout: "", stderr: "", killed: false });
 };
 const tools = {};
-(await import("../extensions/report.ts")).default({ registerTool: (t) => (tools[t.name] = t), exec });
+(await import("../extensions/report.ts")).default({ registerTool: (t) => (tools[t.name] = t), exec, on: () => {} });
 const report = (cwd, kind, text) => tools.owner_report.execute("id", { kind, text }, undefined, undefined, { cwd, hasUI: false }).then((x) => x.content[0].text);
 const fresh = (ok) => {
 	calls = [];

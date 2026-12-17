@@ -76,7 +76,7 @@ import { planHashes, runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, hcSend, reportToDispatcher } from "./lib/herdr.ts";
 import { progressOnly } from "./lib/progress.ts";
 import { type OutboxEntry, outboxMessage, redeliverToOwners, takeOutbox } from "./lib/outbox.ts";
-import { sweepFinished } from "./lib/sweep.ts";
+import { endIdleOfClosed, sweepFinished } from "./lib/sweep.ts";
 import { watchOnce } from "./lib/watchdog.ts";
 import { watchMerges } from "./lib/merge-watch.ts";
 import { applyKill, killConfirm, recordKillDecision } from "./lib/kill.ts";
@@ -310,6 +310,10 @@ export default function board(pi: ExtensionAPI) {
 			if (found) pi.sendMessage({ customType: "atrium-watchdog", content: found, display: true }, { triggerTurn: true, deliverAs: "followUp" });
 			// finished agents' terminals nothing needs any more (lib/sweep.ts): their work is in sessions, .pi-task and the ledger
 			if (process.env.HC_TERMINAL_ID) {
+				const hc = (args: string[], timeout?: number) => exec("hc", args, { timeout: timeout ?? 30_000 });
+				// and those still waiting though their requirement is closed: ended now, removed by a later round
+				const ended = await endIdleOfClosed(hc, listReqs(), clock().getTime());
+				if (ended.length) appendLedger({ type: "agent-ended", why: "requirement-closed", ended });
 				const removed = await sweepFinished((args, timeout) => exec("hc", args, { timeout: timeout ?? 30_000 }), listReqs(), clock().getTime());
 				if (removed.length) appendLedger({ type: "terminal-sweep", removed });
 			}

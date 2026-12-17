@@ -45,3 +45,5 @@
 ```
 
 最後用 `research_report`（id=<研究 id>，kind=done）回報負責人：一行結論加 ANSWER.md 的絕對路徑。卡住或要先問負責人，用 kind=stuck 或 question。不要開其他 agent。
+
+回報 kind=done 之後，這個 session 會自動結束，所以**回報前要把 ANSWER.md 和筆記寫完整**：負責人之後追問時，接手的是新的研究員，它只看得到這個資料夾裡的檔案，看不到你的對話。

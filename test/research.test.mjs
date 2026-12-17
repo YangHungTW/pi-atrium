@@ -74,15 +74,17 @@ async function run(role, cwd, steps) {
 	const loader = new DefaultResourceLoader({ cwd, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider)] });
 	await loader.reload();
 	const { session } = await createAgentSession({ cwd, agentDir: `${HOME}/.pi/agent`, resourceLoader: loader, sessionManager: SessionManager.inMemory(), model: faux.getModel() });
-	await session.bindExtensions({});
+	let ended = 0;
+	await session.bindExtensions({ shutdownHandler: () => void ended++ });
 	const active = session.agent.state.tools.map((t) => t.name);
 	const results = [];
 	session.subscribe((e) => {
 		if (e.type === "tool_execution_end") results.push({ isError: e.isError, text: show(e.result?.content ?? e.result) });
 	});
 	await session.prompt("go");
+	for (let i = 0; i < 40 && !ended; i++) await new Promise((res) => setTimeout(res, 50)); // agent_settled waits for the report's hc calls
 	session.dispose();
-	return { active, results, asked };
+	return { active, results, asked, ended };
 }
 
 // 1. the bash rule on its own ------------------------------------------------------------------------------------
@@ -186,6 +188,18 @@ check(
 	"research_report: to owner-shop, says who, which research, where the answer is",
 	!res[10]?.isError && /hc send owner-shop \[researcher - \S+ · coupon-usage \(t1\) · shop\/20261216-coupon-usage · 完成\] 上個月 3 筆/.test(log(HCLOG)) && log(HCLOG).includes(`上個月 3 筆（答案：${SHOP}/${DIR}/ANSWER.md）`),
 	`${show(res[10])}\n${log(HCLOG)}`,
+);
+// reported done: the session ends by itself (pi would wait for a next message for ever); a question does not end it
+check(
+	"research_report done: the researcher is told its session ends, and it ends once, after the report is sent",
+	res[10]?.text.includes("session 會自動結束") && r.ended === 1 && ledger().some((e) => e.type === "agent-ended" && e.why === "research-reported"),
+	`${show(res[10])} ended=${r.ended}`,
+);
+const asking = await run("researcher", SHOP, [call("research_report", { id: ID, kind: "question", text: "要查哪個月？" })]);
+check(
+	"research_report question: sent, and the researcher stays to hear the answer",
+	!asking.results[0]?.isError && !asking.results[0].text.includes("自動結束") && asking.ended === 0 && log(HCLOG).includes("要查哪個月？"),
+	`${show(asking.results)} ended=${asking.ended}`,
 );
 check("refusals recorded in the ledger as research-read-only", ledger().filter((e) => e.rule === "research-read-only").length === 5, show(ledger().filter((e) => e.type === "gate")));
 

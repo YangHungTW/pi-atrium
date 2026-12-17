@@ -202,7 +202,7 @@ export const taskHandoff = (name: string, dir: string, admin: boolean) => (prev:
 
 /** A restarted researcher: the notes it left. */
 export const researchHandoff = (name: string, dir: string) => (prev: Terminal) =>
-	`${opening(name, prev, "研究員")}先看 ${dir}/ 裡已有的筆記和腳本，接上進度再繼續。\n\n---`;
+	`${opening(name, prev, "研究員")}先看 ${dir}/ 裡已有的 ANSWER.md、筆記和腳本，接上進度再繼續。\n\n---`;
 
 /** A restarted worker, reviewer or verifier: the contract and what the worktree already has. */
 export const worktreeHandoff = (name: string, who: string, reqMd: string, wt: string) => (prev: Terminal) =>

@@ -8,7 +8,7 @@ import { test } from "node:test";
 import "./no-real-remote.mjs";
 
 for (const k of Object.keys(process.env)) if (k.startsWith("PI_ATRIUM_")) delete process.env[k];
-const { RESEARCH_KEEP_MS, candidates, removable, sweepFinished } = await import("../extensions/lib/sweep.ts");
+const { CLOSED_GRACE_MS, RESEARCH_KEEP_MS, candidates, endIdleOfClosed, idleOfClosed, removable, sweepFinished } = await import("../extensions/lib/sweep.ts");
 const { agentName } = await import("../extensions/lib/common.ts");
 
 const req = (id, status, type) => ({ id, project: "shop", status, ...(type ? { type } : {}) });
@@ -84,4 +84,58 @@ test("sweepFinished: removes by address what may go, returns the names; skips wh
 	assert.deepEqual(await sweepFinished(async () => ({ code: 1, stdout: "" }), REQS, now, ""), []);
 	assert.deepEqual(await sweepFinished(async () => ({ code: 0, stdout: "{" }), REQS, now, ""), []);
 	assert.deepEqual(await sweepFinished(async () => Promise.reject(new Error("no hc")), REQS, now, ""), []);
+});
+
+// live agents of a closed requirement: ended (hc kill), so a later round removes them
+const NOW = Date.parse("2026-12-17T10:00:00Z");
+const at = (ms) => new Date(NOW - ms).toISOString();
+const live = (address, name, status) => ({ address, name, state: "live", ...(status ? { status } : {}) });
+const CLOSED = [
+	{ ...req("20261216-merged", "done"), updated: at(CLOSED_GRACE_MS) },
+	{ ...req("20261216-killed", "killed"), updated: at(60 * 60 * 1000) },
+	{ ...req("20261216-just", "done"), updated: at(CLOSED_GRACE_MS - 1) },
+	{ ...req("20261216-open", "implementing"), updated: at(60 * 60 * 1000) },
+	{ ...req("20261216-t2", "done", "task"), updated: at(60 * 60 * 1000) },
+	req("20261216-undated", "done"),
+];
+
+test("idleOfClosed: idle workers, reviewers and verifiers of a requirement closed for the grace time; nothing else", () => {
+	const terms = [
+		live("t1", "w-20261216-merged", "idle"),
+		live("t2", "r-20261216-merged", "done"),
+		live("t3", "v-20261216-killed", "idle"),
+		live("t4", "w-20261216-killed", "working"),
+		live("t5", "r-20261216-killed", "blocked"), // at a permission dialog
+		live("t6", "v-20261216-merged"), // herdr does not know
+		live("t7", "w-20261216-just", "idle"), // closed a moment ago: a last report may be on its way
+		live("t8", "w-20261216-open", "idle"),
+		live("t9", "w-20261216-not-on-board", "idle"), // may be another board's
+		live("t10", "a-20261216-t2", "idle"), // a task's: the person may still talk to it
+		live("t11", "q-20261216-scope", "idle"),
+		live("t12", "owner-shop", "idle"),
+		live("t13", "dispatcher", "idle"),
+		live("t14", "o1-w-20261216-merged", "idle"), // another office's
+		live("t15", "w-20261216-undated", "idle"), // no time on the requirement: left alone
+		live("t16", null, "idle"),
+		{ ...fin("t17", "w-20261216-merged"), status: "idle" },
+	];
+	assert.deepEqual(idleOfClosed(terms, CLOSED, NOW, "").map((t) => t.address), ["t1", "t2", "t3"]);
+	assert.deepEqual(idleOfClosed(terms, CLOSED, NOW, "o1-"), [], "from another office: none of these is its own to end");
+	const id = "20261216-a-very-long-requirement-name";
+	assert.deepEqual(idleOfClosed([live("t1", agentName(`w-${id}`), "idle")], [{ ...req(id, "done"), updated: at(CLOSED_GRACE_MS) }], NOW, "").length, 1, "a long name cut with a hash");
+});
+
+test("endIdleOfClosed: hc kill by address, returns the names ended; a failing kill is skipped; never throws", async () => {
+	const calls = [];
+	const hc = async (args) => {
+		calls.push(args.join(" "));
+		if (args[0] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: [live("t1", "w-20261216-merged", "idle"), live("t2", "r-20261216-merged", "idle"), live("t4", "w-20261216-killed", "working")] }) };
+		if (args[0] === "kill") return { code: args[1] === "t2" ? 1 : 0, stdout: "" };
+		throw new Error(`unexpected ${args}`);
+	};
+	assert.deepEqual(await endIdleOfClosed(hc, CLOSED, NOW, ""), ["w-20261216-merged"]);
+	assert.deepEqual(calls, ["ls --json", "kill t1", "kill t2"]);
+	assert.deepEqual(await endIdleOfClosed(async () => ({ code: 1, stdout: "" }), CLOSED, NOW, ""), []);
+	assert.deepEqual(await endIdleOfClosed(async () => ({ code: 0, stdout: "{" }), CLOSED, NOW, ""), []);
+	assert.deepEqual(await endIdleOfClosed(async () => Promise.reject(new Error("no hc")), CLOSED, NOW, ""), []);
 });

@@ -33,6 +33,28 @@ export function reportHeader(role: string, who: string | undefined, project: str
 }
 
 export default function reportTools(pi: ExtensionAPI) {
+	/**
+	 * A researcher ends once its answer is reported (herdr only): the answer is in ANSWER.md, and pi would wait for a
+	 * next message for ever. A later question (research_start, same id) starts it again with a handoff
+	 * (lib/restart.ts). `sending`: the report's hc calls, which must be over before pi goes.
+	 */
+	let endAfterReport = false;
+	const sending: Promise<unknown>[] = [];
+	pi.on("agent_settled", async (event, ctx) => {
+		if (!endAfterReport) return;
+		endAfterReport = false;
+		for (let n = -1; n !== sending.length; ) {
+			n = sending.length;
+			await Promise.all(sending);
+			await new Promise((res) => setTimeout(res, 50)); // a second address, or the outbox, starts after the first fails
+		}
+		sending.length = 0;
+		// the owner asked again in the meantime, or the person stopped the run: stay
+		if (event.aborted || ctx.hasPendingMessages()) return;
+		appendLedger({ type: "agent-ended", why: "research-reported" });
+		ctx.shutdown();
+	});
+
 	pi.registerTool({
 		name: "owner_report",
 		label: "Report to owner",
@@ -97,8 +119,18 @@ export default function reportTools(pi: ExtensionAPI) {
 			const who = process.env.HC_TERMINAL_ID;
 			const msg = `${reportHeader("researcher", who, project, id, p.kind)} ${body}${p.kind === "done" ? `（答案：${researchDir(c.top, id)}/ANSWER.md）` : ""}`;
 			appendLedger({ type: "research-report", project, id, kind: p.kind, from: who ?? role });
-			const sent = reportToOwnerWith((cmd, args, opts) => pi.exec(cmd, args, opts), { project, id }, msg);
-			return text(sent || "沒有可回報的負責人。");
+			const ends = role === "researcher" && p.kind === "done" && !!process.env.HC_TERMINAL_ID;
+			const sent = reportToOwnerWith(
+				(cmd, args, opts) => {
+					const call = pi.exec(cmd, args, opts);
+					if (ends) sending.push(call.catch(() => undefined));
+					return call;
+				},
+				{ project, id },
+				msg,
+			);
+			if (ends && sent) endAfterReport = true;
+			return text(sent ? `${sent}${ends ? "\n研究完成：這一輪結束後這個 session 會自動結束。負責人之後再問，會重開一個研究員，從 ANSWER.md 和這個資料夾的筆記接上。" : ""}` : "沒有可回報的負責人。");
 		},
 	});
 }
