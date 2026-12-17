@@ -131,7 +131,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
   "adminZones": [],
   "herdr": { "layout": null },
   "gate": { "reuseMinutes": 60 },
-  "owner": { "compactAtTokens": 80000 },
+  "owner": { "compactAtTokens": 80000, "maxActive": 3 },
   "dispatcher": { "compactAtTokens": 60000 },
   "review": { "smallChangeLines": null },
   "confirm": { "gateCmdsWithPlan": true, "autoStagingPr": true, "doubleConfirm": "prod" },
@@ -155,6 +155,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | `watchdog.goneMinutes` | `10` | 進行中的需求，負責人或 worker 的終端不見了，而且看板這麼多分鐘沒變化，總管就跟你說（剛開的 worker 不會被誤報） | `PI_ATRIUM_GONE_MINUTES` |
 | `gate.reuseMinutes` | `60` | 需求的閘門和檢查在同一個 commit、同樣的指令、乾淨的工作目錄已經全過時，這麼多分鐘內再跑就沿用那次結果，不重跑（見〈閘門結果的沿用〉）。`null`：每次都重跑 | `PI_ATRIUM_GATE_REUSE_MINUTES`（`none` 是每次都重跑） |
 | `owner.compactAtTokens` | `80000` | 負責人跑完一輪、閒下來時，context 超過這麼多 token 就主動壓縮（compact）。需求的狀態都在看板和 REQ.md，壓縮後它會重讀，摘要只留那裡沒有的事（`extensions/owner-context.ts`，ledger 記成 `owner-compact`）。`null`：只用 pi 自己在 context 快滿時的壓縮 | `PI_ATRIUM_OWNER_COMPACT_TOKENS`（`none` 是不提早壓縮） |
+| `owner.maxActive` | `3` | 一個專案同時進行的需求數（planning、plan_review、implementing、verifying）。到了這個數量，`req_update` 不讓新的或排隊中的需求開始，負責人改用 queued 排隊；有需求開了 PR、完成或卡住就空出位置。已經在做的（例如卡住後回來）不受限。`null`：不限 | `PI_ATRIUM_MAX_ACTIVE`（`none` 是不限） |
 | `dispatcher.compactAtTokens` | `60000` | 總管也一樣：跑完一輪、閒下來時，context 超過這麼多 token 就主動壓縮。總管活得跟 office 一樣久，每一則回報都進它的 context，而需求和任務的狀態都在看板，所以摘要只留看板沒有的事：你交代過還沒做完的、你和它互相還沒回答的問題、正在等你處理的事、你說過的偏好（ledger 記成 `dispatcher-compact`）。`null`：只用 pi 自己的壓縮 | `PI_ATRIUM_DISPATCHER_COMPACT_TOKENS`（`none` 是不提早壓縮） |
 | `review.smallChangeLines` | `null` | 設成數字（例如 `30`）之後，分支相對 `origin/main` 的變更不超過這麼多行（新增加刪除）、沒有改到敏感路徑、測試也沒有被放寬時，`reviewer_start` 不啟動 reviewer，由閘門和驗收員把關；負責人判斷需要時用 `force=true` 照樣啟動。敏感路徑：檔名或路徑裡有 auth、login、session、permission、policy、secret、credential、token、password、crypt、payment、billing、sandbox，以及 migration、`.sql`、`.github/`、Dockerfile、compose 檔、`.tf`、`.env*`、install / deploy 腳本、相依套件清單（`extensions/lib/review-policy.ts`）。每次略過 ledger 記 `review-skipped`。`null`：每個變更都 review | `PI_ATRIUM_REVIEW_SMALL_CHANGE_LINES`（`none` 是每個變更都 review） |
 | `confirm.gateCmdsWithPlan` | `true` | 核准計畫時，專案閘門和需求檢查指令一起核准；之後內容沒變就不再問。`false`：每組指令第一次執行時才問（舊行為） | `PI_ATRIUM_GATE_CMDS_WITH_PLAN`（`true` / `false`） |
@@ -335,7 +336,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 | 階段 | 意思 |
 | --- | --- |
-| queued | 已接下，等空出位置（每個負責人同時最多 3 個） |
+| queued | 已接下，等空出位置（每個專案同時進行的需求有上限，`owner.maxActive`，預設 3 個） |
 | planning | 規劃中，正在寫合約 |
 | plan_review | 計畫待你確認 |
 | implementing | worker 實作中 |

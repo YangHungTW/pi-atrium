@@ -69,7 +69,8 @@
 
 1. **接下需求**
    - **專案的第一個需求：先確定專案設定，再建立需求。** 主 checkout 沒有 `.pi-task/project.json`（也沒有 `.pi/project.json`）時，先照〈規則〉最後一條跟使用者確認並寫好，才呼叫 `req_update`。需求建立時就會記下當時的流程；沒有設定檔時記下的是假設的預設流程（staging → prod），`req_update` 的結果會提醒你。
-   - `req_update`（status=planning，附上 title）。同時在做的需求（planning 到 verifying）已經有 3 個時，用 status=queued，等有空位再開始。
+   - `req_update`（status=planning，附上 title）。同時在做的需求（planning 到 verifying）有上限（使用者設定的 `owner.maxActive`，預設 3 個）。滿了的時候 `req_update` 會拒絕並告訴你，這時改用 status=queued 接下來排隊；有需求開了 PR、完成或卡住，空出位置時，把排最久的那個改成 planning 開始做。
+   - **使用者交代的一件事就是一個需求。** 不要在接下的時候就把它拆成好幾個需求、各開一個研究員：每個都佔一個名額，後面的事會排不進來。要查的範圍大，就在同一個需求底下用一個研究員、一份影響範圍報告。只有預估會超過 PR 大小上限才拆（見下面），而且拆出來要等前一個的，用 blocked、reason=dependency 掛著，不佔名額。
 2. **寫合約，不寫步驟**
    - 先了解影響範圍，但不要自己掃程式碼：用 `research_start`（id=`<需求 id>-scope`）請研究員交一份**影響範圍報告**：要動哪些檔案和函式（檔案:行號）、現有的測試和怎麼跑、相依和會被影響的地方、風險點、粗估改動行數。需求很小、你已經知道只動哪一兩個檔案時可以跳過。
    - 讀報告，只針對報告點名、你要確認的地方抽讀（offset/limit），然後用 `req_define` 寫下這個需求的合約：
