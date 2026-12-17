@@ -406,7 +406,11 @@ export function routineReason(ruleId: string, command: string, ctx: WorktreeCont
 		if (RM_RE.test(command) && !all.some((w) => RM_RE.test(w.join(" ")))) return undefined;
 		const inert = runsNoText(command, all);
 		const dirs = moved ? foldersOf(command, all, ctx) : undefined;
-		const where = hits.map((w) => (inert && searchText(w) ? "worktree" : rmRoutine(w, ctx, moved, dirs)));
+		// every cd of the line goes to the folder it is in already (cd <worktree> && …, as agents prefix their
+		// commands): taken or not, each command runs there, so the line is read as one that does not move
+		const here = realPath(ctx.cwd);
+		const stays = !!dirs && dirs.every((d) => realPath(d) === here);
+		const where = hits.map((w) => (inert && searchText(w) ? "worktree" : rmRoutine(w, ctx, moved && !stays, dirs)));
 		if (where.includes(undefined)) return undefined;
 		return where.includes("tmp") ? RM_IN_TMP : ROUTINE[rule];
 	}

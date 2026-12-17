@@ -95,6 +95,26 @@ test("1. a change of folder behind builtin, command or time is a change of folde
 	assert.equal(routineReason("git-push", "cd .pi-task/tmp/mut && git push origin main", ctx), undefined, "other rules are not relaxed");
 });
 
+test("1. a cd to the folder the line is in already is no move: agents prefix commands with cd <worktree> &&", () => {
+	for (const c of [`cd ${WT} && rm -rf tmp/cache log/x`, `cd ${WT}/ && bundle exec rspec; rm -rf coverage`, "cd . && rm -rf src/dist", `cd ${WT} && make; cd ${WT} && rm -rf tmp/x`]) assert.ok(rm(c), c);
+	for (const c of [
+		`cd ${WT} && cd src && rm -rf dist`, // a second cd that does move
+		`cd ${WT} && rm -rf .git`,
+		`cd ${WT} && rm -rf .pi-task`,
+		`cd ${WT} && rm -rf ../x`,
+		`cd ${WT} && rm -rf $D`,
+		`cd ${WT} && rm -rf *`,
+		`cd ${T} && rm -rf x`, // another folder
+		`cd ${REPO} && rm -rf x`, // the main checkout
+		`builtin cd ${WT} && rm -rf src/dist`,
+		`cd ${WT} 2>/dev/null && rm -rf src/dist`,
+		`cd ${WT} && sudo rm -rf src/dist`,
+	]) assert.equal(rm(c), undefined, c);
+	const inSrc = { ...ctx, cwd: `${WT}/src` };
+	assert.equal(routineReason("rm-recursive", `cd ${WT} && rm -rf dist`, inSrc), undefined, "run from src: the cd moves, and may fail");
+	assert.ok(routineReason("rm-recursive", `cd ${WT}/src && rm -rf dist`, inSrc));
+});
+
 // 2. approvals are of commands ---------------------------------------------------------------------------
 const pi = {
 	exec: async (cmd, args, opts = {}) => {
@@ -278,4 +298,8 @@ test("5. the report: totals, phases, friction points, each interruption, the rep
 	const text = frictionReport(P, R, EVENTS, FLOW, LEDGER, { replay: true, budget: 3 });
 	for (const part of ["插斷使用者：9 次", "等使用者回答合計 12 分", "由政策自動回答、沒有打擾使用者：1 次；還沒回答：1 次", "閘門實際執行 2 次（沒過 1 次），沿用 1 次", "插斷預算 3 次：超過 6 次", "| implementing | 12-16 01:02 | 24 分 | 75% |", "| approve_gate_cmds | 4 | 4 分 |", "| permission:rm-recursive | 2 | 5 分 |", "不會（rm-in-worktree）", "不會（commands-already-approved）", "3 次不會再問，剩 6 次"]) assert.ok(text.includes(part), `${part}\n${text}`);
 	assert.match(frictionReport("monaco-rails", "20261216-fop868-basket", EVENTS, FLOW, LEDGER), /找不到 monaco-rails\/20261216-fop868-basket 的紀錄/);
+	const full = frictionReport(P, R, EVENTS, FLOW, LEDGER, { replay: true, full: true });
+	assert.ok(full.includes("## 完整內容（現在還會問的）") && full.includes("sudo systemctl restart x") && full.includes("$ bin/diff-gate --strict") && full.includes(`位置 ${WT}`), full);
+	assert.ok(!full.split("## 完整內容")[1].includes("rm -rf .pi-task/tmp/x"), "what is no longer asked is left out");
+	assert.ok(frictionReport(P, R, EVENTS, FLOW, LEDGER, { full: true }).split("## 完整內容")[1].includes("rm -rf .pi-task/tmp/x"), "without the replay: every interruption");
 });

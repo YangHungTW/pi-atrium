@@ -204,7 +204,7 @@ const mins = (ms: number): string => (ms >= 3_600_000 ? `${(ms / 3_600_000).toFi
 const hhmm = (ts: string): string => ts.slice(5, 16).replace("T", " ");
 
 /** The report, as markdown. */
-export function frictionReport(project: string, req: string, events: Line[], flow: Line[], ledger: Line[], opts: { replay?: boolean; budget?: number | null } = {}): string {
+export function frictionReport(project: string, req: string, events: Line[], flow: Line[], ledger: Line[], opts: { replay?: boolean; budget?: number | null; full?: boolean } = {}): string {
 	const phases = timelineOf(events, project, req);
 	const asks = asksOf(flow, project, req);
 	const mine = interruptions(asks);
@@ -244,6 +244,12 @@ export function frictionReport(project: string, req: string, events: Line[], flo
 	if (replayed) {
 		const still = [...replayed.values()].filter((r) => !r.now).length;
 		lines.push("", "## 回放", `用現在的規則重讀這 ${mine.length} 次插斷：${mine.length - still} 次不會再問，剩 ${still} 次。`, "權限確認是用現在的權限規則重讀指令；閘門和檢查指令是照「核准過的指令不再問」重算。計畫核准、開 PR、殺掉需求照舊會問，這是刻意的。worktree 已經不在時，是照紀錄裡的位置當成 worktree 來讀。");
+	}
+	if (opts.full) {
+		// what the table cuts short: the whole command or detail of each interruption (of those still asked, with replay)
+		const shown = mine.filter((a) => !replayed || !replayed.get(a.id)?.now);
+		lines.push("", `## 完整內容${replayed ? "（現在還會問的）" : ""}`);
+		for (const a of shown) lines.push("", `### ${hhmm(a.askedAt)}　${category(a)}${a.where ? `　位置 ${a.where}` : ""}`, "```", (a.kind === "permission" ? (a.command ?? "") : a.detail).trim(), "```");
 	}
 	const rules = Object.entries(counts.rules).sort((a, b) => b[1] - a[1]);
 	if (rules.length) lines.push("", "## 權限規則（ledger）", ...rules.map(([k, n]) => `- ${k}：${n} 次`));
