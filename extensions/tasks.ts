@@ -31,6 +31,7 @@ import { endedText, finished, look, type Reached, sendOrStart, StartError, taskH
 import { confirmVia } from "./lib/ask-bridge.ts";
 import { adminEnabled, engineMode } from "./lib/config.ts";
 import { hcSend, reportToDispatcher } from "./lib/herdr.ts";
+import { progressOnly } from "./lib/progress.ts";
 import { KIND_LABEL, KINDS, newId, renderTaskMd, taskRequirement } from "./lib/task-brief.ts";
 
 const TASK_STATUSES: Status[] = ["implementing", "blocked", "delivered", "cancelled"];
@@ -152,7 +153,7 @@ export default function tasks(pi: ExtensionAPI) {
 			writeReq(r);
 			appendLedger({ type: "task", id: r.id, status });
 			const where = status === "delivered" ? `成果在 ${r.worktree}（先看 RESULT.md）。` : "";
-			const sent = reportToDispatcher(pi, `[任務] ${r.id}「${r.title}」：${statusText(r)}。${p.note}${where}`);
+			const sent = reportToDispatcher(pi, `[任務] ${r.id}「${r.title}」：${statusText(r)}。${p.note}${where}`, { quiet: progressOnly(r.status, r.blocked?.reason) });
 			const freed = releaseWaiters(r, role, (cmd, args, opts) => pi.exec(cmd, args, opts));
 			return text(`已更新任務 ${r.id} → ${statusText(r)}。${sent}${freed ? `\n${freed}` : ""}`);
 		},

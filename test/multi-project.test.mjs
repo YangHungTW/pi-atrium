@@ -162,8 +162,12 @@ const o1 = await run(
 check("owner: tools", ["board", "req_update", "req_worktree", "open_pr", "memory_propose", "run_gate"].every((t) => o1.active.includes(t)) && !["edit", "req_verify", "projects_list"].some((t) => o1.active.includes(t)), o1.active.join(","));
 check("owner: role prompt + project memory section", o1.sys.includes("你的角色：專案負責人") && o1.sys.includes("專案記憶（"));
 check("owner: creates requirement on the board", existsSync(`${HOME}/.pi/board/shop/${id}.json`) && o1.results[0].text.includes("規劃中"), o1.results[0].text);
-const planningSent = await logged(HCLOG, "hc send t1 [shop] 20261204-coupon「優惠券到期提醒」：規劃中");
-check("owner: reports to dispatcher via hc", planningSent.includes("hc send t1 [shop] 20261204-coupon「優惠券到期提醒」：規劃中"), planningSent);
+const progressLog = () => { try { return readFileSync(`${HOME}/.pi/atrium-state/progress.jsonl`, "utf8"); } catch { return ""; } };
+check(
+	"owner: planning is only progress: kept for the dispatcher's next turn (progress.jsonl), not sent with hc; the owner is told so",
+	progressLog().includes("[shop] 20261204-coupon「優惠券到期提醒」：規劃中") && !log(HCLOG).includes("hc send t1 [shop] 20261204-coupon「優惠券到期提醒」：規劃中") && o1.results[0].text.includes("只是進度"),
+	progressLog() + o1.results[0].text,
+);
 check("owner: req_define writes the contract as REQ.md", !o1.results[1].isError && readFileSync(`${SHOP}/.pi-task/req/${id}/REQ.md`, "utf8").includes("到期前三天寄出提醒"), o1.results[1].text);
 check("owner: cannot write code", o1.results[2].isError, o1.results[2].text);
 check("owner: manual git worktree add is refused (the owner has no bash)", o1.results[3].isError && !o1.active.includes("bash") && !existsSync(`${ROOT}/elsewhere`), o1.results[3].text);
