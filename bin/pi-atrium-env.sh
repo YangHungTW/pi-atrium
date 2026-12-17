@@ -118,9 +118,39 @@ run_pi() {
     set -- --model "$model" "$@"
   fi
   if [ "${PI_ATRIUM_ENGINE:-}" = "1" ]; then
+    unset PI_ATRIUM_HANDOVER_GO PI_ATRIUM_HANDOVER_FROM
     run_sandboxed "$pi_bin" "$@"
   fi
-  exec "$pi_bin" "$@"
+  # Without the launcher's own path (a script that sources this file some other way): pi as always.
+  if [ -z "${self:-}" ] || [ -n "${PI_ATRIUM_NO_HANDOVER:-}" ]; then
+    unset PI_ATRIUM_HANDOVER_GO PI_ATRIUM_HANDOVER_FROM
+    exec "$pi_bin" "$@"
+  fi
+  # A hand-over (extensions/lifecycle.ts): this shell stays the terminal's program and starts pi again when the
+  # agent asked for it, so herdr keeps the terminal, its name and the agents started from it. The new pi gets
+  # only the hand-over as its message; atrium.env is read again because the launcher itself runs again.
+  handover_from="${PI_ATRIUM_HANDOVER_FROM:-}"
+  unset PI_ATRIUM_HANDOVER_FROM
+  if [ -n "$handover_from" ]; then
+    set -- "$@" "[交接] 你接手同一個角色：前一個 session 剛被換下來，你看不到它的對話。先讀交接檔 ${handover_from}，照它和你的角色說明接著做。"
+  fi
+  PI_ATRIUM_HANDOVER_GO="${TMPDIR:-/tmp}/pi-atrium-handover-$$.go"
+  export PI_ATRIUM_HANDOVER_GO
+  rm -f "$PI_ATRIUM_HANDOVER_GO"
+  # job control: pi runs as the terminal's foreground job, as when typed into a shell, so herdr sees pi (its
+  # status, its prompts), not this script. Without a terminal (a pipe, a test) bash only says it cannot.
+  set -m 2>/dev/null || true
+  code=0
+  "$pi_bin" "$@" || code=$?
+  if [ -s "$PI_ATRIUM_HANDOVER_GO" ]; then
+    PI_ATRIUM_HANDOVER_FROM="$(head -n 1 "$PI_ATRIUM_HANDOVER_GO")"
+    rm -f "$PI_ATRIUM_HANDOVER_GO"
+    export PI_ATRIUM_HANDOVER_FROM
+    # shellcheck disable=SC2086 # the launcher's own flags (pi-worker: --fast), split on purpose
+    exec "$self" ${PI_ATRIUM_RELAUNCH_FLAGS:-}
+  fi
+  rm -f "$PI_ATRIUM_HANDOVER_GO"
+  exit "$code"
 }
 # No default for PI_ATRIUM_PROJECTS_ROOT here: an exported default would hide projectsRoot in atrium.json.
 

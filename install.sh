@@ -300,6 +300,8 @@ if [ "$SRC" != "$ATRIUM_HOME" ]; then
   fi
 fi
 chmod +x "$ATRIUM_HOME"/bin/pi-*
+# running agents compare this with the one they loaded and reload when idle (extensions/lifecycle.ts)
+printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$$" >"$ATRIUM_HOME/.installed"
 ok "檔案已複製"
 
 mkdir -p "$BIN_DIR"

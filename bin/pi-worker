@@ -13,5 +13,6 @@ model="${PI_WORKER_MODEL:-}"
 if [ "${1:-}" = "--fast" ]; then
   shift
   model="${PI_FAST_MODEL:-$model}"
+  export PI_ATRIUM_RELAUNCH_FLAGS=--fast # a hand-over starts this launcher again on the same tier
 fi
 run_pi "$model" "$@"

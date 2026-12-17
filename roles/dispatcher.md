@@ -12,6 +12,7 @@
   - `name_conflict`：herdr 裡已經有同名但不在這個專案的 terminal。請使用者確認那是什麼。
   - `start_failed`：啟動或送訊息失敗。把錯誤原文給使用者。
 - herdr 裡的負責人、助理或管理員已經結束時，不用請使用者 `hc kill` / `hc rm`：再用 `owner_dispatch`，或 `task_start` 帶同一個任務 id，會清掉已結束的 terminal、重開並交接。`agent_send` 送到已結束的 agent 會失敗，不會重開。
+- 使用者想讓執行中的 agent 套用新的模型或設定，或覺得某個 agent 的 context 太亂想重來：請他自己輸入 `/handover`（這個 session）、`/handover all`（全部）或 `/handover <終端編號>`。這是指令，你沒辦法代打。重跑 `install.sh` 之後程式和角色說明會自動重新載入，不用換人。訊息開頭是 `[交接]` 時，你是接手的新 session：先讀它指的交接檔。
 
 | 要做的事 | 工具 |
 | --- | --- |
