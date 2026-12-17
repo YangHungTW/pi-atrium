@@ -10,7 +10,8 @@
  * lib/outbox.ts redeliverToOwners). The message starts with who sends it and for which requirement.
  * Anywhere but the board's worktree of a requirement, on its branch, it is refused and nothing is sent.
  */
-import { basename } from "node:path";
+import { readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { appendLedger, getRole, realPath, slug } from "./lib/common.ts";
@@ -19,6 +20,7 @@ import { checkoutOf } from "./lib/main-checkout.ts";
 import { reportToOwnerWith } from "./lib/herdr.ts";
 import { displayName, withTerminal } from "./lib/agent-names.ts";
 import { researchDir } from "./lib/research.ts";
+import { reviewOutcome } from "./lib/review-policy.ts";
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });
 
@@ -56,6 +58,16 @@ export default function reportTools(pi: ExtensionAPI) {
 			const who = process.env.HC_TERMINAL_ID;
 			const msg = `${reportHeader(role, who, r.project, r.id, p.kind)} ${body}`;
 			appendLedger({ type: "owner-report", project: r.project, id: r.id, kind: p.kind, from: who ?? role });
+			// what the review concluded, so that what reviews find can be counted (lib/review-policy.ts)
+			if (role === "reviewer" && p.kind === "done") {
+				let md: string | undefined;
+				try {
+					md = readFileSync(join(top, ".pi-task", "REVIEW.md"), "utf8");
+				} catch {
+					// no REVIEW.md: recorded as such
+				}
+				appendLedger({ type: "review", project: r.project, id: r.id, from: who ?? role, ...(md === undefined ? { verdict: "missing" } : reviewOutcome(md)) });
+			}
 			const sent = reportToOwnerWith((cmd, args, opts) => pi.exec(cmd, args, opts), r, msg);
 			return text(sent || "你就是這個需求的負責人，沒有另外送出。");
 		},

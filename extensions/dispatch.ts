@@ -25,7 +25,9 @@ import { readReq, writeReq } from "./lib/board-store.ts";
 import { loadProject } from "./lib/project.ts";
 import { projectPath } from "./lib/dispatch.ts";
 import { checkoutOf } from "./lib/main-checkout.ts";
-import { testChangesIn, testNote } from "./lib/test-changes.ts";
+import { testChangesIn, testNote, testsWeakened } from "./lib/test-changes.ts";
+import { changeSizeIn, reviewReason } from "./lib/review-policy.ts";
+import { config } from "./lib/config.ts";
 import { type Agent, endedText, finished, hcError, look, ownerHandoff, researchHandoff, sendOrStart, StartError, unreachable, worktreeHandoff } from "./lib/restart.ts";
 import { researchDir } from "./lib/research.ts";
 import { chooseTier, FAST_MAX_FAILS, type TierChoice, type WorkerTier, workerLauncher } from "./lib/worker-tier.ts";
@@ -136,7 +138,7 @@ export default function dispatchTools(pi: ExtensionAPI) {
 	});
 
 	/** Start (or, when it runs there already, message) the requirement's worker, reviewer or verifier in its worktree. */
-	async function startInWorktree(kind: "worker" | "reviewer" | "verifier", cwd: string, id: string, brief: string | undefined, asked?: WorkerTier) {
+	async function startInWorktree(kind: "worker" | "reviewer" | "verifier", cwd: string, id: string, brief: string | undefined, asked?: WorkerTier, force?: boolean) {
 		const here = checkoutOf(cwd);
 		const main = here?.mainTop ?? here?.top ?? cwd;
 		const project = slug(basename(main));
@@ -146,6 +148,18 @@ export default function dispatchTools(pi: ExtensionAPI) {
 		if (!r.worktree || !wt) throw new Error(`需求 ${project}/${id} 還沒有 worktree：先用 req_worktree 建立。worker、reviewer 和驗收員只在需求的 worktree 裡工作。`);
 		if (wt.main || wt.branch !== r.branch) {
 			throw new Error(`${r.worktree} 不是需求 ${project}/${id} 的 worktree（${wt.main ? "是主 checkout" : `分支是 ${wt.branch || "（detached）"}，不是 ${r.branch}`}）。請使用者確認。`);
+		}
+		// a small change with nothing sensitive in it goes without a reviewer, when the person set a size (lib/review-policy.ts)
+		const limit = config().review.smallChangeLines;
+		if (kind === "reviewer" && limit !== null && !force) {
+			const size = changeSizeIn(r.worktree, "origin/main");
+			const changed = testChangesIn(r.worktree, "origin/main");
+			if (!reviewReason(size, limit, !changed || testsWeakened(changed))) {
+				appendLedger({ type: "review-skipped", project, id, lines: size!.lines, files: size!.files.length, limit });
+				return text(
+					`沒有啟動 reviewer：這個分支只改了 ${size!.lines} 行（${size!.files.length} 個檔案），沒有敏感路徑，測試也沒有被放寬，照設定（review.smallChangeLines=${limit}）由閘門和驗收員把關。你判斷還是需要 review 的話，用 force=true 再呼叫一次。`,
+				);
+			}
 		}
 		const reqMd = join(main, TASK_DIR, "req", id, "REQ.md");
 		const extra = brief?.trim() ? `\n\n${brief.trim()}` : "";
@@ -279,13 +293,16 @@ export default function dispatchTools(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "reviewer_start",
 		label: "Reviewer start",
-		description: "Start the requirement's reviewer in its worktree (as the board records it; you do not give a folder). When it already runs there, the brief is sent to it instead.",
+		description:
+			"Start the requirement's reviewer in its worktree (as the board records it; you do not give a folder). When it already runs there, the brief is sent to it instead. " +
+			"When the person set review.smallChangeLines and the branch changes at most that many lines, in no sensitive path and without weakened tests, no reviewer is started and the result says so: go on with the verifier's result. force=true starts one anyway.",
 		parameters: Type.Object({
 			id: Type.String({ description: "Requirement id" }),
 			brief: Type.Optional(Type.String({ description: "What to look at in particular" })),
+			force: Type.Optional(Type.Boolean({ description: "Start a reviewer even for a change small enough to go without one" })),
 		}),
 		async execute(_id, p, _signal, _onUpdate, ctx) {
-			return startInWorktree("reviewer", ctx.cwd, p.id, p.brief);
+			return startInWorktree("reviewer", ctx.cwd, p.id, p.brief, undefined, p.force);
 		},
 	});
 

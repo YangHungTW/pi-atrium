@@ -21,6 +21,13 @@
  *       "compactAtTokens": 80000     once idle with more context than this, it compacts (the board and REQ.md keep the state);
  *                                    null: only pi's own compaction, when the context window is nearly full
  *     },
+ *     "review": {                                                the reviewer (lib/review-policy.ts)
+ *       "smallChangeLines": null     a number: reviewer_start starts no reviewer for a change of at most that many lines that
+ *                                    touches no sensitive path and weakens no test (the verifier still checks it); null: always
+ *     },
+ *     "dispatcher": {                                            the dispatcher's session (extensions/owner-context.ts)
+ *       "compactAtTokens": 60000     the same for the dispatcher (the board keeps the state); null: pi's own only
+ *     },
  *     "confirm": {                                               how often the person is asked (lib/confirm-policy.ts)
  *       "gateCmdsWithPlan": true,    gate and check commands are approved with the plan; false: asked on first run
  *       "autoStagingPr": true,       a PR that is not the last (prod) one opens without asking once the plan is approved
@@ -93,6 +100,16 @@ export interface AtriumConfig {
 		/** Context tokens above which an idle owner compacts. null: never early (pi's own compaction only). */
 		compactAtTokens: number | null;
 	};
+	/** The reviewer (lib/review-policy.ts). */
+	review: {
+		/** Changed lines up to which a change without sensitive paths or weakened tests gets no reviewer. null: every change gets one. */
+		smallChangeLines: number | null;
+	};
+	/** The dispatcher's session (extensions/owner-context.ts). */
+	dispatcher: {
+		/** Context tokens above which an idle dispatcher compacts. null: never early (pi's own compaction only). */
+		compactAtTokens: number | null;
+	};
 	/** Fewer confirms; each setting at its old value (false, false, "all") behaves as before. */
 	confirm: {
 		/** Approving a plan also approves its gate and check commands (their hash); a change asks again. */
@@ -155,6 +172,8 @@ export const ENV_VARS = {
 	"watchdog.goneMinutes": "PI_ATRIUM_GONE_MINUTES",
 	"gate.reuseMinutes": "PI_ATRIUM_GATE_REUSE_MINUTES",
 	"owner.compactAtTokens": "PI_ATRIUM_OWNER_COMPACT_TOKENS",
+	"dispatcher.compactAtTokens": "PI_ATRIUM_DISPATCHER_COMPACT_TOKENS",
+	"review.smallChangeLines": "PI_ATRIUM_REVIEW_SMALL_CHANGE_LINES",
 	"confirm.gateCmdsWithPlan": "PI_ATRIUM_GATE_CMDS_WITH_PLAN",
 	"confirm.autoStagingPr": "PI_ATRIUM_AUTO_STAGING_PR",
 	"confirm.doubleConfirm": "PI_ATRIUM_DOUBLE_CONFIRM",
@@ -235,6 +254,8 @@ export function defaults(env: Env = process.env): AtriumConfig {
 		watchdog: { stallMinutes: 120, goneMinutes: 10 },
 		gate: { reuseMinutes: 60 },
 		owner: { compactAtTokens: 80_000 },
+		dispatcher: { compactAtTokens: 60_000 },
+		review: { smallChangeLines: null },
 		confirm: { gateCmdsWithPlan: true, autoStagingPr: true, doubleConfirm: "prod" },
 		shellEnv: { allow: [] },
 		sandbox: { hubPorts: [], denyRead: [] },
@@ -296,6 +317,8 @@ type Fields = {
 	goneMinutes?: number;
 	reuseMinutes?: number | null;
 	compactAtTokens?: number | null;
+	dispatcherCompactAtTokens?: number | null;
+	smallChangeLines?: number | null;
 	gateCmdsWithPlan?: boolean;
 	autoStagingPr?: boolean;
 	doubleConfirm?: DoubleConfirm;
@@ -307,12 +330,14 @@ type Fields = {
 };
 
 const FIELDS: Record<string, readonly string[]> = {
-	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "watchdog", "gate", "owner", "confirm", "shellEnv", "sandbox", "allowCommands", "allowWrite"],
+	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "watchdog", "gate", "owner", "dispatcher", "review", "confirm", "shellEnv", "sandbox", "allowCommands", "allowWrite"],
 	backpressure: ["maxAwaiting", "remindAt"],
 	herdr: ["layout", "worktreeSpace"],
 	watchdog: ["stallMinutes", "goneMinutes"],
 	gate: ["reuseMinutes"],
 	owner: ["compactAtTokens"],
+	dispatcher: ["compactAtTokens"],
+	review: ["smallChangeLines"],
 	confirm: ["gateCmdsWithPlan", "autoStagingPr", "doubleConfirm"],
 	shellEnv: ["allow"],
 	sandbox: ["hubPorts", "denyRead"],
@@ -413,6 +438,26 @@ function parseFile(raw: unknown): Fields | { error: string } {
 		if (o.compactAtTokens !== undefined) {
 			if (o.compactAtTokens !== null && !positiveInt(o.compactAtTokens)) return { error: "owner.compactAtTokens 要是正整數（token 數），或 null（不提早 compact）" };
 			out.compactAtTokens = o.compactAtTokens as number | null;
+		}
+	}
+	if (raw.dispatcher !== undefined) {
+		const d = raw.dispatcher;
+		if (!isObject(d)) return { error: 'dispatcher 要是物件，例如 { "compactAtTokens": 60000 }' };
+		const bad3 = unknownFields(d, "dispatcher");
+		if (bad3) return { error: bad3 };
+		if (d.compactAtTokens !== undefined) {
+			if (d.compactAtTokens !== null && !positiveInt(d.compactAtTokens)) return { error: "dispatcher.compactAtTokens 要是正整數（token 數），或 null（不提早 compact）" };
+			out.dispatcherCompactAtTokens = d.compactAtTokens as number | null;
+		}
+	}
+	if (raw.review !== undefined) {
+		const v = raw.review;
+		if (!isObject(v)) return { error: 'review 要是物件，例如 { "smallChangeLines": 30 }' };
+		const bad4 = unknownFields(v, "review");
+		if (bad4) return { error: bad4 };
+		if (v.smallChangeLines !== undefined) {
+			if (v.smallChangeLines !== null && !positiveInt(v.smallChangeLines)) return { error: "review.smallChangeLines 要是正整數（行數），或 null（每個變更都 review）" };
+			out.smallChangeLines = v.smallChangeLines as number | null;
 		}
 	}
 	if (raw.confirm !== undefined) {
@@ -545,6 +590,18 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 		else if (/^[1-9]\d*$/.test(compact)) out.compactAtTokens = Number(compact);
 		else errors.push(`${ENV_VARS["owner.compactAtTokens"]}=${compact} 不對：要是正整數（token 數），或 none（不提早 compact）`);
 	}
+	const small = get(ENV_VARS["review.smallChangeLines"]);
+	if (small !== undefined) {
+		if (small === "none") out.smallChangeLines = null;
+		else if (/^[1-9]\d*$/.test(small)) out.smallChangeLines = Number(small);
+		else errors.push(`${ENV_VARS["review.smallChangeLines"]}=${small} 不對：要是正整數（行數），或 none（每個變更都 review）`);
+	}
+	const dCompact = get(ENV_VARS["dispatcher.compactAtTokens"]);
+	if (dCompact !== undefined) {
+		if (dCompact === "none") out.dispatcherCompactAtTokens = null;
+		else if (/^[1-9]\d*$/.test(dCompact)) out.dispatcherCompactAtTokens = Number(dCompact);
+		else errors.push(`${ENV_VARS["dispatcher.compactAtTokens"]}=${dCompact} 不對：要是正整數（token 數），或 none（不提早 compact）`);
+	}
 	for (const k of ["gateCmdsWithPlan", "autoStagingPr"] as const) {
 		const name = ENV_VARS[`confirm.${k}`];
 		const v = get(name);
@@ -592,6 +649,8 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.goneMinutes !== undefined) c.watchdog.goneMinutes = p.goneMinutes;
 	if (p.reuseMinutes !== undefined) c.gate.reuseMinutes = p.reuseMinutes;
 	if (p.compactAtTokens !== undefined) c.owner.compactAtTokens = p.compactAtTokens;
+	if (p.dispatcherCompactAtTokens !== undefined) c.dispatcher.compactAtTokens = p.dispatcherCompactAtTokens;
+	if (p.smallChangeLines !== undefined) c.review.smallChangeLines = p.smallChangeLines;
 	if (p.gateCmdsWithPlan !== undefined) c.confirm.gateCmdsWithPlan = p.gateCmdsWithPlan;
 	if (p.autoStagingPr !== undefined) c.confirm.autoStagingPr = p.autoStagingPr;
 	if (p.doubleConfirm !== undefined) c.confirm.doubleConfirm = p.doubleConfirm;

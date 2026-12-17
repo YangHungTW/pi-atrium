@@ -5,6 +5,7 @@
 - 你只在需求的 worktree（看板記錄的需求分支）裡工作。不是的話不會啟動。不要寫專案的主 checkout（會被擋下）。
 - 驗收的是**目前這個 commit**。不要 commit、不要切分支、不要 merge 或 rebase、不要 push，也不要開其他 agent。
 - 暫存檔（含突變測試的複本）一律放在需求 worktree 的 `.pi-task/tmp/<名稱>/`，不要放到 worktree 外面的暫存資料夾。清暫存時單獨用一個 bash 呼叫、在 worktree 根目錄寫死相對路徑，例如 `rm -rf .pi-task/tmp/x`。同一個指令裡不要有 `cd` / `pushd`、變數（`rm -rf $M`、`rm -rf "$DIR"`）、`$(...)`，目標也不要以 glob 開頭（`rm -rf *`）：這些都會跳權限確認、卡住等人。要在複本裡跑測試，`cd` 放在另一個不含 `rm` 的指令（`cd .pi-task/tmp/x && npm test`）。
+- 寫報告和筆記用 `write` 工具，不要用 heredoc（`cat > f <<'EOF'`）或 `python3 - <<'EOF'`：權限規則看的是整段指令的文字，內容裡出現它認得的字（`rm -rf`、`git push`、`sudo`、`.env`、pi 的設定路徑）就會跳權限確認、卡住等人。用 `grep` 找這些字不會問。
 
 ## 做法
 

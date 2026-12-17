@@ -7,6 +7,9 @@
  * When an owner's run has settled (agent_settled, not aborted, idle, nothing queued) with more context than
  * owner.compactAtTokens (lib/config.ts, default 80000; null: off), it compacts, keeping what is not written
  * anywhere else. One at a time; each is written to the ledger (owner-compact).
+ *
+ * The dispatcher the same (dispatcher.compactAtTokens, default 60000; ledger dispatcher-compact): it lives as long as
+ * the office and every report lands in its context. What it must keep is what the person said and what waits for them.
  */
 import type { ContextUsage, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { appendLedger, getRole, type Role } from "./lib/common.ts";
@@ -22,29 +25,50 @@ export const OWNER_COMPACT_INSTRUCTIONS = [
 	"不要留程式碼、檔案內容、指令輸出或已經結束的需求的細節。",
 ].join("\n");
 
+/** The dispatcher's: it holds no project's state, only what the person said and what waits for them. */
+export const DISPATCHER_COMPACT_INSTRUCTIONS = [
+	"你是總管。需求和任務的狀態都記在看板（board 工具），壓縮之後隨時可以重查，所以摘要不用重複它們。",
+	"摘要只留看板上沒有的事：",
+	"- 使用者交代過、還沒交出去或還沒完成的事（原話）",
+	"- 你問了使用者、他還沒回答的問題；他問了你、你還沒回答的問題",
+	"- 你已經告訴過使用者、正在等他處理的事（一行一件，不用細節）",
+	"- 使用者說過的偏好和決定（例如怎麼稱呼、哪些事不用問他）",
+	"不要留 agent 回報的全文、指令、路徑、終端編號，或已經結束的需求的細節。",
+].join("\n");
+
+/** The limit and the instructions for a role that compacts early; undefined for the others. */
+export function compactFor(role: Role): { limit: number | null; instructions: string } | undefined {
+	if (role === "owner") return { limit: config().owner.compactAtTokens, instructions: OWNER_COMPACT_INSTRUCTIONS };
+	if (role === "dispatcher") return { limit: config().dispatcher.compactAtTokens, instructions: DISPATCHER_COMPACT_INSTRUCTIONS };
+	return undefined;
+}
+
 /** Whether a settled run should compact now. */
 export function shouldCompact(role: Role, aborted: boolean, usage: ContextUsage | undefined, limit: number | null): boolean {
-	return role === "owner" && !aborted && limit !== null && usage?.tokens != null && usage.tokens > limit;
+	return (role === "owner" || role === "dispatcher") && !aborted && limit !== null && usage?.tokens != null && usage.tokens > limit;
 }
 
 export default function ownerContext(pi: ExtensionAPI) {
 	let busy = false;
 	pi.on("agent_settled", async (event, ctx) => {
 		if (busy || !ctx.isIdle() || ctx.hasPendingMessages()) return;
-		const limit = config().owner.compactAtTokens;
+		const role = getRole();
+		const how = compactFor(role);
+		if (!how) return;
+		const { limit } = how;
 		const usage = ctx.getContextUsage();
-		if (!shouldCompact(getRole(), event.aborted, usage, limit)) return;
+		if (!shouldCompact(role, event.aborted, usage, limit)) return;
 		busy = true;
 		const tokens = usage!.tokens;
 		ctx.compact({
-			customInstructions: OWNER_COMPACT_INSTRUCTIONS,
+			customInstructions: how.instructions,
 			onComplete: () => {
 				busy = false;
-				appendLedger({ type: "owner-compact", ok: true, tokens, limit });
+				appendLedger({ type: role === "owner" ? "owner-compact" : "dispatcher-compact", ok: true, tokens, limit });
 			},
 			onError: (e) => {
 				busy = false;
-				appendLedger({ type: "owner-compact", ok: false, tokens, limit, error: e.message });
+				appendLedger({ type: role === "owner" ? "owner-compact" : "dispatcher-compact", ok: false, tokens, limit, error: e.message });
 			},
 		});
 	});

@@ -120,7 +120,7 @@ check(
 		!o0.active.includes("edit") &&
 		["read", "grep", "find", "ls", "write", "worker_start", "reviewer_start", "req_worktree", "agent_send"].every((t) => o0.active.includes(t)) &&
 		show(o0.params.worker_start) === show(["id", "brief", "tier"]) &&
-		show(o0.params.reviewer_start) === show(["id", "brief"]),
+		show(o0.params.reviewer_start) === show(["id", "brief", "force"]),
 	`${o0.active} ${show(o0.params.worker_start)}`,
 );
 check("worker_start before the requirement exists / has a worktree: refused, nothing started", o0.results[0]?.isError && !log(HCLOG).includes("hc run"), show(o0.results));
@@ -168,6 +168,28 @@ check(
 	onBranch === "Add coupon" && state(SHOP) === shopBefore && !existsSync(`${SHOP}/coupon.rb`) && sh("git ls-tree --name-only main", SHOP).trim() === "app.rb",
 	`${onBranch}\n${state(SHOP)}`,
 );
+
+// 2b. review.smallChangeLines: a small change with nothing sensitive in it gets no reviewer, unless forced ---
+const reviewerRuns = () => log(HCLOG).split("\n").filter((l) => l.startsWith(`hc run --bg --name r-${ID} `)).length;
+const skips = () => {
+	try {
+		return readdirSync(`${HOME}/.pi/ledger`).flatMap((f) => readFileSync(`${HOME}/.pi/ledger/${f}`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))).filter((e) => e.type === "review-skipped");
+	} catch {
+		return [];
+	}
+};
+const before2b = reviewerRuns();
+const small = await run("owner", SHOP, [call("reviewer_start", { id: ID }), call("reviewer_start", { id: ID, force: true })], { env: { PI_ATRIUM_REVIEW_SMALL_CHANGE_LINES: "30" } });
+check(
+	"review.smallChangeLines=30, one new 1-line file: no reviewer started, the owner is told why and how to force; in the ledger",
+	small.results[0]?.text.includes("沒有啟動 reviewer") && small.results[0].text.includes("1 行") && small.results[0].text.includes("force=true") && skips().length === 1 && skips()[0].id === ID && skips()[0].lines === 1 && skips()[0].limit === 30,
+	show([small.results[0], skips()]),
+);
+check("… force=true starts it", reviewerRuns() === before2b + 1 && !small.results[1]?.text.includes("沒有啟動 reviewer"), show([before2b, reviewerRuns(), small.results[1]]));
+sh("printf 'a\\nb\\n' > auth_token.rb && git add auth_token.rb && git commit -qm 'Add auth'", WT);
+const sensitive = await run("owner", SHOP, [call("reviewer_start", { id: ID })], { env: { PI_ATRIUM_REVIEW_SMALL_CHANGE_LINES: "30" } });
+check("… a sensitive path (auth_token.rb) is reviewed however small", reviewerRuns() === before2b + 2 && !sensitive.results[0]?.text.includes("沒有啟動 reviewer") && skips().length === 1, show([reviewerRuns(), sensitive.results, skips().length]));
+sh("git reset -q --hard HEAD~1", WT);
 
 // 3. a worker or reviewer anywhere else does not start ------------------------------------------------------
 sh(`git worktree add -q ${T}/feature -b feature`, SHOP);
