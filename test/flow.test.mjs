@@ -148,7 +148,7 @@ check("parse: valid flow gets ids", ok.stages?.map((s) => s.id).join(",") === "a
 
 // 1. owner: create -> flow approval; work cannot start before the plan is approved ---------
 const id = "20261207-alpha";
-const WT = `${WTS}/shop/req-${id}`;
+const WT = `${WTS}/shop/feat-${id}`;
 const o1 = await run(
 	"owner",
 	SHOP,
@@ -220,7 +220,7 @@ check("implement done -> gate next", o2.results[4].text.includes("下一個關�
 check("gate stage runs the gate + checks, records evidence", o2.results[5].text.includes("下一個關卡：執行") && board(id).evidence?.reqChecks?.passed === 1, o2.results[5].text);
 check("hook runs in the worktree with the requirement in its env", o2.results[6].text.includes("下一個關卡：開 prod PR") && log(HOOKOUT).trim() === `${id} hook-4`, o2.results[6].text + log(HOOKOUT));
 check("PR for an environment not in the flow is refused", o2.results[7].text.includes("沒有 staging"), o2.results[7].text);
-check("prod PR opened against main, per-stage size limit shown", o2.results[8].text.includes("已開 prod PR") && log(GHLOG).includes(`--base main --head req/${id}`) && o2.dialogs.some((d) => d.message.includes("上限 50 行")), o2.results[8].text + JSON.stringify(o2.dialogs));
+check("prod PR opened against main, per-stage size limit shown", o2.results[8].text.includes("已開 prod PR") && log(GHLOG).includes(`--base main --head feat/${id}`) && o2.dialogs.some((d) => d.message.includes("上限 50 行")), o2.results[8].text + JSON.stringify(o2.dialogs));
 check("dispatcher told: done after merge", await sent("t1", "merge 之後就完成"), log(HCLOG));
 check("done refused while the PR is open", o2.results[9].text.includes("要 merge 之後"), o2.results[9].text);
 check("done after merge, every stage recorded", o2.results[10].text.includes("完成") && board(id).status === "done" && Object.keys(board(id).stages ?? {}).length === 6, o2.results[10].text + JSON.stringify(board(id).stages));

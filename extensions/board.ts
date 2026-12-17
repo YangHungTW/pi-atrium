@@ -71,6 +71,7 @@ import { permissionNotice } from "./lib/ask-view.ts";
 import { autoApproved, isPlanStage, isProdPr, POLICY, type PolicyName, planWanted, SITE_POLICIES, secondConfirm } from "./lib/confirm-policy.ts";
 import { engineStatus, renderAttention as renderEngineAttention } from "./lib/engine.ts";
 import { hostGit } from "./lib/engine-git.ts";
+import { defaultBranch, newBranchProblem, renameProblem } from "./lib/branch-name.ts";
 import { planHashes, runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, hcSend, reportToDispatcher } from "./lib/herdr.ts";
 import { type OutboxEntry, outboxMessage, redeliverToOwners, takeOutbox } from "./lib/outbox.ts";
@@ -125,6 +126,13 @@ export default function board(pi: ExtensionAPI) {
 			if (ok !== true) return { error: ok };
 		}
 		return { project, stages: project.config.flow };
+	}
+
+	/** The branches a requirement's branch may never be: the project's branchFrom and every environment's base. */
+	async function baseBranches(dir: string): Promise<string[]> {
+		const project = await loadProject(exec, dir);
+		if (project.error) return [];
+		return [project.config.branchFrom, ...project.config.flow.flatMap((s) => (s.base ? [s.base] : []))];
 	}
 
 	/** Open requirements whose recorded flow is no longer their project's, as lines under the board. */
@@ -426,6 +434,8 @@ export default function board(pi: ExtensionAPI) {
 			reason: Type.Optional(Type.String({ description: `With status=blocked, why. ${REASON_HELP}` })),
 			terminal: Type.Optional(Type.String({ description: "reason=permission: the terminal (agent name, e.g. w-<id>) waiting at the permission dialog" })),
 			waitsOn: Type.Optional(Type.String({ description: "reason=dependency: the id of the requirement of this project it waits for" })),
+			ticket: Type.Optional(Type.String({ description: "When creating: the ticket number the person gave (e.g. PROJ-123), for the branch feat/<ticket>-<id>" })),
+			branch: Type.Optional(Type.String({ description: "When creating: the branch name the person asked for, exactly as given (default feat/<ticket->id). To change it later use req_branch" })),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			if (role !== "owner" && role !== "solo") return text("只有專案負責人能更新需求。");
@@ -436,15 +446,21 @@ export default function board(pi: ExtensionAPI) {
 			const proj = await currentProject(ctx.cwd);
 			const now = clock().toISOString();
 			let r = readReq(proj.name, params.id);
+			if (r && (params.branch?.trim() || params.ticket?.trim()) && (params.branch?.trim() || defaultBranch(r.id, params.ticket)) !== r.branch)
+				return text(`需求 ${r.id} 已經建立，分支是 ${r.branch}。要改分支請用 req_branch。`);
+			let branch = defaultBranch(params.id, params.ticket);
 			if (!r) {
 				if (!params.title) return text("建立新需求時要給 title。");
+				branch = params.branch?.trim() || branch;
+				const badBranch = newBranchProblem(branch, await baseBranches(proj.path), listReqs(proj.name).map((x) => x.branch));
+				if (badBranch) return text(`需求沒有建立：${badBranch}`);
 				r = {
 					id: params.id,
 					project: proj.name,
 					projectPath: proj.path,
 					title: params.title,
 					status,
-					branch: `req/${params.id}`,
+					branch,
 					owner: process.env.HC_TERMINAL_ID,
 					created: now,
 					updated: now,
@@ -642,7 +658,7 @@ export default function board(pi: ExtensionAPI) {
 		name: "req_worktree",
 		label: "Requirement worktree",
 		description:
-			"Create the requirement's git worktree (branch req/<id> from the project's branchFrom) in herdr's worktree folder, so it also shows in Herdr App under the repo. Records it on the board. Returns the path; start the worker there. Safe to call again: returns the existing worktree.",
+			"Create the requirement's git worktree (on the requirement's branch, by default feat/<id>, from the project's branchFrom) in herdr's worktree folder, so it also shows in Herdr App under the repo. Records it on the board. Returns the path; start the worker there. Safe to call again: returns the existing worktree.",
 		parameters: Type.Object({ id: Type.String({ description: "Requirement id (create it with req_update first)" }) }),
 		async execute(_id, params, signal, _onUpdate, ctx) {
 			if (role !== "owner" && role !== "solo") return text("只有專案負責人能建立需求的 worktree。");
@@ -727,12 +743,61 @@ export default function board(pi: ExtensionAPI) {
 		},
 	});
 
+	// req_branch ---------------------------------------------------------------------
+	pi.registerTool({
+		name: "req_branch",
+		label: "Requirement branch",
+		description:
+			"Change a requirement's branch name when the person asks: branch is used exactly as they gave it; with only ticket it becomes feat/<ticket>-<id>. Renames the local branch too (its worktree follows). Refused once a PR was opened from the branch (the PR is tied to it), or when the name is an environment's base, another requirement's, or not a valid git branch name.",
+		parameters: Type.Object({
+			id: Type.String({ description: "Requirement id" }),
+			branch: Type.Optional(Type.String({ description: "The new branch name, exactly as the person said it" })),
+			ticket: Type.Optional(Type.String({ description: "Or only the ticket number: the branch becomes feat/<ticket>-<id>" })),
+		}),
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			if (role !== "owner" && role !== "solo") return text("只有專案負責人能改需求的分支。");
+			const proj = await currentProject(ctx.cwd);
+			const r = readReq(proj.name, params.id);
+			if (!r) return text(`找不到需求 ${proj.name}/${params.id}。`);
+			if (!isOpen(r)) return text(`需求 ${r.id} 已經結束（${r.status}），不改分支。`);
+			const wanted = params.branch?.trim() || (params.ticket?.trim() ? defaultBranch(r.id, params.ticket) : "");
+			if (!wanted) return text("要給 branch（使用者要的名字）或 ticket。");
+			const others = listReqs(proj.name).filter((x) => x.id !== r.id).map((x) => x.branch);
+			const problem = renameProblem(r, wanted, await baseBranches(proj.path), others);
+			if (problem) return text(`沒有改：${problem}`);
+			const old = r.branch;
+			const has = async (ref: string) => (await exec("git", ["-C", proj.path, "show-ref", "--verify", "--quiet", ref])).code === 0;
+			if (await has(`refs/heads/${wanted}`)) return text(`沒有改：repo 裡已經有 ${wanted} 這條分支，請使用者確認那是什麼。`);
+			let renamed = false;
+			if (await has(`refs/heads/${old}`)) {
+				// the worktree on it follows: git moves its HEAD with the branch
+				const res = await exec("git", ["-C", proj.path, "branch", "-m", old, wanted]);
+				if (res.code !== 0) {
+					const outside = engineMode() ? `\n引擎模式：沙箱裡改不了 .git。請 atrium 或使用者在沙箱外執行：git -C ${proj.path} branch -m ${old} ${wanted}，再呼叫一次 req_branch。` : "";
+					return text(`git branch -m 失敗，看板沒有改：${(res.stderr || res.stdout).trim()}${outside}`);
+				}
+				renamed = true;
+			}
+			const pushed = await has(`refs/remotes/origin/${old}`);
+			const now = clock().toISOString();
+			r.branch = wanted;
+			r.updated = now;
+			r.history.push({ ts: now, status: r.status, note: `分支：${old} → ${wanted}`, by: role });
+			writeReq(r);
+			appendLedger({ type: "req-branch", project: r.project, id: r.id, from: old, to: wanted, renamed });
+			return text(
+				`需求 ${r.id} 的分支：${old} → ${wanted}${renamed ? "（本機分支已改名，worktree 跟著改）" : "（本機還沒有這條分支，建 worktree 時會用新名字）"}` +
+					(pushed ? `\n舊分支 ${old} 已經推到遠端：遠端那條不會自動刪，請告訴使用者。` : ""),
+			);
+		},
+	});
+
 	// open_pr ----------------------------------------------------------------------
 	pi.registerTool({
 		name: "open_pr",
 		label: "Open PR",
 		description:
-			"Open the pull request of a requirement for one environment (e.g. staging, then prod). Checks: a definition of done exists, environments in order (the previous one must be verified by the person), not too many PRs already waiting for the person, no uncommitted changes, PR size within the project limit, the project gate and the requirement's checks pass (recorded as evidence). Then the person approves (once the plan is approved, a PR before the flow's last one opens without asking; the last, prod, one always asks), and it pushes the branch and opens the PR on the project's platform (GitHub, GitLab, Bitbucket, or the project's own provider). If the PR is too large, split the requirement instead. When the PR is open already and the branch has new commits (accepted again at this commit), call it again to update the PR: same checks and approval, then it pushes the checked commit to req/<id> only (other open PRs on that branch move too, so the strictest approval of them applies); not when the PR is merged or closed, or already up to date. Prefer updating the branch with a merge: after a rebase it asks the person again in a dialog of its own that lists the commits it rewrites, and pushes with --force-with-lease only if they agree.",
+			"Open the pull request of a requirement for one environment (e.g. staging, then prod). Checks: a definition of done exists, environments in order (the previous one must be verified by the person), not too many PRs already waiting for the person, no uncommitted changes, PR size within the project limit, the project gate and the requirement's checks pass (recorded as evidence). Then the person approves (once the plan is approved, a PR before the flow's last one opens without asking; the last, prod, one always asks), and it pushes the branch and opens the PR on the project's platform (GitHub, GitLab, Bitbucket, or the project's own provider). If the PR is too large, split the requirement instead. When the PR is open already and the branch has new commits (accepted again at this commit), call it again to update the PR: same checks and approval, then it pushes the checked commit to the requirement's branch only (other open PRs on that branch move too, so the strictest approval of them applies); not when the PR is merged or closed, or already up to date. Prefer updating the branch with a merge: after a rebase it asks the person again in a dialog of its own that lists the commits it rewrites, and pushes with --force-with-lease only if they agree.",
 		parameters: Type.Object({
 			id: Type.String({ description: "Requirement id" }),
 			env: Type.String({ description: "Environment name from the project settings, e.g. staging or prod" }),
@@ -758,7 +823,8 @@ export default function board(pi: ExtensionAPI) {
 			const env = { name: stage.name!, base: stage.base! };
 			// the PR is open already: an update (lib/pr-update.ts), same checks, no queue limit (it is no new PR)
 			const existing = r.prs[env.name];
-			const badTarget = pushTargetProblem(r.id, r.branch, [project.config.branchFrom, ...f.stages.flatMap((s) => (s.base ? [s.base] : []))]);
+			const others = listReqs(r.project).filter((x) => x.id !== r.id).map((x) => x.branch);
+			const badTarget = pushTargetProblem(r.branch, [project.config.branchFrom, ...f.stages.flatMap((s) => (s.base ? [s.base] : []))], others);
 			if (badTarget) return text(badTarget);
 			const wait = existing ? undefined : blockedBy(r, f.stages, stage);
 			if (wait) return text(`還不能開 ${env.name} PR：${wait}`);

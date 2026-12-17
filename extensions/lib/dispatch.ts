@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ID_RE, type Requirement, readReq, writeReq } from "./board-store.ts";
 import { appendLedger, clock, getRole, ownerOf, projectRoots, STATE_DIR, slug, TASKS_PROJECT, TASKS_ROOT } from "./common.ts";
+import { defaultBranch } from "./branch-name.ts";
 import { newId, renderTaskMd, taskRequirement } from "./task-brief.ts";
 import { type Agent, type HcExec, type HcResult, ownerHandoff, sendOrStart, StartError, taskHandoff } from "./restart.ts";
 
@@ -140,7 +141,7 @@ function newRequirement(project: string, p: { id?: string; title?: string }, tex
 		projectPath: path,
 		title,
 		status: "queued",
-		branch: `req/${id}`,
+		branch: defaultBranch(id),
 		owner,
 		created: now,
 		updated: now,

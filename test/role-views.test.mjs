@@ -99,7 +99,7 @@ test("the extension: a worker in its worktree shows its requirement's contract; 
 	mkdirSync(`${T}/data/board/shop`, { recursive: true });
 	writeFileSync(
 		`${T}/data/board/shop/20261216-cart.json`,
-		JSON.stringify({ id: "20261216-cart", project: "shop", title: "購物車", status: "implementing", updated: "2026-12-16T00:00:00Z", spec: { done: ["加入商品"] } }),
+		JSON.stringify({ id: "20261216-cart", project: "shop", title: "購物車", status: "implementing", updated: "2026-12-16T00:00:00Z", worktree: `${T}/wt/req-20261216-cart`, spec: { done: ["加入商品"] } }),
 	);
 	const w = await viewOf("worker", `${T}/wt/req-20261216-cart`);
 	assert.deepEqual(w.widget, [["需求 20261216-cart　購物車", "完成定義：", "  □ 1. 加入商品"]]);

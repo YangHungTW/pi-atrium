@@ -204,7 +204,7 @@ export const HOOK_BYPASS = new RegExp(`${ALLOW_MAIN_COMMIT}|core\\.hookspath|\\b
 function hookScript(branches: string[]): string {
 	return `#!/bin/sh
 ${HOOK_MARK}
-# Installed by pi-atrium (req_worktree). Development happens in a requirement's worktree (req/<id>).
+# Installed by pi-atrium (req_worktree). Development happens in a requirement's worktree (its own branch).
 # To commit on this branch in the main checkout on purpose: ${ALLOW_MAIN_COMMIT}=1 git commit ...
 if [ "\${${ALLOW_MAIN_COMMIT}:-}" != "1" ]; then
   git_dir="$(git rev-parse --absolute-git-dir)"
@@ -214,7 +214,7 @@ if [ "\${${ALLOW_MAIN_COMMIT}:-}" != "1" ]; then
     default="$(git symbolic-ref --short -q refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')"
     for b in ${branches.map((b) => `'${b.replace(/'/g, "")}'`).join(" ")} "$default"; do
       if [ -n "$b" ] && [ "$branch" = "$b" ]; then
-        echo "pi-atrium: 不在主 checkout 的 $branch 上 commit。開發請在需求的 worktree（req/<id>）做。" >&2
+        echo "pi-atrium: 不在主 checkout 的 $branch 上 commit。開發請在需求的 worktree 做。" >&2
         echo "  真的要在這裡 commit：${ALLOW_MAIN_COMMIT}=1 git commit ..." >&2
         exit 1
       fi

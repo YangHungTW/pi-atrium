@@ -119,7 +119,7 @@ const WEB = project("web", {});
 const DOCS = project("docs", {});
 /** Commit a change in a requirement's worktree. */
 function work(name, id, file, lines) {
-	const wt = `${WTS}/${name}/req-${id}`;
+	const wt = `${WTS}/${name}/feat-${id}`;
 	writeFileSync(`${wt}/${file}`, Array.from({ length: lines }, (_, i) => `line ${i}`).join("\n") + "\n");
 	sh(`git add . && git commit -qm 'work on ${id}'`, wt);
 }

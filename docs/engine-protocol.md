@@ -479,7 +479,7 @@ pi-atrium <子指令> [參數...]
 1. **token**：在看任何參數之前先驗（見〈配對〉）。
 2. **key**：在 `<狀態資料夾>/dispatch-keys/<key 的 sha256>.json` 用「不存在才建立」的方式記下 key（目錄 0700、檔案 0600）。已經有了就是重送（見下面）。
 3. **建立需求**：
-   - 專案：`status: "queued"`（排隊中），`branch: req/<id>`，`owner` 是上面的名稱，歷程第一筆是 `atrium 交派`。
+   - 專案：`status: "queued"`（排隊中），`branch: feat/<id>`，`owner` 是上面的名稱，歷程第一筆是 `atrium 交派`。
    - 任務：跟 `task_start` 開的一樣（`kind: other`，`implementing`，`<tasks 資料夾>/<id>/TASK.md`，ledger 記 `task-start`）。
    - 接著 ledger 記 `{ "type": "engine-dispatch", "source": "atrium", "fingerprint": "…", "project": "…", "id": "…", "owner": "…" }`。
 4. **交給負責人**：先 `hc send <owner> <訊息>`；它不在跑（送不出去）時才在 herdr 裡啟動：

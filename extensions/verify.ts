@@ -3,7 +3,7 @@
  *
  *   verify_report(verdict, items[{ done, pass, how, evidence[] }], notes?)   (verifier, in the requirement's worktree)
  *
- * Checks: run from a requirement's worktree (the board's, on its req/<id> branch), every item of the definition
+ * Checks: run from a requirement's worktree (the board's, on the branch it records), every item of the definition
  * of done answered once, a pass item has evidence, the verdict matches the items, no uncommitted changes to
  * tracked files (the pass is for a commit). Then it records r.acceptance at HEAD, writes .pi-task/VERIFY.md and
  * tells the requirement's owner (r.owner, else owner-<project>); when both fail, the outbox (lib/herdr.ts reportToOwnerWith).

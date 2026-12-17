@@ -177,6 +177,14 @@ test("owner_dispatch: a running owner (between turns, status done) is only sent 
 	assert.equal(ledger().filter((e) => e.type === "agent-restart").length, 0);
 });
 
+test("owner_dispatch: a ticket and a branch name the person gave go to the owner as given, for req_update", async () => {
+	setTerm("owner-shop", { cwd: SHOP, state: "live" });
+	await call("owner_dispatch", { project: "shop", request: "修登入逾時", ticket: " PROJ-9 ", branch: "hotfix/Login_Timeout" });
+	assert.deepEqual(term("owner-shop").sent, [
+		"修登入逾時\n\n建立需求時（req_update 的 ticket、branch）：\nticket：PROJ-9（分支名稱用 feat/PROJ-9-<id>）\n分支名稱：hotfix/Login_Timeout（使用者指定，照用，不要改）",
+	]);
+});
+
 test("owner_dispatch: a finished owner in another folder is name_conflict, left alone", async () => {
 	setTerm("owner-shop", ended(`${T}/elsewhere`));
 	await assert.rejects(call("owner_dispatch", { project: "shop", request: "x" }), (e) => e.message.includes("name_conflict") && e.message.includes(`${T}/elsewhere`));
