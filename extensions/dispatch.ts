@@ -164,6 +164,7 @@ export default function dispatchTools(pi: ExtensionAPI) {
 		return (
 			`沒有啟動 worker。${res.report}\n\n` +
 			"這些是在還沒改任何程式的 worktree 上跑的，所以失敗的原因是環境（憑證、映像、服務）或閘門本身，不是這個需求。不要派 worker 去邊做邊繞。\n" +
+			"是憑證或授權的問題時：agent 的指令拿不到環境變數裡的 token（名稱含 TOKEN、KEY、SECRET、PASSWORD、CREDENTIAL、AUTH 的和 AWS_* 都會被拿掉），所以不要請使用者改 shell 設定檔或重啟 worker，請他們用寫進設定檔的方式登入（gh auth login、docker login <registry>、bundle config）。\n" +
 			"用 req_update（status=blocked，reason=decision）**一次列出上面全部失敗的項目**，每一項寫使用者需要做什麼（重新登入、補權限、決定閘門怎麼辦）。使用者處理好之後，再呼叫一次 worker_start，它會重跑這個檢查。\n" +
 			"使用者明確決定「沒過也照樣開工」時，worker_start 加 skipPreflight=<使用者的原話>：會記錄下來並告訴使用者。"
 		);

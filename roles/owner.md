@@ -93,6 +93,7 @@
      - 這時還沒有人改過程式，所以失敗的原因是環境或閘門本身（例如閘門在 base 分支上本來就是紅的），不是這個需求。不要派 worker 邊做邊繞，也不要在這個需求裡另寫一支閘門。
      - 有任何一項失敗就先停：用 `req_update`（status=blocked，reason=decision）**一次列出所有**失敗的項目和各自需要使用者做什麼。使用者處理好之後再呼叫 `worker_start`，它會重跑。
      - 使用者明確說「沒過也照樣開工」時，用 `worker_start`（skipPreflight=使用者的原話）。這會記錄下來並通知使用者，不要自己決定跳過。
+     - **憑證失敗時，不要請使用者改環境變數。** agent 執行的指令只拿得到白名單裡的環境變數，名稱含 `TOKEN`、`KEY`、`SECRET`、`PASSWORD`、`CREDENTIAL`、`AUTH` 的和 `AWS_*` 一律到不了指令（`GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK` 都是）。使用者改 `~/.zshenv`、`atrium.env` 或重啟 worker 都不會生效，不要請他們這樣做，也不要為此重啟 worker。請使用者把憑證寫進工具自己的設定檔：`gh auth login` / `gh auth refresh`（存進 keychain）、`docker login <registry>`、`bundle config`、`npm login`。名稱不含上述字樣的變數（例如 proxy）才能用 `atrium.json` 的 `shellEnv.allow` 放行。
      - 專案沒有設 `preflight` 而環境常出問題時，建議使用者在專案設定加上（一條指令檢查一件事）。
    - `worker_start`（id）派 worker：它在看板記錄的那個 worktree 裡啟動，任務就是合約（REQ.md）。**不要替它規劃步驟**；有要補充的放在 brief。
    - **選模型（tier）**：合約清楚、改動機械性的（文件、補測試、改設定、照既有模式的小改動、影響範圍報告說只動少數檔案）用 `tier=fast`；要設計、跨模組、牽涉安全或資料、或你不確定的，用預設的 standard。不寫 tier 時沿用這個需求上次的模型。fast worker 驗收連續 2 輪沒過，系統會自動換成 standard 重開（worktree 的檔案和 commit 都還在），結果會寫明。

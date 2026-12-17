@@ -445,6 +445,7 @@ check(
 	said,
 );
 check("preflight fails: told to report all of it in one blocked update, and how the person may waive it", said.includes("一次列出上面全部失敗的項目") && said.includes("skipPreflight"), said);
+check("preflight fails: says a token in the environment does not reach an agent's commands, log in through the tool's own settings", said.includes("拿不到環境變數裡的 token") && said.includes("不要請使用者改 shell 設定檔或重啟 worker") && said.includes("docker login"), said);
 check("preflight fails: recorded on the requirement and in the ledger; the requirement's own check was not run", preReq().preflight?.pass === false && preReq().preflight.failed.length === 3 && ledger().some((e) => e.type === "preflight" && e.pass === false && e.ran === 4) && !said.includes("four.rb"), show(preReq().preflight));
 const pf2 = await run("owner", WEB, [call("worker_start", { id: PRE })]);
 check("preflight still failing: run again, still no worker", preRuns() === 0 && pf2.results[0]?.text.includes("沒有啟動 worker"), show(pf2.results));

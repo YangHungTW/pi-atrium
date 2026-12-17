@@ -185,6 +185,17 @@ test("3. gate tools: no gate script built from nothing inside a requirement; exi
 	assert.match(worker, /不要一輪一輪拆開跑/);
 });
 
+test("credentials: the owner and the worker are told a token in the environment never reaches a command, and what to ask for", () => {
+	for (const f of ["owner", "worker"]) {
+		const md = readFileSync(new URL(`../roles/${f}.md`, import.meta.url), "utf8");
+		assert.match(md, /只拿得到白名單裡的環境變數/, f);
+		assert.match(md, /`GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`/, f);
+		assert.match(md, /docker login <registry>/, f);
+	}
+	const owner = readFileSync(new URL("../roles/owner.md", import.meta.url), "utf8");
+	assert.match(owner, /改 `~\/\.zshenv`、`atrium\.env` 或重啟 worker 都不會生效/);
+});
+
 test("4. preflight: before the worker starts, a smoke run of the gate and the project's list at once; any failure stops and is reported together", () => {
 	const owner = role("owner");
 	const at = owner.indexOf("開工前檢查（preflight）");
