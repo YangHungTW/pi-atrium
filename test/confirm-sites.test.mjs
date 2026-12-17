@@ -63,7 +63,7 @@ function project(name, settings = {}) {
 }
 /** Commit a file in a requirement's worktree. */
 function work(name, id, file) {
-	const wt = `${WTS}/${name}/req-${id}`;
+	const wt = `${WTS}/${name}/feat-${id}`;
 	writeFileSync(`${wt}/${file}`, "x\n");
 	sh(`git add . && git commit -qm 'work on ${id}'`, wt);
 }

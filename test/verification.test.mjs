@@ -108,7 +108,7 @@ async function run(role, cwd, steps, { answers = [], terminal, prompt = "go", wi
 const A = "20261206-alpha";
 const B = "20261206-beta";
 const X = "20261206-exp";
-const wt = (id) => `${WTS}/shop/req-${id}`;
+const wt = (id) => `${WTS}/shop/feat-${id}`;
 const commit = (id, file, lines = 3) => {
 	writeFileSync(`${wt(id)}/${file}`, Array.from({ length: lines }, (_, i) => `l${i}`).join("\n") + "\n");
 	sh(`git add . && git commit -qm 'Add ${file}'`, wt(id));

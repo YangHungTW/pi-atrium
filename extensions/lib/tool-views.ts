@@ -18,6 +18,7 @@ export const ATRIUM_TOOLS = new Set([
 	"owner_report",
 	"projects_list",
 	"req_define",
+	"req_branch",
 	"req_kill",
 	"req_realign",
 	"req_update",
@@ -82,6 +83,8 @@ export function callSummary(tool: string, a: Args = {}): string {
 			const verdict = a.verdict === "pass" ? "通過" : a.verdict === "fail" ? "沒過" : str(a.verdict);
 			return [verdict, passed(a.items)].filter(Boolean).join("，");
 		}
+		case "req_branch":
+			return [id, str(a.branch) ? `→ ${a.branch as string}` : str(a.ticket) && `→ ticket ${a.ticket as string}`].filter(Boolean).join(" ");
 		case "worker_start":
 			return [id, str(a.tier) && `（${a.tier as string}）`].filter(Boolean).join(" ");
 		case "board":

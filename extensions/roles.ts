@@ -10,7 +10,7 @@
  *   Worker and reviewer report to the requirement's owner with owner_report (extensions/report.ts).
  * - Researcher (research_start, lib/research.ts): in the project's main checkout, no requirement, no worktree; bash
  *   that only reads, `write` inside .pi-task/research/ only, no edit; answers with research_report.
- * - The researcher starts only in a project's main checkout. Worker, reviewer and verifier start only in a requirement's worktree (not a main checkout, on its req/<id> branch,
+ * - The researcher starts only in a project's main checkout. Worker, reviewer and verifier start only in a requirement's worktree (not a main checkout, on the branch the board records,
  *   as the board has it). Anywhere else: nothing they are asked reaches the model, every tool is refused.
  * - Dispatcher and owner: herdr reports (`<hc from=...>`) that arrive while busy are
  *   queued as follow-ups instead of steering the current turn.
@@ -36,6 +36,7 @@ const ATRIUM_TOOLS = [
 	"owner_reply",
 	"req_define",
 	"req_worktree",
+	"req_branch",
 	"req_verify",
 	"req_kill",
 	"open_pr",
@@ -93,6 +94,7 @@ const ROLE_TOOLS: Record<Exclude<Role, "solo">, { kit: string[]; noEdit: boolean
 			"owner_reply",
 			"req_define",
 			"req_worktree",
+			"req_branch",
 			"worker_start",
 			"reviewer_start",
 			"verifier_start",
@@ -133,13 +135,12 @@ const LABEL: Record<Role, string> = {
 
 /**
  * Why a worker, reviewer or verifier may not work in `cwd`, or undefined when it is a requirement's worktree: a linked
- * worktree (not a main checkout), on a req/ branch, recorded on the board as that requirement's worktree.
+ * worktree (not a main checkout), recorded on the board as that requirement's worktree, on the branch the board records.
  */
 export function notReqWorktree(cwd: string): string | undefined {
 	const c = checkoutOf(cwd);
 	if (!c) return `${cwd} 不是 git repo。`;
 	if (c.main) return `${c.top} 是專案的主 checkout，不是需求的 worktree。`;
-	if (!c.branch.startsWith("req/")) return `${c.top} 目前的分支是 ${c.branch || "（detached）"}，不是需求的 req/<id> 分支。`;
 	const top = realPath(c.top);
 	const r = listReqs().find((x) => x.worktree && realPath(x.worktree) === top);
 	if (!r) return `看板上沒有哪個需求的 worktree 是 ${c.top}。`;

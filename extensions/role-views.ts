@@ -14,7 +14,7 @@ import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { NAMES_FILE } from "./lib/agent-names.ts";
 import { listReqs, readReq } from "./lib/board-store.ts";
-import { getRole, slug } from "./lib/common.ts";
+import { getRole, realPath, slug } from "./lib/common.ts";
 import { config, managerEnabled } from "./lib/config.ts";
 import { engineWaiting } from "./lib/engine.ts";
 import { checkoutOf } from "./lib/main-checkout.ts";
@@ -92,8 +92,10 @@ export default function roleViews(pi: ExtensionAPI) {
 			return { widget: lines.length ? lines : undefined, title: titleText("dispatcher", undefined, n ? `${n} 件等你` : undefined) };
 		}
 		if (role === "worker" || role === "reviewer" || role === "verifier") {
-			const id = here?.branch?.startsWith("req/") ? here.branch.slice("req/".length) : undefined;
-			const r = id ? readReq(project, id) : undefined;
+			// the requirement whose worktree this is (its branch can be any name: lib/branch-name.ts)
+			const top = here ? realPath(here.top) : undefined;
+			const r = top ? listReqs(project).find((x) => x.worktree && realPath(x.worktree) === top) : undefined;
+			const id = r?.id;
 			return { widget: r ? reqWidgetLines(r) : undefined, title: titleText(role, id) };
 		}
 		if (role === "researcher") {

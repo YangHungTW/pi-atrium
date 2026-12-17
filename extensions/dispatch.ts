@@ -59,14 +59,17 @@ export default function dispatchTools(pi: ExtensionAPI) {
 		name: "owner_dispatch",
 		label: "Owner dispatch",
 		description:
-			"Hand a project's request to its owner (owner-<project>): sent to it when it runs, else it is started in the project's checkout. The only way to get project work done: you do not change files or run commands. request: the person's words in full, with the background and limits you know. Fails with the reason (not in herdr, no such project, the name taken, the start failed); then tell the person, do not do the work.",
+			"Hand a project's request to its owner (owner-<project>): sent to it when it runs, else it is started in the project's checkout. The only way to get project work done: you do not change files or run commands. request: the person's words in full, with the background and limits you know. A ticket number or a branch name the person gives goes in ticket / branch, as given. Fails with the reason (not in herdr, no such project, the name taken, the start failed); then tell the person, do not do the work.",
 		parameters: Type.Object({
 			project: Type.String({ description: "The project key, as projects_list shows it" }),
 			request: Type.String({ description: "The request, in full" }),
+			ticket: Type.Optional(Type.String({ description: "The ticket number the person gave (e.g. PROJ-123): it goes in the branch name, feat/<ticket>-<id>" })),
+			branch: Type.Optional(Type.String({ description: "The branch name the person asked for, exactly as they said it: used instead of the default" })),
 		}),
 		async execute(_id, p) {
 			const project = slug(p.project);
-			const request = p.request.trim();
+			const asked = [p.ticket?.trim() && `ticket：${p.ticket.trim()}（分支名稱用 feat/${p.ticket.trim()}-<id>）`, p.branch?.trim() && `分支名稱：${p.branch.trim()}（使用者指定，照用，不要改）`].filter(Boolean);
+			const request = p.request.trim() && `${p.request.trim()}${asked.length ? `\n\n建立需求時（req_update 的 ticket、branch）：\n${asked.join("\n")}` : ""}`;
 			const record = (ok: boolean, extra: Record<string, unknown>) => appendLedger({ type: "dispatch", by: getRole(), project, ok, ...extra });
 			try {
 				if (!request) throw new Failed("start_failed", "需求內容是空的。");

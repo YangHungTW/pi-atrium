@@ -8,7 +8,7 @@
 ## 硬規則：不在主 checkout 開發
 
 - 你沒有 bash，也不能 edit；write 只能寫自己的 `.pi-task/`。要改程式碼、跑指令的事，一律在需求的 worktree 由 worker 做。
-- 流程固定：`req_worktree` 建 `req/<id>` 的 worktree → `worker_start` 派 worker（在那個 worktree 改、commit）→ `run_gate` 驗證 → `verifier_start` 派驗收員、`reviewer_start` 派 reviewer。
+- 流程固定：`req_worktree` 建需求分支的 worktree → `worker_start` 派 worker（在那個 worktree 改、commit）→ `run_gate` 驗證 → `verifier_start` 派驗收員、`reviewer_start` 派 reviewer。
 - **只有要改程式碼才建 worktree。** 研究、回答問題不開需求、不建 worktree（下面〈總管轉來的問題〉）。
 - worker、reviewer 和驗收員只在看板記錄的需求 worktree 裡啟動；在主 checkout 或不對的分支上會拒絕啟動。主 checkout 的寫入也會被 permission-gate 擋下，主 checkout 的預設分支上也 commit 不了（pre-commit hook）。
 - 傳話給 worker、reviewer、驗收員用 `agent_send`（w-<id>、r-<id>、v-<id>）；看有哪些 terminal 用 `terminals`。
@@ -43,7 +43,13 @@
 
 ## 每一個需求的流程
 
-每個需求有自己的 id（`YYYYMMDD-簡短英文`，例如 `20261204-coupon-expiry`）、自己的分支 `req/<id>`、自己的 worktree，以及**一個** worker。
+每個需求有自己的 id（`YYYYMMDD-簡短英文`，例如 `20261204-coupon-expiry`）、自己的分支、自己的 worktree，以及**一個** worker。
+
+**分支名稱**：預設是 `feat/<ticket>-<id>`，例如 `feat/PROJ-123-20261204-coupon-expiry`；沒有 ticket 就是 `feat/<id>`。
+- 使用者（或總管轉來的需求）給了 ticket 編號，建立需求時把它放進 `req_update` 的 `ticket`。
+- 使用者指定了分支名稱，就放進 `req_update` 的 `branch`，**照使用者說的原樣用，不要自己改、不要套格式**。
+- 需求建立後使用者要改分支名稱：用 `req_branch`（id，branch 或 ticket）照改，本機分支會跟著改名。已經從這條分支開了 PR 時會被拒絕（PR 綁在分支上），把原因照實告訴使用者，不要自己關 PR 或重開需求。
+- 被拒絕的名字（git 不接受、是環境的 base 分支、和別的需求重複）也照實回報，請使用者給別的名字。
 
 **每次切換階段、卡住或需要使用者決定時，都要呼叫 `req_update`。** 它會更新看板並自動回報給總管，這是使用者知道進度的唯一管道。
 
@@ -68,7 +74,7 @@
    - 預估會超過 PR 大小上限時，現在就拆成幾個能各自上線的需求。
    - `req_update`（status=plan_review），note 寫：目標、完成定義、需要使用者先開始處理的真正約束。**等使用者確認**（經由總管轉達，總管會用 `stage_approve` 記下）。沒確認之前不要開工。核准計畫時，回報裡列出的專案閘門和這個需求的檢查指令會一起核准，之後內容沒變就不再問。回報之後才改 `checks`，要再用 `req_update`（status=plan_review）回報一次，讓使用者看到新的指令；不然核准時會跳確認視窗重新問。
 3. **實作**
-   - `req_worktree`（id）建立 worktree（分支 `req/<id>`）。它也會在專案的 repo 裝 pre-commit hook，主 checkout 的預設分支上不能 commit；結果裡有說明，照實轉給總管。
+   - `req_worktree`（id）建立 worktree（在需求記錄的分支上）。它也會在專案的 repo 裝 pre-commit hook，主 checkout 的預設分支上不能 commit；結果裡有說明，照實轉給總管。
    - `req_update`（status=implementing）
    - `worker_start`（id）派 worker：它在看板記錄的那個 worktree 裡啟動，任務就是合約（REQ.md）。**不要替它規劃步驟**；有要補充的放在 brief。
    - **選模型（tier）**：合約清楚、改動機械性的（文件、補測試、改設定、照既有模式的小改動、影響範圍報告說只動少數檔案）用 `tier=fast`；要設計、跨模組、牽涉安全或資料、或你不確定的，用預設的 standard。不寫 tier 時沿用這個需求上次的模型。fast worker 驗收連續 2 輪沒過，系統會自動換成 standard 重開（worktree 的檔案和 commit 都還在），結果會寫明。

@@ -13,8 +13,8 @@ const T = `${TMP}/multi`;
 const ROOT = `${T}/projects`;
 const SHOP = `${ROOT}/shop`;
 const WTS = `${T}/herdr-worktrees`;
-const WT = `${WTS}/shop/req-20261204-coupon`;
-const WT2 = `${WTS}/shop/req-20261204-big`;
+const WT = `${WTS}/shop/feat-20261204-coupon`;
+const WT2 = `${WTS}/shop/feat-20261204-big`;
 const HCLOG = `${T}/hc.log`;
 const GHLOG = `${T}/gh.log`;
 const APPLOG = `${T}/herdr-app.log`;
@@ -144,7 +144,7 @@ const o1 = await run(
 		call("req_update", { id, status: "planning", title: "優惠券到期提醒", note: "開始規劃" }),
 		call("req_define", { id, goal: "到期前提醒使用者", guardrails: ["不改結帳流程"], done: ["到期前三天寄出提醒"], checks: [], constraints: ["真正：無"] }),
 		call("write", { path: "app/coupon.rb", content: "x" }),
-		call("bash", { command: `git worktree add ../elsewhere -b req/${id} origin/main` }),
+		call("bash", { command: `git worktree add ../elsewhere -b feat/${id} origin/main` }),
 		call("req_worktree", { id }),
 		() => {
 			// the worker's work, committed in the requirement worktree
@@ -168,14 +168,14 @@ check("owner: req_define writes the contract as REQ.md", !o1.results[1].isError 
 check("owner: cannot write code", o1.results[2].isError, o1.results[2].text);
 check("owner: manual git worktree add is refused (the owner has no bash)", o1.results[3].isError && !o1.active.includes("bash") && !existsSync(`${ROOT}/elsewhere`), o1.results[3].text);
 check("req_worktree: created in herdr's worktree folder, recorded", existsSync(WT) && board(id).worktree === WT && o1.results[4].text.includes("origin/main"), o1.results[4].text);
-check("req_worktree: on branch req/<id>, no upstream to main", sh("git rev-parse --abbrev-ref HEAD", WT).trim() === `req/${id}` && !sh("git branch -vv", WT).includes("[origin/main"), sh("git branch -vv", WT));
+check("req_worktree: on branch feat/<id>, no upstream to main", sh("git rev-parse --abbrev-ref HEAD", WT).trim() === `feat/${id}` && !sh("git branch -vv", WT).includes("[origin/main"), sh("git branch -vv", WT));
 // herdr.worktreeSpace defaults to "click": no space until the requirement is clicked in the Agents tree ("auto" below)
 check("req_worktree: opens no Herdr App space by default, says how to open one", !log(APPLOG).includes("space.new") && o1.results[4].text.includes("Agents 樹") && o1.results[4].text.includes(`space.new --folder ${WT}`), log(APPLOG) + o1.results[4].text);
 check("req_worktree: .pi-task excluded from git", readFileSync(`${SHOP}/.git/info/exclude`, "utf8").includes(".pi-task/"));
 check("open_pr: prod before staging is refused", o1.results[5].text.includes("還不能開 prod PR：staging"), o1.results[5].text);
 check("open_pr: staging asks gate approval then PR approval", o1.dialogs[0]?.title.includes("閘門") && o1.dialogs[1]?.title.includes("開 staging PR") && o1.dialogs[1]?.message.includes("+30 / -0"), JSON.stringify(o1.dialogs));
-check("open_pr: staging PR opened against staging", o1.results[7].text.includes("已開 staging PR") && log(GHLOG).includes("--base staging --head req/20261204-coupon") && board(id).prs.staging?.url.startsWith("https://"), o1.results[7].text + log(GHLOG));
-check("open_pr: branch pushed to remote", sh("git branch -a", `${T}/remotes/shop.git`).includes(`req/${id}`));
+check("open_pr: staging PR opened against staging", o1.results[7].text.includes("已開 staging PR") && log(GHLOG).includes("--base staging --head feat/20261204-coupon") && board(id).prs.staging?.url.startsWith("https://"), o1.results[7].text + log(GHLOG));
+check("open_pr: branch pushed to remote", sh("git branch -a", `${T}/remotes/shop.git`).includes(`feat/${id}`));
 const prSent = await logged(HCLOG, "才會開 prod PR");
 check("open_pr: reports PR + next step to dispatcher", prSent.includes("staging PR 已開") && prSent.includes("才會開 prod PR"), prSent);
 check("owner: cannot mark done before prod PR", o1.results[8].text.includes("prod 的 PR 還沒開"), o1.results[8].text);
@@ -219,7 +219,7 @@ check("verify: asks the person, records, tells owner", d2.dialogs[0]?.title.incl
 check("board: shows stage and PR link", d2.results[2].text.includes("staging 已驗證") && d2.results[2].text.includes("pull/"), d2.results[2].text);
 
 const o3 = await run("owner", SHOP, [call("open_pr", { id, env: "prod", title: "優惠券到期提醒", body: "b" }), call("req_update", { id, status: "done", note: "上線" }), () => { process.env.FAKE_GH_STATE = "MERGED"; return call("req_update", { id, status: "done", note: "上線" }); }], { answers: [true], terminal: "t2" });
-check("prod PR: no gate re-approval needed, PR against main", o3.dialogs.length === 1 && o3.dialogs[0].title.includes("開 prod PR") && log(GHLOG).includes("--base main --head req/20261204-coupon"), JSON.stringify(o3.dialogs));
+check("prod PR: no gate re-approval needed, PR against main", o3.dialogs.length === 1 && o3.dialogs[0].title.includes("開 prod PR") && log(GHLOG).includes("--base main --head feat/20261204-coupon"), JSON.stringify(o3.dialogs));
 check("done: refused while prod PR still open", o3.results[1].text.includes("要 merge 之後"), o3.results[1].text);
 check("done: accepted after merge", o3.results[2].text.includes("完成") && board(id).status === "done", o3.results[2].text);
 delete process.env.FAKE_GH_STATE;

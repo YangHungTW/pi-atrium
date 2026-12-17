@@ -283,7 +283,7 @@ async function run(role, cwd, steps, answers = []) {
 }
 const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
 const ID = "20261211-cart";
-const WT = `${WTS}/shop/req-${ID}`;
+const WT = `${WTS}/shop/feat-${ID}`;
 const before = refs();
 const s1 = await run(
 	"owner",

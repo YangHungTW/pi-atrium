@@ -1,7 +1,7 @@
 /**
  * Updating a PR that is already open (open_pr when the environment's PR exists): where the requirement's
  * branch on origin stands against HEAD, the commits a rewrite would drop from it, and the push arguments.
- * Only <the approved commit>:refs/heads/req/<id> is ever pushed; a rewrite only with --force-with-lease=<ref>:<the remote
+ * Only <the approved commit>:refs/heads/<the requirement's branch> is ever pushed (lib/branch-name.ts); a rewrite only with --force-with-lease=<ref>:<the remote
  * commit seen before asking>, never --force. The checks and the confirms are open_pr's (board.ts).
  */
 type Exec = (cmd: string, args: string[], opts?: { timeout?: number }) => Promise<{ stdout: string; stderr?: string; code: number }>;
@@ -49,15 +49,7 @@ export function droppedText(s: { dropped: Dropped[]; total: number }): string {
 	return lines.join("\n");
 }
 
-/**
- * Why `branch` may not be pushed for requirement `id`, or undefined: only req/<id>, never an environment's base
- * (the board's branch is data; the push trusts no more than this).
- */
-export function pushTargetProblem(id: string, branch: string, bases: string[]): string | undefined {
-	if (branch !== `req/${id}`) return `看板記錄的分支是 ${branch}，不是 req/${id}，不推。`;
-	if (bases.includes(branch)) return `${branch} 是環境的 base 分支，不推。`;
-	return undefined;
-}
+export { pushTargetProblem } from "./branch-name.ts";
 
 /**
  * git arguments for the push: the commit that was accepted, gated and approved (never HEAD) to the req branch

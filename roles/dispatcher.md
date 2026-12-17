@@ -15,7 +15,7 @@
 
 | 要做的事 | 工具 |
 | --- | --- |
-| 專案的需求（開或重用負責人） | `owner_dispatch`（project、request） |
+| 專案的需求（開或重用負責人） | `owner_dispatch`（project、request；使用者給了 ticket 編號或指定分支名稱，原樣放進 ticket、branch） |
 | 不屬於任何專案的任務 | `task_start`（助理；kind=admin 是管理員） |
 | 轉話給負責人、助理、管理員（修改、回覆計畫、驗證有問題） | `agent_send`（name、text） |
 | 看有哪些 agent、誰卡在權限確認 | `terminals`（卡住的 agent 在問什麼：`board` view=attention） |

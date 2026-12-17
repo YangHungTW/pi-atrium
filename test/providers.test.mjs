@@ -189,7 +189,7 @@ async function run(role, cwd, steps, { answers = [], terminal } = {}) {
 const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
 
 async function shipOne(id, answers) {
-	const WT = `${WTS}/shop/req-${id}`;
+	const WT = `${WTS}/shop/feat-${id}`;
 	return run(
 		"owner",
 		SHOP,
@@ -224,7 +224,7 @@ const a1 = await shipOne("20261207-acme", [true, false]);
 check("own plugin asks before its first run, shows the file", a1.dialogs[1]?.title.includes("第一次執行這個 PR 外掛") && a1.dialogs[1]?.message.includes(ACME), JSON.stringify(a1.dialogs));
 check("denied plugin does not run", !existsSync(`${T}/acme.in`) && a1.results[3].text.includes("沒有核准 PR 外掛"), a1.results[3].text);
 const a2 = await run("owner", SHOP, [call("open_pr", { id: "20261207-acme", env: "prod", title: "acme", body: "b" })], { answers: [true, true], terminal: "t2" });
-check("approved plugin runs with the request on stdin", board("20261207-acme").prs.prod?.url === "https://git.acme.test/pr/1" && JSON.parse(log(`${T}/acme.in`)).head === "req/20261207-acme", a2.results[0].text + log(`${T}/acme.in`));
+check("approved plugin runs with the request on stdin", board("20261207-acme").prs.prod?.url === "https://git.acme.test/pr/1" && JSON.parse(log(`${T}/acme.in`)).head === "feat/20261207-acme", a2.results[0].text + log(`${T}/acme.in`));
 writeFileSync(ACME, `${readFileSync(ACME, "utf8")}# changed\n`);
 const a3 = await run("owner", SHOP, [call("req_update", { id: "20261207-acme", status: "done", note: "x" })], { answers: [false], terminal: "t2" });
 check("changed plugin asks again", a3.dialogs[0]?.title.includes("PR 外掛的內容有變更") && a3.results[0].text.includes("沒有核准"), JSON.stringify(a3.dialogs) + a3.results[0].text);
@@ -234,7 +234,7 @@ settings("nope");
 // the worker in a requirement's worktree (one shipOne made): it does not start anywhere else
 const w = await run(
 	"worker",
-	`${WTS}/shop/req-20261207-gl`,
+	`${WTS}/shop/feat-20261207-gl`,
 	[call("write", { path: `${PLUGINS}/pr/evil`, content: "#!/bin/sh\n" }), call("bash", { command: `cp /bin/sh ${PLUGINS}/pr/evil` }), call("bash", { command: "cat ~/.pi/atrium-credentials.env" })],
 	{ answers: [false, false], terminal: "t3" },
 );

@@ -269,7 +269,7 @@ const o = await run("owner", SHOP, [
 	call("req_define", { id: ID, goal: "日常", guardrails: [], done: ["x"], checks: [], constraints: [] }),
 	call("req_worktree", { id: ID }),
 ]);
-const RW = `${WTS}/shop/req-${ID}`;
+const RW = `${WTS}/shop/feat-${ID}`;
 check(
 	"req_worktree: .env and .env.test copied from the main checkout, node_modules a link to it, and said so",
 	existsSync(RW) &&

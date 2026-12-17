@@ -1,6 +1,6 @@
 // open_pr on a PR that is open already (board.ts, lib/pr-update.ts): a plain push when origin's branch is an
 // ancestor, a rewrite only after a dialog of its own and with --force-with-lease at the commit seen before asking;
-// the checked commit is pushed, to req/<id> only, under the strictest rule of the PRs sharing the branch; nothing
+// the checked commit is pushed, to the requirement's own branch only, under the strictest rule of the PRs sharing the branch; nothing
 // pushed when up to date, merged, closed, unknown, or a check fails. Local bare remote, fake gh and hc, fake pi.
 // Run on its own (node --test test/pr-update.test.mjs, no PIKIT_TEST_*) it makes a throwaway area of its own.
 import { execFile, execSync } from "node:child_process";
@@ -84,7 +84,15 @@ async function openPr(env = "staging", { ui = true, answer = () => true } = {}) 
 // 0. the pieces ---------------------------------------------------------------------------------------
 check("push: the approved commit (not HEAD) to the req branch only, no tags", show(pushArgs("/w", BRANCH, "c0ffee")) === show(["-C", "/w", "push", "--no-follow-tags", "origin", `c0ffee:refs/heads/${BRANCH}`]));
 check("rewrite: --force-with-lease with the commit seen, never --force", show(pushArgs("/w", BRANCH, "c0ffee", "abc")) === show(["-C", "/w", "push", "--no-follow-tags", `--force-with-lease=refs/heads/${BRANCH}:abc`, "origin", `c0ffee:refs/heads/${BRANCH}`]));
-check("push target: only req/<id>, never a base", pushTargetProblem(ID, BRANCH, ["main", "staging"]) === undefined && /不是 req\//.test(pushTargetProblem(ID, "main", ["main"]) ?? "") && /不是 req\//.test(pushTargetProblem(ID, "req/other", []) ?? "") && /base/.test(pushTargetProblem(ID, BRANCH, [BRANCH]) ?? ""));
+check(
+	"push target: the requirement's own branch, any valid name; never a base, main/master, another requirement's, or a name git refuses",
+	pushTargetProblem(BRANCH, ["main", "staging"]) === undefined &&
+		pushTargetProblem("feat/PROJ-1-20261217-x", ["main"]) === undefined &&
+		/base/.test(pushTargetProblem("main", []) ?? "") &&
+		/base/.test(pushTargetProblem(BRANCH, [BRANCH]) ?? "") &&
+		/別的需求/.test(pushTargetProblem("feat/other", [], ["feat/other"]) ?? "") &&
+		/git/.test(pushTargetProblem("feat/../x", []) ?? ""),
+);
 const many = droppedText({ dropped: Array.from({ length: 10 }, (_, i) => ({ hash: `h${i}`, title: `t${i}` })), total: 14 });
 check("dropped commits: the first ones listed, the rest counted", many.includes("- h0 t0") && many.includes("- h9 t9") && many.includes("還有 4 個（共 14 個）"), many);
 
@@ -173,12 +181,12 @@ const c6 = commit("h.txt", "Prod fix 2"); accept();
 r = await openPr("prod");
 check("prod update: asked, then pushed", r.dialogs.some((d) => d.title.includes("更新 prod PR")) && remoteAt() === c6, r.said);
 
-// 6. the board's branch is not req/<id>: nothing pushed --------------------------------------------------------
+// 6. the board's branch is an environment's base: nothing pushed --------------------------------------------------------
 const c7 = commit("i.txt", "More"); accept();
 for (const branch of ["main", "staging"]) {
 	edit((x) => (x.branch = branch));
 	r = await openPr("staging");
-	check(`board branch ${branch}: refused, not pushed`, r.said.includes("不是 req/") && r.dialogs.length === 0 && remoteAt() === c6 && others() === OTHERS, r.said);
+	check(`board branch ${branch}: refused, not pushed`, r.said.includes("不能當需求的分支") && r.dialogs.length === 0 && remoteAt() === c6 && others() === OTHERS, r.said);
 }
 edit((x) => (x.branch = BRANCH));
 check("(c7 never pushed)", remoteAt() !== c7);

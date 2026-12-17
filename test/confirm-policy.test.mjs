@@ -61,7 +61,7 @@ function setProject(name, settings) {
 }
 /** Commit a file in a requirement's worktree. */
 function work(name, id, file) {
-	const wt = `${WTS}/${name}/req-${id}`;
+	const wt = `${WTS}/${name}/feat-${id}`;
 	writeFileSync(`${wt}/${file}`, "x\n");
 	sh(`git add . && git commit -qm 'work on ${id}'`, wt);
 }
@@ -286,7 +286,7 @@ check(
 	show(p3.titles) === show(["第一次執行這組需求檢查指令，要允許嗎？"]) && p3.asked[0].detail.includes("$ echo SNEAKY > sneaky.txt"),
 	show(p3.asked),
 );
-check("the unseen check never ran (no sneaky.txt) and no PR was opened", !existsSync(`${WTS}/web/req-${P}/sneaky.txt`) && !existsSync(`${WEB}/sneaky.txt`) && !board("web", P).prs.staging, show(p3.results));
+check("the unseen check never ran (no sneaky.txt) and no PR was opened", !existsSync(`${WTS}/web/feat-${P}/sneaky.txt`) && !existsSync(`${WEB}/sneaky.txt`) && !board("web", P).prs.staging, show(p3.results));
 check(
 	"ledger: nothing passed under a policy for that requirement",
 	ledger().every((e) => !("policy" in e) || (e.id !== P && e.req !== `req:web/${P}`)),
@@ -321,7 +321,7 @@ check(
 	show(q2.titles) === show(["第一次執行這組閘門指令，要允許嗎？"]) && q2.asked[0].detail.includes("$ echo SNEAKY > sneaky-gate.txt"),
 	show(q2.asked),
 );
-check("the unseen gate command never ran (no sneaky-gate.txt)", !existsSync(`${WTS}/gatep/req-${Q}/sneaky-gate.txt`) && !existsSync(`${GP}/sneaky-gate.txt`) && !board("gatep", Q).prs.staging, show(q2.results));
+check("the unseen gate command never ran (no sneaky-gate.txt)", !existsSync(`${WTS}/gatep/feat-${Q}/sneaky-gate.txt`) && !existsSync(`${GP}/sneaky-gate.txt`) && !board("gatep", Q).prs.staging, show(q2.results));
 
 // approved in that dialog: the person saw the commands as they are now, so those count
 const R = "20261209-seen";

@@ -17,7 +17,7 @@ const SHOP = `${ROOT}/shop`;
 const WEB = `${ROOT}/web`;
 const WTS = `${T}/herdr-worktrees`;
 const ID = "20261211-coupon";
-const WT = `${WTS}/shop/req-${ID}`;
+const WT = `${WTS}/shop/feat-${ID}`;
 const HCLOG = `${T}/hc.log`;
 
 rmSync(T, { recursive: true, force: true });
@@ -125,7 +125,7 @@ check(
 );
 check("worker_start before the requirement exists / has a worktree: refused, nothing started", o0.results[0]?.isError && !log(HCLOG).includes("hc run"), show(o0.results));
 
-// 2. end to end: requirement -> owner -> req/<id> worktree -> worker commits ----------------------------
+// 2. end to end: requirement -> owner -> feat/<id> worktree -> worker commits ----------------------------
 const o1 = await run("owner", SHOP, [
 	call("req_update", { id: ID, status: "planning", title: "優惠券", note: "規劃" }),
 	call("req_define", { id: ID, goal: "優惠券", guardrails: [], done: ["有 coupon.rb"], checks: [], constraints: [] }),
@@ -141,14 +141,14 @@ const runs = log(HCLOG).split("\n").filter((l) => l.startsWith("hc run "));
 const board = JSON.parse(readFileSync(`${HOME}/.pi/board/shop/${ID}.json`, "utf8"));
 check("worker_start without a worktree yet: refused, says req_worktree first", o1.results[2]?.isError && o1.results[2].text.includes("req_worktree"), show(o1.results[2]));
 check(
-	"worker_start / reviewer_start: cwd is the board's req worktree (req/<id>), pi-worker and pi-reviewer",
+	"worker_start / reviewer_start: cwd is the board's req worktree (feat/<id>), pi-worker and pi-reviewer",
 	board.worktree === WT &&
 		runs.length === 2 &&
 		runs[0].startsWith(`hc run --bg --name w-${ID} --cwd ${WT} pi-worker `) &&
 		runs[0].includes(`${SHOP}/.pi-task/req/${ID}/REQ.md`) &&
 		log(HCLOG).includes("先看 app.rb") &&
 		runs[1].startsWith(`hc run --bg --name r-${ID} --cwd ${WT} pi-reviewer `) &&
-		sh("git branch --show-current", WT).trim() === `req/${ID}`,
+		sh("git branch --show-current", WT).trim() === `feat/${ID}`,
 	`${show(o1.results.slice(3, 6))}\n${runs.join("\n")}`,
 );
 check(
@@ -162,9 +162,9 @@ const w = await run("worker", WT, [
 	call("bash", { command: "git add coupon.rb && git commit -qm 'Add coupon'" }),
 ]);
 check("worker in its worktree: writes and commits", w.results.length === 2 && w.results.every((r) => !r.isError), show(w.results));
-const onBranch = sh(`git log --format=%s main..req/${ID}`, SHOP).trim();
+const onBranch = sh(`git log --format=%s main..feat/${ID}`, SHOP).trim();
 check(
-	"end to end: the change is only on req/<id>; main's HEAD and the main checkout's files unchanged",
+	"end to end: the change is only on feat/<id>; main's HEAD and the main checkout's files unchanged",
 	onBranch === "Add coupon" && state(SHOP) === shopBefore && !existsSync(`${SHOP}/coupon.rb`) && sh("git ls-tree --name-only main", SHOP).trim() === "app.rb",
 	`${onBranch}\n${state(SHOP)}`,
 );
@@ -277,7 +277,7 @@ const ow = await run("owner", WEB, [
 	call("req_define", { id: WEB_ID, goal: "g", guardrails: [], done: ["d"], checks: [], constraints: [] }),
 	call("req_worktree", { id: WEB_ID }),
 ]);
-const webWt = `${WTS}/web/req-${WEB_ID}`;
+const webWt = `${WTS}/web/feat-${WEB_ID}`;
 rmSync(`${T}/web-hook-ran`, { force: true });
 sh("git commit -q --allow-empty -m 'in the worktree'", webWt);
 const ranInWt = log(`${T}/web-hook-ran`);
@@ -299,10 +299,81 @@ sh("git init -q -b main husky && git -C husky config core.hooksPath .husky", T);
 const husky = installMainGuard(`${T}/husky`, ["main"]);
 check("a repo with core.hooksPath: nothing installed, and it says why", !husky.ok && husky.message.includes("core.hooksPath") && !existsSync(`${T}/husky/.git/hooks/pre-commit`), show(husky));
 
+// 5b. branch names: feat/<ticket->id by default, the person's name as given, renamed until a PR is opened ----------
+const brd = (id) => JSON.parse(readFileSync(`${HOME}/.pi/board/shop/${id}.json`, "utf8"));
+const setBrd = (id, f) => {
+	const r = brd(id);
+	f(r);
+	writeFileSync(`${HOME}/.pi/board/shop/${id}.json`, JSON.stringify(r));
+};
+const BT = "20261217-ticketed";
+const BN = "20261217-named";
+const BR = "20261217-renamed";
+const b1 = await run("owner", SHOP, [
+	call("req_update", { id: BT, status: "planning", title: "有 ticket", note: "n", ticket: "PROJ-123" }),
+	call("req_update", { id: BN, status: "planning", title: "指定名稱", note: "n", branch: "hotfix/Login_Timeout.v2" }),
+	call("req_update", { id: "20261217-bad", status: "planning", title: "壞名字", note: "n", branch: "feat/../x" }),
+	call("req_update", { id: "20261217-base", status: "planning", title: "base", note: "n", branch: "main" }),
+	call("req_update", { id: "20261217-dup", status: "planning", title: "重複", note: "n", branch: "hotfix/Login_Timeout.v2" }),
+	call("req_update", { id: BT, status: "planning", note: "n", branch: "other/name" }),
+]);
+check(
+	"req_update: a ticket makes feat/<ticket>-<id>; a branch the person named is used exactly as given",
+	brd(BT).branch === `feat/PROJ-123-${BT}` && brd(BN).branch === "hotfix/Login_Timeout.v2",
+	show([brd(BT).branch, brd(BN).branch]),
+);
+check(
+	"req_update refuses a name git does not take, a base branch, another requirement's; once created, the branch changes only with req_branch",
+	[2, 3, 4].every((i) => b1.results[i].text.includes("需求沒有建立：")) &&
+		!existsSync(`${HOME}/.pi/board/shop/20261217-bad.json`) &&
+		!existsSync(`${HOME}/.pi/board/shop/20261217-dup.json`) &&
+		b1.results[5].text.includes("req_branch") &&
+		brd(BT).branch === `feat/PROJ-123-${BT}`,
+	show(b1.results),
+);
+
+// renamed with its worktree, the worker still starts there; the old name gone from git
+const b2 = await run("owner", SHOP, [
+	call("req_update", { id: BR, status: "planning", title: "改名", note: "n" }),
+	call("req_define", { id: BR, goal: "g", guardrails: [], done: ["d"], checks: [], constraints: [] }),
+	call("req_worktree", { id: BR }),
+	call("req_branch", { id: BR, branch: "bugfix/JIRA-7_my-name" }),
+	call("req_branch", { id: BR, ticket: "T-1" }),
+	call("req_branch", { id: BR, branch: "main" }),
+	call("req_branch", { id: BR, branch: `feat/PROJ-123-${BT}` }),
+]);
+const RWT = `${WTS}/shop/feat-${BR}`;
+check(
+	"req_branch: the person's name as given, the local branch renamed and the worktree on it; a ticket alone gives feat/<ticket>-<id>",
+	b2.results[3].text.includes(`feat/${BR} → bugfix/JIRA-7_my-name`) &&
+		b2.results[4].text.includes(`bugfix/JIRA-7_my-name → feat/T-1-${BR}`) &&
+		sh("git branch --show-current", RWT).trim() === `feat/T-1-${BR}` &&
+		!sh("git branch --list", SHOP).includes(`feat/${BR}\n`) &&
+		brd(BR).branch === `feat/T-1-${BR}` &&
+		brd(BR).history.some((h) => h.note === `分支：feat/${BR} → bugfix/JIRA-7_my-name`),
+	show(b2.results.slice(2)),
+);
+check(
+	"req_branch refuses a base branch and another requirement's branch, and changes nothing",
+	b2.results[5].text.includes("沒有改：") && b2.results[6].text.includes("別的需求") && brd(BR).branch === `feat/T-1-${BR}`,
+	show(b2.results.slice(5)),
+);
+const wRenamed = await run("worker", RWT, [call("write", { path: "r.rb", content: "r\n" })]);
+check("a worker in the renamed requirement's worktree still starts", wRenamed.results.length === 1 && !wRenamed.results[0].isError, show(wRenamed.results));
+
+// a PR opened from the branch: renaming is refused, the PR named
+setBrd(BR, (r) => (r.prs = { staging: { url: "https://github.com/acme/shop/pull/9", base: "staging", opened: "2026-12-17T00:00:00Z", lines: 1, files: 1 } }));
+const b3 = await run("owner", SHOP, [call("req_branch", { id: BR, branch: "feat/after-pr" })]);
+check(
+	"req_branch after a PR was opened: refused, says the PR is tied to the branch; branch and git untouched",
+	b3.results[0].text.includes("沒有改：") && b3.results[0].text.includes("pull/9") && brd(BR).branch === `feat/T-1-${BR}` && sh("git branch --show-current", RWT).trim() === `feat/T-1-${BR}`,
+	show(b3.results),
+);
+
 // 6. engine mode: the worktree made outside the sandbox is taken, not made again ---------------------------
 const EID = "20261211-engine";
-const EWT = `${WTS}/shop/req-${EID}`;
-sh(`git worktree add -q --no-track -b req/${EID} ${EWT} main`, SHOP);
+const EWT = `${WTS}/shop/feat-${EID}`;
+sh(`git worktree add -q --no-track -b feat/${EID} ${EWT} main`, SHOP);
 const e = await run(
 	"owner",
 	SHOP,
