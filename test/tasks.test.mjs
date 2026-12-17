@@ -39,6 +39,7 @@ const check = (name, cond, extra = "") => {
 const log = () => (existsSync(HCLOG) ? readFileSync(HCLOG, "utf8") : "");
 /** hcSend does not wait for hc (fire and forget): wait for the send's ledger report (test/hc-sent.mjs), then look. */
 const logged = async (text) => (await hcSent(`${HOME}/.pi/ledger`, HCLOG, text)).includes(text);
+const progressLog = () => { try { return readFileSync(`${HOME}/.pi/atrium-state/progress.jsonl`, "utf8"); } catch { return ""; } };
 const task = (id) => JSON.parse(readFileSync(`${HOME}/.pi/board/_tasks/${id}.json`, "utf8"));
 const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
 
@@ -158,7 +159,7 @@ const a2 = await run(
 	{ terminal: "t6" },
 );
 check("task_update: a dependency on itself or a missing task is refused", a2.results[0].text.includes("不能等自己") && a2.results[1].text.includes("找不到"), a2.results[0].text + a2.results[1].text);
-check("task_update: the reason is kept and reported", task(W2).blocked?.waitsOn === W1 && a2.results[2].text.includes(`等 ${W1}（實作中），不需要你處理`) && (await logged(`[任務] ${W2}「second」：等 ${W1}（實作中），不需要你處理`)), a2.results[2].text);
+check("task_update: the reason is kept; waiting for another task is progress, kept for the dispatcher, not sent", task(W2).blocked?.waitsOn === W1 && a2.results[2].text.includes(`等 ${W1}（實作中），不需要你處理`) && progressLog().includes(`[任務] ${W2}「second」：等 ${W1}（實作中），不需要你處理`), a2.results[2].text);
 await run("assistant", `${TASKS}/${W1}`, [call("write", { path: "RESULT.md", content: "# first\n" }), call("task_update", { status: "delivered", note: "好了" })], { terminal: "t7" });
 const d5 = await run("dispatcher", ROOT, [call("board", { view: "attention" }), call("task_accept", { id: W1 }), call("task_accept", { id: W1 })], { terminal: "t1" });
 check("attention: the waiting task is not the person's", d5.results[0].text.includes(`在等其他需求，不需要你處理（1）`) && !d5.results[0].text.includes("卡住，需要你決定"), d5.results[0].text);

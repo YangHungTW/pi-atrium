@@ -8,6 +8,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { appendLedger, getRole, ownerOf, STATE_DIR } from "./common.ts";
 import { engineMode } from "./config.ts";
 import { queueReport } from "./outbox.ts";
+import { noteProgress } from "./progress.ts";
 
 /** Written by the dispatcher at session start, read by everyone who reports to it. */
 export const DISPATCHER_FILE = join(STATE_DIR, "dispatcher.json");
@@ -94,13 +95,26 @@ export function reportToOwnerWith(exec: Exec, r: { project: string; id: string; 
  * known, or `hc send` fails, the report is kept in the outbox (lib/outbox.ts) and the dispatcher takes it within a
  * minute of running. Returns what to tell the caller.
  */
-export function reportToDispatcher(pi: ExtensionAPI, text: string): string {
-	return reportToDispatcherWith((cmd, args, opts) => pi.exec(cmd, args, opts), text);
+export function reportToDispatcher(pi: ExtensionAPI, text: string, o: { quiet?: boolean } = {}): string {
+	return reportToDispatcherWith((cmd, args, opts) => pi.exec(cmd, args, opts), text, undefined, o);
 }
 
-export function reportToDispatcherWith(exec: Exec, text: string, to = dispatcherAddress()): string {
+/** What a quiet report answers its caller: the agent must not think the person was told. */
+export const QUIET_NOTE = "（只是進度：已記在看板，沒有另外通知總管和使用者；總管下次對話時會看到）";
+
+/**
+ * `quiet`: only progress, nothing the person has to do (lib/progress.ts). It is not sent: the dispatcher is not woken
+ * for it, and reads it the next time a turn starts.
+ */
+export function reportToDispatcherWith(exec: Exec, text: string, to = dispatcherAddress(), o: { quiet?: boolean } = {}): string {
 	// engine mode reports through events.jsonl (atrium reads it), and a solo pi has no office: nothing to keep
 	const keep = !engineMode() && getRole() !== "solo";
+	if (o.quiet) {
+		if (!keep) return "";
+		appendLedger({ type: "report", quiet: true, text: text.slice(0, 200) });
+		noteProgress(text);
+		return QUIET_NOTE;
+	}
 	if (!to) {
 		if (!keep) return "（沒有可回報的對象：總管沒有在 herdr 裡執行）";
 		queueReport({ text, why: "no-dispatcher" });

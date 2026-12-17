@@ -72,6 +72,7 @@ const check = (name, cond, extra = "") => {
 	if (!cond) failures++;
 };
 const log = (f) => (existsSync(f) ? readFileSync(f, "utf8") : "");
+const progressLog = () => { try { return readFileSync(`${HOME}/.pi/atrium-state/progress.jsonl`, "utf8"); } catch { return ""; } };
 const reports = () =>
 	readdirSync(`${HOME}/.pi/ledger`)
 		.filter((f) => f.endsWith(".jsonl"))
@@ -276,7 +277,7 @@ const ob = await run(
 const r7 = ob.results.map((r) => r.text);
 check("req_update: a dependency on a missing id, on itself, an unknown reason, a permission without its terminal are refused", r7[1].includes("找不到 shop/20261207-nothing") && r7[2].includes("不能等自己") && r7[3].includes("reason 不對") && r7[4].includes("terminal") && r7[5].includes("已更新"), r7.slice(1, 6).join(" | "));
 check("req_update: a cycle is refused", r7[6].includes("互相等待") && r7[6].includes(`${D} → ${E} → ${D}`), r7[6]);
-check("req_update: the reason is reported and shown on the board", r7[5].includes(`等 ${D}（規劃中），不需要你處理`) && r7[7].includes(`等 ${D}（規劃中），不需要你處理`) && (await sent("t1", `${E}「Epsilon」：等 ${D}（規劃中），不需要你處理。`)), r7[5] + log(HCLOG));
+check("req_update: the reason is shown on the board; waiting for another requirement is progress, kept for the dispatcher, not sent", r7[5].includes(`等 ${D}（規劃中），不需要你處理`) && r7[7].includes(`等 ${D}（規劃中），不需要你處理`) && progressLog().includes(`${E}「Epsilon」：等 ${D}（規劃中），不需要你處理。`) && !log(HCLOG).includes(`${E}「Epsilon」：等 ${D}（規劃中）`), r7[5] + log(HCLOG));
 check("req_update: permission keeps its terminal", r7[8].includes(`等你處理權限確認：w-${D}`), r7[8]);
 check("board attention: waiting for you, apart from waiting on another requirement", r7[9].includes("■ 卡住，需要你決定（1）") && r7[9].includes(`[shop] ${D}　Delta：〔等你處理權限確認：w-${D}〕`) && r7[9].includes(`■ 在等其他需求，不需要你處理（1）\\n  • [shop] ${E}　Epsilon：等 ${D}（卡住，需要你決定`), r7[9]);
 check("cancelled: the owner is told in the result, the dispatcher by message, the waiting one now needs the person", r7[10].includes(`${E}「Epsilon」在等的 ${D}「Delta」已取消，不會完成`) && (await sent("t1", `在等的 ${D}「Delta」已取消`)) && r7[11].includes(`〔等的 ${D} 已取消，不會完成〕`) && !r7[11].includes("在等其他需求"), r7[10] + r7[11]);

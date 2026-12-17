@@ -74,6 +74,7 @@ import { hostGit } from "./lib/engine-git.ts";
 import { defaultBranch, newBranchProblem, renameProblem } from "./lib/branch-name.ts";
 import { planHashes, runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, hcSend, reportToDispatcher } from "./lib/herdr.ts";
+import { progressOnly } from "./lib/progress.ts";
 import { type OutboxEntry, outboxMessage, redeliverToOwners, takeOutbox } from "./lib/outbox.ts";
 import { sweepFinished } from "./lib/sweep.ts";
 import { watchOnce } from "./lib/watchdog.ts";
@@ -424,7 +425,7 @@ export default function board(pi: ExtensionAPI) {
 		name: "req_update",
 		label: "Requirement update",
 		description:
-			"Create a requirement in this project or move it to a new status, with a one-line note. Every call is reported to the dispatcher, so call it at every stage change, when blocked, and when you need a decision. Statuses: queued (accepted, waiting for a free slot), planning, plan_review (needs req_define first; wait for the person's approval), implementing, verifying, in_pr (open_pr sets this), blocked (always with reason: decision, permission or dependency, see reason), done (only after the last environment's PR is merged), cancelled (duplicate / no longer needed). Killing is the person's decision: ask for it with status=blocked, reason=decision; the dispatcher records it with req_kill.",
+			"Create a requirement in this project or move it to a new status, with a one-line note. Call it at every stage change, when blocked, and when you need a decision: the board and the person's view follow it. Only what needs the person reaches them at once (plan_review, blocked with reason decision or permission, done, cancelled); queued, planning, implementing, verifying and a block that waits for another requirement are progress, recorded without interrupting them, so never put a question for the person in the note of those: use status=blocked, reason=decision. Statuses: queued (accepted, waiting for a free slot), planning, plan_review (needs req_define first; wait for the person's approval), implementing, verifying, in_pr (open_pr sets this), blocked (always with reason: decision, permission or dependency, see reason), done (only after the last environment's PR is merged), cancelled (duplicate / no longer needed). Killing is the person's decision: ask for it with status=blocked, reason=decision; the dispatcher records it with req_kill.",
 		parameters: Type.Object({
 			id: Type.String({ description: "Requirement id, lowercase, e.g. 20261204-coupon-expiry" }),
 			status: Type.String({ description: `One of: ${STATUSES.join(", ")}` }),
@@ -547,7 +548,10 @@ export default function board(pi: ExtensionAPI) {
 			}
 			writeReq(r);
 			appendLedger({ type: "req", project: r.project, id: r.id, status: r.status });
-			const sent = reportToDispatcher(pi, `[${r.project}] ${r.id}「${r.title}」：${statusText(r)}。${params.note}${cmds}`);
+			// only progress (planning, implementing, verifying, waiting for another requirement): the dispatcher is not
+			// woken for it (lib/progress.ts)
+			const quiet = progressOnly(r.status, r.blocked?.reason);
+			const sent = reportToDispatcher(pi, `[${r.project}] ${r.id}「${r.title}」：${statusText(r)}。${params.note}${cmds}`, { quiet });
 			// requirements that waited on this one (lib/blocked.ts): their owner is this one
 			const freed = releaseWaiters(r, role, exec, true);
 			return text(`已更新 ${r.project}/${r.id} → ${statusText(r)}。${sent}${flowNote}${freed ? `\n${freed}` : ""}`);

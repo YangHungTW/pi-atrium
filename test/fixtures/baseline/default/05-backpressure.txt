@@ -89,7 +89,7 @@ exit 0
 }
 
 ## tools
-[0] 已更新 docs/20261208-search → 規劃中。已回報給 t1
+[0] 已更新 docs/20261208-search → 規劃中。（只是進度：已記在看板，沒有另外通知總管和使用者；總管下次對話時會看到）
 這個需求的流程：
 ▶ 開 staging PR（staging-pr，負責人）
 · 你驗證 staging（staging-verify，你決定）

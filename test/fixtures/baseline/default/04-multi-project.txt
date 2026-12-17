@@ -180,7 +180,7 @@ exit 0
 }
 
 ## tools
-[0] 已更新 web/20261208-login → 規劃中。已回報給 t1
+[0] 已更新 web/20261208-login → 規劃中。（只是進度：已記在看板，沒有另外通知總管和使用者；總管下次對話時會看到）
 這個需求的流程：
 ▶ 開 staging PR（staging-pr，負責人）
 · 你驗證 staging（staging-verify，你決定）
@@ -195,7 +195,7 @@ exit 0
 [3] 已開 staging PR：https://github.com/acme/shop/pull/3。已回報給 t1
 下一個關卡：你驗證 staging
 目前有 1 個 PR 等你驗證：[web] 20261208-login staging
-[4] 已更新 docs/20261208-guide → 規劃中。已回報給 t1
+[4] 已更新 docs/20261208-guide → 規劃中。（只是進度：已記在看板，沒有另外通知總管和使用者；總管下次對話時會看到）
 這個需求的流程：
 ▶ 開 staging PR（staging-pr，負責人）
 · 你驗證 staging（staging-verify，你決定）
