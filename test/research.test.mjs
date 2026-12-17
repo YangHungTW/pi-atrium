@@ -154,6 +154,10 @@ check(
 	`${show(o.results)}\n${runs.join("\n")}`,
 );
 check("research_start: no requirement on the board, no worktree, no branch", !existsSync(`${HOME}/.pi/board/shop`) && state() === before && !ledger().some((e) => e.type === "worktree"), state());
+check(
+	"research_start: the question in .pi-task/research/<id>/QUESTION.md, for the researcher's view (role-views.ts)",
+	readFileSync(`${SHOP}/.pi-task/research/${ID}/QUESTION.md`, "utf8") === "上個月有多少訂單用了優惠券？\n",
+);
 check("owner may message its researcher (agent_send q-<id>)", !o.results[1]?.isError && log(HCLOG).includes(`hc send q-${ID} 也看一下退款`), show(o.results[1]));
 
 // 3. the researcher in the main checkout ----------------------------------------------------------------------

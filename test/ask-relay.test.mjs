@@ -80,8 +80,14 @@ check("no open permission asks: it says so, shows no dialog, calls hc for nothin
 const LONG = `sudo  cp -R "/opt/my app/α β"\t/etc/target && echo ${"x".repeat(300)} done`;
 const a1 = await asking("t7", LONG);
 const a2 = await asking("t9", "sudo ls");
-ui = person([1, 2]);
+ui = person([0, 1, 2]);
 await answerAsks(ui, hc, FAST);
+check(
+	"two or more: all of them listed first (in order, or one), then each in its own dialog",
+	ui.titles[0] === "等你核准的權限（2 筆）：依序處理，或選一筆" && ui.titles.length === 3,
+	show(ui.titles),
+);
+ui.titles.shift();
 check("each ask in its own dialog, oldest first: who asks, role, terminal, rule, folder and the whole command, not cut", ui.titles.length === 2 && ui.titles[0] === `權限確認 1/2　需要確認：sudo（worker (t7)）\nworker (t7)　規則 sudo　位置 ${T}\n${LONG}` && ui.titles[1].startsWith("權限確認 2/2　需要確認：sudo（worker (t9)）"), show(ui.titles));
 check("approve: the arrow is already on Yes, so enter alone, once, in the asker's terminal; deny: j, then enter once the arrow is seen on No", show(keys()) === show(["t7 enter", "t9 j", "t9 enter"]), show(keys()));
 check("the asking dialogs decided as the person chose: approve true, deny false", (await a1.done) === true && (await a2.done) === false);
@@ -89,14 +95,35 @@ check("every other hc call only reads (get, read --json --lines), the guards run
 check("success is reported, and one ledger record per attempt: askId, terminal, choice, outcome and the recorded answer", ui.said.every(([level, text]) => level === "info" && text.includes("相符")) && show(relays().map((e) => [e.askId, e.terminal, e.choice, e.outcome, e.recorded, e.role])) === show([[a1.id, "t7", "approve", "answered", "approve", "dispatcher"], [a2.id, "t9", "deny", "answered", "deny", "dispatcher"]]), show([ui.said, relays()]));
 check("nothing left open", openAsks().length === 0);
 
+// 2b. two open, one picked from the list: only that one gets its dialog and its keys; esc on the list: nothing -----
+const b1 = await asking("t7", "sudo ls /a");
+const b2 = await asking("t9", "sudo ls /b");
+calls = [];
+const lister = { titles: [], said: [], options: [], select: async (title, options) => (lister.titles.push(title), lister.options.push(options), options[[2, 1][lister.titles.length - 1]]), notify: (text, level) => lister.said.push([level, text]) };
+await answerAsks(lister, hc, FAST);
+check(
+	"the list names each ask with its first command line; picking the second opens only its dialog, and only its terminal gets keys",
+	lister.options[0][0] === "依序處理全部（2 筆）" && lister.options[0][2].startsWith("2. ") && lister.options[0][2].includes("sudo ls /b") && lister.titles.length === 2 && lister.titles[1].startsWith("權限確認 1/1") && lister.titles[1].includes("sudo ls /b") && show(keys()) === show(["t9 enter"]),
+	show([lister.titles, lister.options, keys()]),
+);
+check("the picked one decided, the other still open", (await b2.done) === true && openAsks().length === 1 && openAsks()[0].id === b1.id);
+const quit = person([undefined]);
+const b3 = await asking("t9", "sudo ls /c");
+calls = [];
+await answerAsks(quit, hc, FAST);
+check("esc on the list: stops, nothing pressed, both still open", calls.length === 0 && quit.said[0][1].includes("沒有處理任何一筆") && openAsks().length === 2, show(quit.said));
+await answerAsks(person([0, 2, 2]), hc, FAST); // deny both, in order, to leave nothing open for what follows
+check("cleared for the next steps", (await b1.done) === false && (await b3.done) === false && openAsks().length === 0);
+
 // 3. skip, esc, an answer no person had time to give: nothing pressed -----------------------------------------------
 const a3 = await asking("t7", "sudo rm -rf /var/db/x");
+const relayed = relays().length;
 calls = [];
 ui = person([0]);
 await answerAsks(ui, hc, FAST);
 const esc = person([undefined]);
 await answerAsks(esc, hc, FAST);
-check("skip (the first option, what enter alone takes) and esc: no hc call at all, the ask stays open, no ledger record", calls.length === 0 && openAsks().length === 1 && relays().length === 2 && esc.said[0][1].includes("已停止"), show([calls, esc.said]));
+check("skip (the first option, what enter alone takes) and esc: no hc call at all, the ask stays open, no ledger record", calls.length === 0 && openAsks().length === 1 && relays().length === relayed && esc.said[0][1].includes("已停止"), show([calls, esc.said]));
 ui = person([1]);
 await answerAsks(ui, hc); // the default dwell: answered the instant it is shown
 check("an approve given the instant the dialog appears (keys typed ahead) presses nothing: too-fast, logged", calls.length === 0 && ui.said[0][0] === "error" && ui.said[0][1].includes("too-fast") && relays().at(-1).stopped === "too-fast", show(ui.said));

@@ -1,4 +1,4 @@
-// The owner's widget (lib/owner-widget.ts, extensions/owner-widget.ts): its project's open requirements (not tasks,
+// The owner's widget (lib/owner-widget.ts, extensions/role-views.ts): its project's open requirements (not tasks,
 // not closed ones, not another project's) with their stage and running agents (brief labels, herdr's status in words),
 // at most MAX_REQS and the rest counted, then researchers running in its main checkout; nothing open: no lines.
 // The extension only for the owner, only with a UI. Runs alone (node --test test/owner-widget.test.mjs): no
@@ -81,26 +81,39 @@ test("statusWord: herdr's status in the owner's words", () => {
 	assert.equal(statusWord(undefined), "執行中");
 });
 
-test("the extension: only the owner; sets the widget from the board on session start, clears it when nothing is open; no UI: nothing", async () => {
-	const { default: ownerWidget, WIDGET_KEY } = await import("../extensions/owner-widget.ts");
+test("the extension (role-views.ts) for the owner: not solo; sets the widget, title and footer status from the board on session start, clears it when nothing is open; no UI: nothing", async () => {
+	const { default: roleViews, WIDGET_KEY, STATUS_KEY } = await import("../extensions/role-views.ts");
 	const reg = (role) => {
 		process.env.PI_ATRIUM_ROLE = role;
-		process.env.PI_ATRIUM_OWNER_WIDGET_MS = "0";
+		process.env.PI_ATRIUM_VIEW_MS = "0";
 		const on = {};
-		ownerWidget({ on: (e, fn) => (on[e] = fn), exec: async () => ({ code: 1, stdout: "", stderr: "" }) });
+		roleViews({ on: (e, fn) => (on[e] = fn), exec: async () => ({ code: 1, stdout: "", stderr: "" }) });
 		return on;
 	};
-	assert.deepEqual(Object.keys(reg("worker")), []);
+	assert.deepEqual(Object.keys(reg("solo")), []);
 	const on = reg("owner");
 	const shop = join(T, "shop");
 	const set = [];
-	const ctx = (hasUI = true) => ({ cwd: shop, hasUI, ui: { setWidget: (k, v) => set.push([k, v]) } });
+	const titles = [];
+	const statuses = [];
+	const ctx = (hasUI = true) => ({
+		cwd: shop,
+		hasUI,
+		getContextUsage: () => ({ tokens: 42_000 }),
+		ui: { setWidget: (k, v) => set.push([k, v]), setTitle: (t) => titles.push(t), setStatus: (k, v) => statuses.push([k, v]) },
+	});
 	await on.session_start({}, ctx());
 	assert.deepEqual(set, [[WIDGET_KEY, undefined]]);
 	mkdirSync(`${T}/data/board/shop`, { recursive: true });
 	writeFileSync(`${T}/data/board/shop/20261216-cart.json`, JSON.stringify(req("20261216-cart", "implementing")));
 	await on.agent_settled({}, ctx());
 	assert.deepEqual(set[1], [WIDGET_KEY, ["進行中的需求：1 個", "● 20261216-cart　Title 20261216-cart · 實作中", "   沒有 agent 在跑"]]);
+	// the title and the footer status say the same, with the context against the compact limit (default 80000)
+	assert.deepEqual(titles, ["負責人 · shop", "負責人 · shop · 1 進行中"]);
+	assert.deepEqual(statuses.at(-1), [STATUS_KEY, "1 個需求進行中 · context 42k／壓縮門檻 80k"]);
+	// nothing changed: nothing set again
+	await on.agent_settled({}, ctx());
+	assert.equal(set.length, 2);
 	await on.agent_settled({}, ctx(false));
 	assert.equal(set.length, 2);
 	// a ctx left stale by a replaced or reloaded session throws on use: the refresh does not, and sets nothing
