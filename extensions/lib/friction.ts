@@ -108,6 +108,33 @@ export function timelineOf(events: Line[], project: string, req: string): Phase[
 	return out;
 }
 
+export interface Step {
+	at: string;
+	to: string;
+	/** blocked: why (decision, dependency, permission…), when the record says. */
+	reason?: string;
+	/** What the owner wrote when it changed the status. */
+	note: string;
+}
+
+/** Each change of status with what was said about it: why the requirement stopped, went back or went on. */
+export function storyOf(events: Line[], project: string, req: string): Step[] {
+	return events
+		.filter((e) => e.project === project && e.id === req && e.type === "req.status" && typeof e.ts === "string")
+		.sort((a, b) => str(a.ts).localeCompare(str(b.ts)))
+		.map((e) => ({ at: str(e.ts), to: str(e.to), ...(typeof e.reason === "string" ? { reason: e.reason } : {}), note: str(e.note) }));
+}
+
+/** The time spent in each status, summed, largest first. */
+export function totalsOf(phases: Phase[]): { status: string; ms: number; times: number }[] {
+	const by = new Map<string, { ms: number; times: number }>();
+	for (const p of phases) {
+		const t = by.get(p.status) ?? { ms: 0, times: 0 };
+		by.set(p.status, { ms: t.ms + p.ms, times: t.times + 1 });
+	}
+	return [...by].map(([status, t]) => ({ status, ...t })).sort((a, b) => b.ms - a.ms);
+}
+
 export interface LedgerCounts {
 	gateRuns: number;
 	gateFails: number;
@@ -115,6 +142,8 @@ export interface LedgerCounts {
 	acceptanceRounds: number;
 	acceptanceFails: number;
 	agentsStarted: number;
+	/** The command each failed gate run stopped at, counted. */
+	failedCommands: Record<string, number>;
 	/** permission-gate decisions by "<decision> <rule>". */
 	rules: Record<string, number>;
 }
@@ -122,13 +151,17 @@ export interface LedgerCounts {
 /** The ledger lines that name the requirement, counted. */
 export function ledgerOf(ledger: Line[], project: string, req: string): LedgerCounts {
 	const key = `req:${project}/${req}`;
-	const c: LedgerCounts = { gateRuns: 0, gateFails: 0, gateReuses: 0, acceptanceRounds: 0, acceptanceFails: 0, agentsStarted: 0, rules: {} };
+	const c: LedgerCounts = { gateRuns: 0, gateFails: 0, gateReuses: 0, acceptanceRounds: 0, acceptanceFails: 0, agentsStarted: 0, failedCommands: {}, rules: {} };
 	for (const e of ledger) {
 		const named = (e.project === project && e.id === req) || e.req === key || e.file === key;
 		if (!named && !JSON.stringify(e).includes(req)) continue;
 		if (e.type === "gate-run") {
 			c.gateRuns++;
-			if (e.pass === false) c.gateFails++;
+			if (e.pass === false) {
+				c.gateFails++;
+				const failed = str(e.failed) || "（沒有記錄是哪一條）";
+				c.failedCommands[failed] = (c.failedCommands[failed] ?? 0) + 1;
+			}
 		} else if (e.type === "gate-reuse") c.gateReuses++;
 		else if (e.type === "acceptance") {
 			c.acceptanceRounds++;
@@ -204,7 +237,7 @@ const mins = (ms: number): string => (ms >= 3_600_000 ? `${(ms / 3_600_000).toFi
 const hhmm = (ts: string): string => ts.slice(5, 16).replace("T", " ");
 
 /** The report, as markdown. */
-export function frictionReport(project: string, req: string, events: Line[], flow: Line[], ledger: Line[], opts: { replay?: boolean; budget?: number | null } = {}): string {
+export function frictionReport(project: string, req: string, events: Line[], flow: Line[], ledger: Line[], opts: { replay?: boolean; budget?: number | null; full?: boolean } = {}): string {
 	const phases = timelineOf(events, project, req);
 	const asks = asksOf(flow, project, req);
 	const mine = interruptions(asks);
@@ -219,6 +252,22 @@ export function frictionReport(project: string, req: string, events: Line[], flo
 	lines.push(`- 由政策自動回答、沒有打擾使用者：${asks.filter((a) => a.by && a.by !== "person").length} 次；還沒回答：${asks.filter((a) => !a.by).length} 次`);
 	lines.push(`- 閘門實際執行 ${counts.gateRuns} 次（沒過 ${counts.gateFails} 次），沿用 ${counts.gateReuses} 次；驗收 ${counts.acceptanceRounds} 輪（沒過 ${counts.acceptanceFails} 輪）；啟動 agent ${counts.agentsStarted} 次`);
 	if (opts.budget !== undefined && opts.budget !== null) lines.push(`- 插斷預算 ${opts.budget} 次：${mine.length > opts.budget ? `超過 ${mine.length - opts.budget} 次` : "以內"}`);
+	if (phases.length) {
+		lines.push("", "## 時間合計（依狀態）", "| 狀態 | 幾段 | 合計 | 佔比 |", "|---|---|---|---|");
+		for (const t of totalsOf(phases)) lines.push(`| ${t.status} | ${t.times} | ${mins(t.ms)} | ${total ? Math.round((t.ms / total) * 100) : 0}% |`);
+	}
+	const story = storyOf(events, project, req);
+	if (story.length) {
+		// why it stopped, went back or went on, in the owner's own words: the cause of the time above
+		lines.push("", "## 經過（每次狀態改變時負責人寫的說明）", "| 時間（UTC） | 變成 | 上一段多久 | 說明 |", "|---|---|---|---|");
+		story.forEach((s, i) => {
+			const before = phases.find((p) => p.to === s.at && p.status !== s.to);
+			const note = s.note.replace(/\s+/g, " ").replace(/\|/g, "¦").slice(0, opts.full ? 600 : 160);
+			lines.push(`| ${hhmm(s.at)} | ${s.to}${s.reason ? `（${s.reason}）` : ""} | ${before ? mins(before.ms) : i ? "" : "—"} | ${note} |`);
+		});
+	}
+	const failed = Object.entries(counts.failedCommands).sort((a, b) => b[1] - a[1]);
+	if (failed.length) lines.push("", "## 閘門沒過時停在哪一條指令", ...failed.map(([k, n]) => `- ${n} 次：\`${k.replace(/\s+/g, " ").slice(0, 200)}\``));
 	if (phases.length) {
 		lines.push("", "## 各階段時間", "| 階段 | 開始（UTC） | 多久 | 佔比 |", "|---|---|---|---|");
 		for (const p of phases) lines.push(`| ${p.status} | ${hhmm(p.from)} | ${mins(p.ms)} | ${total ? Math.round((p.ms / total) * 100) : 0}% |`);
@@ -244,6 +293,12 @@ export function frictionReport(project: string, req: string, events: Line[], flo
 	if (replayed) {
 		const still = [...replayed.values()].filter((r) => !r.now).length;
 		lines.push("", "## 回放", `用現在的規則重讀這 ${mine.length} 次插斷：${mine.length - still} 次不會再問，剩 ${still} 次。`, "權限確認是用現在的權限規則重讀指令；閘門和檢查指令是照「核准過的指令不再問」重算。計畫核准、開 PR、殺掉需求照舊會問，這是刻意的。worktree 已經不在時，是照紀錄裡的位置當成 worktree 來讀。");
+	}
+	if (opts.full) {
+		// what the table cuts short: the whole command or detail of each interruption (of those still asked, with replay)
+		const shown = mine.filter((a) => !replayed || !replayed.get(a.id)?.now);
+		lines.push("", `## 完整內容${replayed ? "（現在還會問的）" : ""}`);
+		for (const a of shown) lines.push("", `### ${hhmm(a.askedAt)}　${category(a)}${a.where ? `　位置 ${a.where}` : ""}`, "```", (a.kind === "permission" ? (a.command ?? "") : a.detail).trim(), "```");
 	}
 	const rules = Object.entries(counts.rules).sort((a, b) => b[1] - a[1]);
 	if (rules.length) lines.push("", "## 權限規則（ledger）", ...rules.map(([k, n]) => `- ${k}：${n} 次`));

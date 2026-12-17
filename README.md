@@ -372,7 +372,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 node --experimental-strip-types ~/.pi/atrium/scripts/req-friction.mjs <專案>/<需求 id> --replay
 ```
 
-從這台機器的紀錄（`atrium-state/events.jsonl`、`atrium-state/flow/events.jsonl`、ledger）還原一個需求：全程多久、每個階段多久、打斷你幾次、每一次是什麼（哪條權限規則、計畫、閘門指令、開 PR）、等你回答等了多久。`--replay` 會用現在的規則把每一次重讀一遍，寫出哪幾次現在不會再問。`--budget N` 換一個預算數字來比（預設 3）。只讀不寫；紀錄在哪台機器，就要在那台跑。
+從這台機器的紀錄（`atrium-state/events.jsonl`、`atrium-state/flow/events.jsonl`、ledger）還原一個需求：全程多久、每種狀態合計多久、每次狀態改變時負責人寫的說明（為什麼卡住、為什麼退回去重做）、閘門沒過時停在哪條指令、每個階段多久、打斷你幾次、每一次是什麼（哪條權限規則、計畫、閘門指令、開 PR）、等你回答等了多久。`--replay` 會用現在的規則把每一次重讀一遍，寫出哪幾次現在不會再問。`--full` 在表格後面印出每一次插斷的完整指令（搭配 `--replay` 時只印現在還會問的），表格裡只有前 90 個字。`--budget N` 換一個預算數字來比（預設 3）。只讀不寫；紀錄在哪台機器，就要在那台跑。
 
 會打斷你的地方一共這幾種：權限確認（permission-gate 的規則）、核准計畫或關卡、閘門／需求檢查／完整閘門的指令第一次執行或有新指令、開 PR（最後一個 PR 每次都問）、環境驗證（進 prod 前）、殺掉需求、流程的 hook 指令、專案自己寫的流程。其中閘門指令照上面「核准過的指令不再問」收斂；暫存資料夾的清理不問；其他的照舊，prod 的關卡沒有放寬。
 

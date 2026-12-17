@@ -31,7 +31,7 @@ test.after(() => rmSync(T, { recursive: true, force: true }));
 
 const { routineReason, worktreeContext } = await import("../extensions/lib/routine.ts");
 const { runGate, sameCommand } = await import("../extensions/lib/gate-core.ts");
-const { asksOf, budgetNote, category, frictionReport, interruptBudget, interruptions, ledgerOf, replay, timelineOf } = await import("../extensions/lib/friction.ts");
+const { asksOf, budgetNote, category, frictionReport, interruptBudget, interruptions, ledgerOf, replay, storyOf, timelineOf, totalsOf } = await import("../extensions/lib/friction.ts");
 const { loadConfig } = await import("../extensions/lib/config.ts");
 
 const sh = (c, cwd = REPO) => execSync(c, { cwd, stdio: "pipe" }).toString().trim();
@@ -93,6 +93,26 @@ test("1. a change of folder behind builtin, command or time is a change of folde
 	assert.ok(rm("rm -rf src/dist"), "no change of folder: in the worktree, as before");
 	assert.equal(rm("rm -rf /etc/x"), undefined);
 	assert.equal(routineReason("git-push", "cd .pi-task/tmp/mut && git push origin main", ctx), undefined, "other rules are not relaxed");
+});
+
+test("1. a cd to the folder the line is in already is no move: agents prefix commands with cd <worktree> &&", () => {
+	for (const c of [`cd ${WT} && rm -rf tmp/cache log/x`, `cd ${WT}/ && bundle exec rspec; rm -rf coverage`, "cd . && rm -rf src/dist", `cd ${WT} && make; cd ${WT} && rm -rf tmp/x`]) assert.ok(rm(c), c);
+	for (const c of [
+		`cd ${WT} && cd src && rm -rf dist`, // a second cd that does move
+		`cd ${WT} && rm -rf .git`,
+		`cd ${WT} && rm -rf .pi-task`,
+		`cd ${WT} && rm -rf ../x`,
+		`cd ${WT} && rm -rf $D`,
+		`cd ${WT} && rm -rf *`,
+		`cd ${T} && rm -rf x`, // another folder
+		`cd ${REPO} && rm -rf x`, // the main checkout
+		`builtin cd ${WT} && rm -rf src/dist`,
+		`cd ${WT} 2>/dev/null && rm -rf src/dist`,
+		`cd ${WT} && sudo rm -rf src/dist`,
+	]) assert.equal(rm(c), undefined, c);
+	const inSrc = { ...ctx, cwd: `${WT}/src` };
+	assert.equal(routineReason("rm-recursive", `cd ${WT} && rm -rf dist`, inSrc), undefined, "run from src: the cd moves, and may fail");
+	assert.ok(routineReason("rm-recursive", `cd ${WT}/src && rm -rf dist`, inSrc));
 });
 
 // 2. approvals are of commands ---------------------------------------------------------------------------
@@ -207,14 +227,14 @@ const FLOW = [
 const EVENTS = [
 	{ type: "req.created", ts: at(0), project: P, id: R },
 	{ type: "req.status", ts: at(1), project: P, id: R, from: "planning", to: "plan_review" },
-	{ type: "req.status", ts: at(2), project: P, id: R, from: "plan_review", to: "implementing" },
+	{ type: "req.status", ts: at(2), project: P, id: R, from: "plan_review", to: "implementing", note: "計畫核准" },
 	{ type: "req.stage", ts: at(2), project: P, id: R, stage: "implement" },
 	{ type: "req.status", ts: at(26), project: P, id: R, from: "implementing", to: "verifying" },
 	{ type: "req.status", ts: at(32), project: P, id: R, from: "verifying", to: "in_pr" },
 	{ type: "req.status", ts: at(5), project: P, id: "other", from: "planning", to: "done" },
 ];
 const LEDGER = [
-	{ type: "gate-run", pass: false, dir: `/w/req-${R}` },
+	{ type: "gate-run", pass: false, dir: `/w/req-${R}`, failed: "bin/test" },
 	{ type: "gate-run", pass: true, dir: `/w/req-${R}` },
 	{ type: "gate-reuse", req: `req:${P}/${R}` },
 	{ type: "acceptance", project: P, id: R, verdict: "pass" },
@@ -232,7 +252,9 @@ test("5. interruptions: the requirement's confirmations the person answered, eac
 	assert.equal(mine[3].command, "cd .pi-task/tmp/mut && bin/test; rm -rf .pi-task/tmp/x");
 	assert.equal(mine[3].where, WT);
 	assert.deepEqual(timelineOf(EVENTS, P, R).map((p) => [p.status, p.ms / 60_000]), [["created", 1], ["plan_review", 1], ["implementing", 24], ["verifying", 6], ["in_pr", 0]]);
-	assert.deepEqual(ledgerOf(LEDGER, P, R), { gateRuns: 2, gateFails: 1, gateReuses: 1, acceptanceRounds: 1, acceptanceFails: 0, agentsStarted: 1, rules: { "allowed rm-recursive": 1 } });
+	assert.deepEqual(ledgerOf(LEDGER, P, R), { gateRuns: 2, gateFails: 1, gateReuses: 1, acceptanceRounds: 1, acceptanceFails: 0, agentsStarted: 1, failedCommands: { "bin/test": 1 }, rules: { "allowed rm-recursive": 1 } });
+	assert.deepEqual(storyOf(EVENTS, P, R).map((x) => [x.to, x.reason ?? "", x.note]), [["plan_review", "", ""], ["implementing", "", "計畫核准"], ["verifying", "", ""], ["in_pr", "", ""]]);
+	assert.deepEqual(totalsOf(timelineOf(EVENTS, P, R)).map((t) => [t.status, t.times, t.ms / 60_000]), [["implementing", 1, 24], ["verifying", 1, 6], ["created", 1, 1], ["plan_review", 1, 1], ["in_pr", 1, 0]]);
 });
 
 test("5. the budget: a small change over it is told to explain, with what the interruptions were; a large one, or no budget, is not", () => {
@@ -276,6 +298,10 @@ test("5. replay of the case: scratch cleaning and commands already approved are 
 
 test("5. the report: totals, phases, friction points, each interruption, the replay; a requirement with no records says so", () => {
 	const text = frictionReport(P, R, EVENTS, FLOW, LEDGER, { replay: true, budget: 3 });
-	for (const part of ["插斷使用者：9 次", "等使用者回答合計 12 分", "由政策自動回答、沒有打擾使用者：1 次；還沒回答：1 次", "閘門實際執行 2 次（沒過 1 次），沿用 1 次", "插斷預算 3 次：超過 6 次", "| implementing | 12-16 01:02 | 24 分 | 75% |", "| approve_gate_cmds | 4 | 4 分 |", "| permission:rm-recursive | 2 | 5 分 |", "不會（rm-in-worktree）", "不會（commands-already-approved）", "3 次不會再問，剩 6 次"]) assert.ok(text.includes(part), `${part}\n${text}`);
+	for (const part of ["插斷使用者：9 次", "等使用者回答合計 12 分", "由政策自動回答、沒有打擾使用者：1 次；還沒回答：1 次", "閘門實際執行 2 次（沒過 1 次），沿用 1 次", "插斷預算 3 次：超過 6 次", "| implementing | 12-16 01:02 | 24 分 | 75% |", "| approve_gate_cmds | 4 | 4 分 |", "| permission:rm-recursive | 2 | 5 分 |", "不會（rm-in-worktree）", "不會（commands-already-approved）", "3 次不會再問，剩 6 次", "| implementing | 1 | 24 分 | 75% |", "| 12-16 01:02 | implementing | 1 分 | 計畫核准 |", "- 1 次：`bin/test`"]) assert.ok(text.includes(part), `${part}\n${text}`);
 	assert.match(frictionReport("monaco-rails", "20261216-fop868-basket", EVENTS, FLOW, LEDGER), /找不到 monaco-rails\/20261216-fop868-basket 的紀錄/);
+	const full = frictionReport(P, R, EVENTS, FLOW, LEDGER, { replay: true, full: true });
+	assert.ok(full.includes("## 完整內容（現在還會問的）") && full.includes("sudo systemctl restart x") && full.includes("$ bin/diff-gate --strict") && full.includes(`位置 ${WT}`), full);
+	assert.ok(!full.split("## 完整內容")[1].includes("rm -rf .pi-task/tmp/x"), "what is no longer asked is left out");
+	assert.ok(frictionReport(P, R, EVENTS, FLOW, LEDGER, { full: true }).split("## 完整內容")[1].includes("rm -rf .pi-task/tmp/x"), "without the replay: every interruption");
 });
