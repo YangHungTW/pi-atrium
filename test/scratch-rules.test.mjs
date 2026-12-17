@@ -96,7 +96,7 @@ test("the cleanups the roles warn against really ask", () => {
 	// the ways the ledger caught asking, with the scratch folder the roles now name
 	for (const c of [
 		"cd .pi-task/tmp/x && npm test && cd - && rm -rf .pi-task/tmp/x",
-		"rm -rf .pi-task/tmp/x && mkdir -p .pi-task/tmp/x && cd .pi-task/tmp/x",
+		"cd .pi-task/tmp && rm -rf x", // the cd may fail: x is then the worktree's
 		"pushd .pi-task/tmp/x && popd && rm -rf .pi-task/tmp/x",
 		"M=.pi-task/tmp/mut; rm -rf $M",
 		'DIR=.pi-task/tmp/x; rm -rf "$DIR"',
@@ -107,6 +107,8 @@ test("the cleanups the roles warn against really ask", () => {
 		assert.equal(verdict(c), "asks:rm-recursive", c);
 	// the same folder, written the way the roles show, is routine; a glob only after a fixed folder is too
 	assert.equal(verdict("rm -rf .pi-task/tmp/mut"), "routine:rm-in-worktree");
+	// a plain cd beside it: routine when the target is below .pi-task/tmp/ from every folder the line may be in
+	assert.equal(verdict("rm -rf .pi-task/tmp/x && mkdir -p .pi-task/tmp/x && cd .pi-task/tmp/x"), "routine:rm-in-worktree");
 	assert.equal(verdict("rm -rf .pi-task/tmp/*"), "routine:rm-in-worktree");
 });
 

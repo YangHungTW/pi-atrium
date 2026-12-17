@@ -72,11 +72,12 @@ import { autoApproved, isPlanStage, isProdPr, POLICY, type PolicyName, planWante
 import { engineStatus, renderAttention as renderEngineAttention } from "./lib/engine.ts";
 import { hostGit } from "./lib/engine-git.ts";
 import { defaultBranch, newBranchProblem, renameProblem } from "./lib/branch-name.ts";
-import { planHashes, runFullGate, runGate } from "./lib/gate-core.ts";
+import { planHashes, rememberPlanCommands, runFullGate, runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, hcSend, reportToDispatcher } from "./lib/herdr.ts";
 import { progressOnly } from "./lib/progress.ts";
 import { type OutboxEntry, outboxMessage, redeliverToOwners, takeOutbox } from "./lib/outbox.ts";
 import { endIdleOfClosed, sweepFinished } from "./lib/sweep.ts";
+import { asksOf, budgetNote, interruptBudget, readFlow } from "./lib/friction.ts";
 import { watchOnce } from "./lib/watchdog.ts";
 import { watchMerges } from "./lib/merge-watch.ts";
 import { applyKill, killConfirm, recordKillDecision } from "./lib/kill.ts";
@@ -275,7 +276,23 @@ export default function board(pi: ExtensionAPI) {
 		const now = config().confirm.gateCmdsWithPlan ? planHashes(project, r.spec?.checks ?? []) : undefined;
 		const seen = (k: "gate" | "checks" | "full") => (now?.[k] !== undefined && (shown || now[k] === r.planReview?.[k]) ? { [k]: now[k] } : {});
 		r.plan = { at, via, ...seen("gate"), ...seen("checks"), ...seen("full") };
+		// the commands themselves, for this requirement: the same ones in another order are approved too
+		rememberPlanCommands(project, `req:${r.project}/${r.id}`, r.spec?.checks ?? [], { gate: !!r.plan.gate, checks: !!r.plan.checks, full: !!r.plan.full });
 		appendLedger({ type: "plan-approval", project: r.project, id: r.id, via, gate: r.plan.gate ?? null, checks: r.plan.checks ?? null });
+	}
+
+	/**
+	 * How often this requirement asked the person, against the budget of a small change (lib/friction.ts): counted
+	 * when its PR opens, kept in the ledger, and said to the owner when it is over. Never stops the PR.
+	 */
+	function interruptCheck(r: Requirement, env: string, lines: number): string {
+		try {
+			const b = interruptBudget(asksOf(readFlow(), r.project, r.id), lines, config().owner.interruptBudget, config().owner.simpleChangeLines);
+			appendLedger({ type: "interrupt-budget", project: r.project, id: r.id, env, count: b.count, budget: config().owner.interruptBudget, lines, simple: b.simple, over: b.over, byCategory: b.byCategory });
+			return budgetNote(b);
+		} catch {
+			return ""; // the record cannot be read: nothing to say
+		}
 	}
 
 	async function currentProject(cwd: string): Promise<{ name: string; path: string }> {
@@ -966,12 +983,13 @@ export default function board(pi: ExtensionAPI) {
 			const next = completeStage(r, f.stages, stage, role, url);
 			claimOwner(r, false);
 			writeReq(r);
+			const overBudget = interruptCheck(r, env.name, size.lines);
 			const reminder = awaitingReminder(listReqs(), config().backpressure.remindAt);
 			const sent = reportToDispatcher(
 				pi,
 				`[${r.project}] ${r.id}「${r.title}」：${auto ? `已自動開 ${env.name} PR（計畫已核准，沒有再問你）` : `${env.name} PR 已開`} ${url}（+${size.added}/-${size.deleted}，${size.files} 檔）${also}。${nextStep(f.stages, next)}${reminder ? `${reminder}。` : ""}`,
 			);
-			return text(`${auto ? `已自動開 ${env.name} PR（計畫已核准，政策 ${POLICY.autoStagingPr}）` : `已開 ${env.name} PR`}：${url}${also}。${sent}${next ? `\n下一個關卡：${stageName(next)}` : ""}${reminder ? `\n${reminder}` : ""}`);
+			return text(`${auto ? `已自動開 ${env.name} PR（計畫已核准，政策 ${POLICY.autoStagingPr}）` : `已開 ${env.name} PR`}：${url}${also}。${sent}${next ? `\n下一個關卡：${stageName(next)}` : ""}${reminder ? `\n${reminder}` : ""}${overBudget}`);
 		},
 	});
 

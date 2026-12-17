@@ -24,6 +24,18 @@
  * Reuse writes no evidence and is in the ledger as "gate-reuse", never as "gate-run". gate.reuseMinutes
  * (atrium.json) limits its age, null turns it off; run_gate force=true runs whatever is recorded.
  *
+ * Approval is of commands, not of a list (gate-approved-commands.json): each command the person approved under a
+ * key is kept, as written (spaces at the ends dropped; runs of spaces made one only when the command has no quote or
+ * backslash). A list whose every command is already approved for that key, or for the project's gate (for a
+ * requirement's checks), runs without a dialog: reordering, removing a command, repeating one, or a new timeout
+ * asks nothing. A list with a command that is not approved asks once, marking the ones that are. A command with
+ * other arguments is another command: what a changed argument does cannot be read here, so it is asked.
+ * Commands approved with a plan (gate-cmds-with-plan: on the person's word, through the dispatcher) are kept for
+ * that requirement only ("<key>@req:<project>/<id>"), as the plan's approval always was: the next requirement's
+ * plan lists them again. A list made only of them passes as the plan's own list does, under that policy and through
+ * the flow store (which asks the person when it cannot record the pass). Only a dialog the person answered
+ * approves a command for the project, and only those pass without the store.
+ *
  * The full gate (gate.full, runFullGate): what is too slow to run every time, such as a large project's whole test
  * suite. It runs only before a PR is opened or pushed (open_pr, after the gate above passed) and on request
  * (run_gate full=true). A project without gate.full has none: nothing more runs, and its CI is what runs everything.
@@ -70,6 +82,47 @@ interface StepResult {
 	tail: string;
 }
 
+const KNOWN = join(STATE_DIR, "gate-approved-commands.json");
+
+/** A command as it is compared: see the top of this file. */
+export function sameCommand(command: string): string {
+	const c = command.trim();
+	return /['"\\]/.test(c) ? c : c.replace(/[ \t]+/g, " ");
+}
+
+function knownCommands(): Record<string, string[]> {
+	try {
+		const all = JSON.parse(readFileSync(KNOWN, "utf8")) as Record<string, string[]>;
+		return all && typeof all === "object" ? all : {};
+	} catch {
+		return {};
+	}
+}
+
+/** Keep the commands of `key` as approved, and the list's hash as the one approved last. */
+function remember(key: string, fp: string, commands: string[]): void {
+	mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+	const approvals = loadApprovals();
+	if (approvals[key] !== fp) {
+		approvals[key] = fp;
+		writeFileSync(APPROVALS, JSON.stringify(approvals, null, 2), { mode: 0o600 });
+	}
+	rememberCommands(key, commands);
+}
+
+/** Keep the commands as approved under `key` (a gate file, a requirement, or one of them for one requirement). */
+function rememberCommands(key: string, commands: string[]): void {
+	mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+	const known = knownCommands();
+	const have = new Set(Array.isArray(known[key]) ? known[key] : []);
+	const before = have.size;
+	for (const c of commands) have.add(sameCommand(c));
+	if (have.size !== before) {
+		known[key] = [...have];
+		writeFileSync(KNOWN, JSON.stringify(known, null, 2), { mode: 0o600 });
+	}
+}
+
 function loadApprovals(): Record<string, string> {
 	try {
 		return JSON.parse(readFileSync(APPROVALS, "utf8")) as Record<string, string>;
@@ -95,6 +148,18 @@ export function planHashes(project: LoadedProject, checks: string[]): { gate?: s
 	};
 }
 
+/**
+ * The plan of `reqKey` was approved with these command lists (`seen`: the ones the person was shown): keep each of
+ * their commands as approved for that requirement, so the same commands in another order are not asked about.
+ */
+export function rememberPlanCommands(project: LoadedProject, reqKey: string, checks: string[], seen: { gate?: boolean; checks?: boolean; full?: boolean }): void {
+	const cfg = project.config.gate;
+	if (seen.gate && cfg && project.gateFile && cfg.commands.length) rememberCommands(`${project.gateFile}@${reqKey}`, cfg.commands);
+	if (seen.checks && checks.length) rememberCommands(`${reqKey}@${reqKey}`, checks);
+	const full = fullOf(project);
+	if (seen.full && full) rememberCommands(`${project.gateFile}#full@${reqKey}`, full.commands);
+}
+
 /** The requirement a "req:<project>/<id>" key names, as the flow store's subject. */
 function reqSubject(key: string): Subject | undefined {
 	const m = /^req:([^/]+)\/(.+)$/.exec(key);
@@ -112,34 +177,55 @@ async function approved(
 	what = "閘門",
 	planned?: { hash: string | undefined; req: string },
 	subject?: Subject,
+	/** Other keys whose approved commands count here: the project's gate, for a requirement's checks. */
+	also: string[] = [],
 ): Promise<true | string> {
 	const approvals = loadApprovals();
 	const fp = fingerprint(cfg);
-	if (approvals[key] === fp) return true;
+	if (approvals[key] === fp) {
+		remember(key, fp, cfg.commands); // a list approved before commands were kept one by one
+		return true;
+	}
+	const known = knownCommands();
+	const of = (keys: string[]) => new Set(keys.flatMap((k) => (Array.isArray(known[k]) ? known[k] : [])));
+	// approved by the person in a dialog, and those that passed with this requirement's plan
+	const scoped = (k: string) => (planned ? `${k}@${planned.req}` : k);
+	const durable = of([key, ...also]);
+	const have = new Set([...durable, ...of([key, ...also].map(scoped))]);
+	const isKnown = (c: string) => have.has(sameCommand(c));
+	if (cfg.commands.length && cfg.commands.every((c) => durable.has(sameCommand(c)))) {
+		// every command was approved by the person already: the same ones in another order, fewer, or another timeout
+		appendLedger({ type: "gate-approval", file: key, decision: "already-approved", by: "record", commands: cfg.commands });
+		remember(key, fp, cfg.commands);
+		return true;
+	}
+	// approved with the plan: the list as the plan has it, or only commands the plan (or a dialog) approved, in
+	// another order or fewer. It passes as the plan's policy does: through the flow store, or the person is asked.
+	const withPlan = !!planned && config().confirm.gateCmdsWithPlan && (planned.hash === fp || (cfg.commands.length > 0 && cfg.commands.every(isKnown)));
+	const some = cfg.commands.some(isKnown);
 	const asked = await confirmVia(
 		ctx ?? NO_UI,
 		approvals[key] ? `${what}指令有變更，要允許執行嗎？` : `第一次執行這組${what}指令，要允許嗎？`,
-		`${key}\n\n${cfg.commands.map((c) => `$ ${c}`).join("\n")}`,
+		`${key}\n\n${cfg.commands.map((c) => `$ ${c}${some && isKnown(c) ? "　（已核准過）" : ""}`).join("\n")}`,
 		{
 			kind: "approve_gate_cmds",
 			...(subject ? { subject } : {}),
 			dialog: { blockedKind: "permission" },
 			autoPolicies: SITE_POLICIES.approve_gate_cmds,
 			// the commands hash as the ones approved with the plan (listed in its report): no dialog
-			...(planned && planned.hash === fp && config().confirm.gateCmdsWithPlan ? { auto: POLICY.gateCmdsWithPlan } : {}),
+			...(withPlan ? { auto: POLICY.gateCmdsWithPlan } : {}),
 		},
 	);
 	if (asked.policy !== undefined) {
 		autoApproved({ type: "gate-approval", file: key, req: planned!.req, commands: cfg.commands }, POLICY.gateCmdsWithPlan);
+		rememberCommands(scoped(key), cfg.commands); // for this requirement, as its plan approved them
 		return true;
 	}
 	if (!asked.shown) return `${what}指令（${key}）還沒經過使用者核准，或內容有變。請在互動模式執行，讓使用者核准。`;
 	const ok = asked.ok;
 	appendLedger({ type: "gate-approval", file: key, decision: ok ? "approved" : "denied", commands: cfg.commands });
 	if (!ok) return `使用者未核准${what}指令：${key}`;
-	approvals[key] = fp;
-	mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-	writeFileSync(APPROVALS, JSON.stringify(approvals, null, 2), { mode: 0o600 });
+	remember(key, fp, cfg.commands);
 	return true;
 }
 
@@ -331,7 +417,7 @@ export async function runGate(
 			reqPass = false;
 			reqChecks = { passed: 0, total: req.commands.length };
 		} else {
-			const okReq = await approved(req.key, { commands: req.commands, timeoutSec }, ctx, "需求檢查", req.plan && { hash: req.plan.checks, req: req.key }, subject);
+			const okReq = await approved(req.key, { commands: req.commands, timeoutSec }, ctx, "需求檢查", req.plan && { hash: req.plan.checks, req: req.key }, subject, [project.gateFile, `${project.gateFile}#full`]);
 			if (okReq !== true) {
 				lines.push(okReq);
 				reqPass = false;
@@ -402,7 +488,7 @@ export async function runFullGate(
 			return { pass: true, configured: true, commit, reused: { at: kept.at }, report: `完整閘門通過（${dir} @ ${commit.slice(0, 8)}）：沿用 ${kept.at} 在同一個 commit、同一組指令、乾淨的工作目錄跑過的結果，這次沒有重跑。` };
 		}
 	}
-	const ok = await approved(`${project.gateFile}#full`, cfg, ctx, "完整閘門", req?.plan && { hash: req.plan.full, req: req.key }, req ? reqSubject(req.key) : undefined);
+	const ok = await approved(`${project.gateFile}#full`, cfg, ctx, "完整閘門", req?.plan && { hash: req.plan.full, req: req.key }, req ? reqSubject(req.key) : undefined, [project.gateFile!]);
 	if (ok !== true) return { pass: false, configured: true, report: ok, commit };
 	const scope = commit ? await gateScope(pi, dir, project.config.branchFrom) : undefined;
 	const steps = await runList(pi, dir, cfg.commands, cfg.timeoutSec ?? FULL_TIMEOUT_SEC, signal, scope);

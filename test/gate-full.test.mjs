@@ -113,7 +113,7 @@ test("gate.full failing: not a pass, says which command, later commands not run,
 	assert.equal((await runFullGate(pi, REPO, undefined)).reused, undefined);
 
 	const n = lines(FULL).length;
-	await settle({ commands: quick, full: [`echo f >> ${FULL}`] }, false);
+	await settle({ commands: quick, full: [`echo new >> ${FULL}`] }, false); // a command nobody approved
 	const unapproved = await runFullGate(pi, REPO, undefined);
 	assert.equal(unapproved.pass, false);
 	assert.match(unapproved.report, /完整閘門指令.*還沒經過使用者核准/);

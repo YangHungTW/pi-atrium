@@ -228,6 +228,21 @@ const b1 = await run(
 );
 check("checks changed after the plan: asked again (only the checks), then the staging PR opens by itself", show(b1.titles) === show(["第一次執行這組需求檢查指令，要允許嗎？"]), show(b1.titles));
 check("checks changed: the dialog lists the new commands", b1.asked[0]?.detail.includes("$ test -f index.rb"), show(b1.asked));
+check("checks changed: the command approved with the plan is marked as approved, the new one is not", /\$ test -f search\.rb　（已核准過）\n\$ test -f index\.rb$/.test(b1.asked[0]?.detail ?? ""), show(b1.asked));
+// the same commands in another order, then one of them alone: approved already, nothing asked (lib/gate-core.ts)
+const b2 = await run(
+	"owner",
+	WEB,
+	[
+		call("req_define", { id: B, goal: "搜尋能用", guardrails: [], done: ["搜尋能用"], checks: ["test -f index.rb", "test -f search.rb"], constraints: [] }),
+		call("run_gate", { dir: `${WTS}/web/feat-${B}`, req: B, force: true }),
+		call("req_define", { id: B, goal: "搜尋能用", guardrails: [], done: ["搜尋能用"], checks: ["test  -f   index.rb"], constraints: [] }),
+		call("run_gate", { dir: `${WTS}/web/feat-${B}`, req: B, force: true }),
+	],
+	{ answers: [false], terminal: "t2" },
+);
+check("approved commands reordered, then fewer and respaced: the gate runs and passes, no dialog", b2.asked.length === 0 && b2.results[1].includes("全部通過") && b2.results[3].includes("全部通過"), show(b2));
+
 check("req_define after the plan says changed commands will be asked again", b1.results[0].includes("計畫已經核准，跟當時不同的指令第一次執行時會再請使用者核准"), b1.results[0]);
 check("checks changed: the PR is still automatic", b1.results[2].includes("已自動開 staging PR"), b1.results[2]);
 
