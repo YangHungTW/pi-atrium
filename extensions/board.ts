@@ -72,7 +72,7 @@ import { autoApproved, isPlanStage, isProdPr, POLICY, type PolicyName, planWante
 import { engineStatus, renderAttention as renderEngineAttention } from "./lib/engine.ts";
 import { hostGit } from "./lib/engine-git.ts";
 import { defaultBranch, newBranchProblem, renameProblem } from "./lib/branch-name.ts";
-import { planHashes, runGate } from "./lib/gate-core.ts";
+import { planHashes, runFullGate, runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, hcSend, reportToDispatcher } from "./lib/herdr.ts";
 import { progressOnly } from "./lib/progress.ts";
 import { type OutboxEntry, outboxMessage, redeliverToOwners, takeOutbox } from "./lib/outbox.ts";
@@ -260,10 +260,10 @@ export default function board(pi: ExtensionAPI) {
 	 * The gate and check commands that are not the ones the person was shown in the plan report
 	 * (r.planReview): "gate", "checks". Empty when they match, or when there was no report to compare with.
 	 */
-	function changedSinceReview(r: Requirement, project: LoadedProject): ("gate" | "checks")[] {
+	function changedSinceReview(r: Requirement, project: LoadedProject): ("gate" | "checks" | "full")[] {
 		if (!config().confirm.gateCmdsWithPlan || !r.planReview) return [];
 		const now = planHashes(project, r.spec?.checks ?? []);
-		return (["gate", "checks"] as const).filter((k) => now[k] !== undefined && now[k] !== r.planReview![k]);
+		return (["gate", "checks", "full"] as const).filter((k) => now[k] !== undefined && now[k] !== r.planReview![k]);
 	}
 
 	/**
@@ -273,8 +273,8 @@ export default function board(pi: ExtensionAPI) {
 	 */
 	function approvePlan(r: Requirement, project: LoadedProject, via: "confirm" | typeof POLICY.singleConfirm, at: string, shown: boolean): void {
 		const now = config().confirm.gateCmdsWithPlan ? planHashes(project, r.spec?.checks ?? []) : undefined;
-		const seen = (k: "gate" | "checks") => (now?.[k] !== undefined && (shown || now[k] === r.planReview?.[k]) ? { [k]: now[k] } : {});
-		r.plan = { at, via, ...seen("gate"), ...seen("checks") };
+		const seen = (k: "gate" | "checks" | "full") => (now?.[k] !== undefined && (shown || now[k] === r.planReview?.[k]) ? { [k]: now[k] } : {});
+		r.plan = { at, via, ...seen("gate"), ...seen("checks"), ...seen("full") };
 		appendLedger({ type: "plan-approval", project: r.project, id: r.id, via, gate: r.plan.gate ?? null, checks: r.plan.checks ?? null });
 	}
 
@@ -560,7 +560,7 @@ export default function board(pi: ExtensionAPI) {
 				if (!project.error) {
 					cmds = planCommandsText(project, r);
 					const h = planHashes(project, r.spec?.checks ?? []);
-					r.planReview = { at: now, ...(h.gate ? { gate: h.gate } : {}), ...(h.checks ? { checks: h.checks } : {}) };
+					r.planReview = { at: now, ...(h.gate ? { gate: h.gate } : {}), ...(h.checks ? { checks: h.checks } : {}), ...(h.full ? { full: h.full } : {}) };
 				}
 			}
 			writeReq(r);
@@ -910,6 +910,10 @@ export default function board(pi: ExtensionAPI) {
 			recordEvidence(r, wt, gate);
 			if (!gate.pass) return text(`檢查沒過，不${existing ? "推" : "開 PR"}：\n${gate.report}`);
 			if (gate.commit !== headNow) return text(`閘門跑的 commit（${gate.commit.slice(0, 12)}）不是驗收的 ${headNow.slice(0, 12)}，worktree 在檢查中被改過，不推。`);
+			// the project's full gate (gate.full), when it has one: only here, once the quick gate has passed
+			const full = await runFullGate(pi, wt, ctx, signal, { key: `req:${r.project}/${r.id}`, plan: r.plan });
+			if (!full.pass) return text(`完整閘門沒過，不${existing ? "推" : "開 PR"}：\n${full.report}`);
+			if (full.configured && full.commit !== headNow) return text(`完整閘門跑的 commit（${full.commit.slice(0, 12)}）不是驗收的 ${headNow.slice(0, 12)}，worktree 在檢查中被改過，不推。`);
 
 			const title = `[${env.name}] ${params.title}`;
 			// What the branch did to the tests (lib/test-changes.ts): shown in the dialog and the PR, and a branch
@@ -1231,7 +1235,7 @@ export default function board(pi: ExtensionAPI) {
 			// Commands changed since the plan report were never shown to the person: no approval on their word,
 			// the dialog lists the commands as they are now.
 			const changed = plan ? changedSinceReview(r, f.project) : [];
-			const what = changed.map((k) => (k === "gate" ? "閘門指令" : "檢查指令")).join("和");
+			const what = changed.map((k) => (k === "gate" ? "閘門指令" : k === "full" ? "完整閘門指令" : "檢查指令")).join("和");
 			// confirm.doubleConfirm: the person's word is enough, except on the step into prod
 			const asked = await confirmReq(
 				ctx,

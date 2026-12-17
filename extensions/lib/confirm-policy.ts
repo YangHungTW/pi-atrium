@@ -47,6 +47,7 @@ export interface PlanReview {
 	at: string;
 	gate?: string;
 	checks?: string;
+	full?: string;
 }
 
 /** The person approved a requirement's plan: when, how, and the hashes of the commands approved with it. */
@@ -58,6 +59,8 @@ export interface PlanApproval {
 	gate?: string;
 	/** Hash of the requirement's checks, when gateCmdsWithPlan was on and it had any. */
 	checks?: string;
+	/** Hash of the project's full gate (gate.full), when gateCmdsWithPlan was on and it had one. */
+	full?: string;
 }
 
 /** Record that a policy, not the person, let this through. */

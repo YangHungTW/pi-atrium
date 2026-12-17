@@ -4,7 +4,7 @@
 // pushed when up to date, merged, closed, unknown, or a check fails. Local bare remote, fake gh and hc, fake pi.
 // Run on its own (node --test test/pr-update.test.mjs, no PIKIT_TEST_*) it makes a throwaway area of its own.
 import { execFile, execSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -34,7 +34,7 @@ sh(`git init -q -b main && git remote add origin ${BARE}`, REPO);
 writeFileSync(`${REPO}/README.md`, "# Shop\n");
 sh("git add . && git commit -qm init && git push -q origin main && git push -q origin main:staging", REPO);
 const envs = [{ name: "staging", base: "staging" }, { name: "prod", base: "main" }];
-writeFileSync(`${REPO}/.pi-task/project.json`, JSON.stringify({ provider: "github", gate: { commands: ["test ! -f BROKEN"] }, prLimit: { maxLines: 50, maxFiles: 5 }, environments: envs }));
+writeFileSync(`${REPO}/.pi-task/project.json`, JSON.stringify({ provider: "github", gate: { commands: ["test ! -f BROKEN"], full: [`echo f >> ${T}/full.count`, "test ! -f FULLBROKEN"] }, prLimit: { maxLines: 50, maxFiles: 5 }, environments: envs }));
 sh(`git worktree add -q -b ${BRANCH} ${WT} main`, REPO);
 const commit = (file, msg, lines = 1) => {
 	writeFileSync(`${WT}/${file}`, Array.from({ length: lines }, (_, i) => `${msg} ${i}`).join("\n") + "\n");
@@ -115,8 +115,12 @@ r = await openPr();
 check("not accepted at this commit: not pushed", r.said.includes("還不能開") && remoteAt() === c1, r.said);
 commit("big.txt", "Too big", 80); accept(); r = await openPr();
 check("too large: not pushed", r.said.includes("PR 太大") && remoteAt() === c1, r.said); sh("git reset -q --hard HEAD~1", WT);
+const fullRuns = () => (existsSync(`${T}/full.count`) ? readFileSync(`${T}/full.count`, "utf8").split("\n").filter(Boolean).length : 0);
+check("(the full gate has not run: nothing got past the checks before it)", fullRuns() === 0);
 commit("BROKEN", "Break the gate"); accept(); r = await openPr();
-check("gate fails: not pushed", r.said.includes("檢查沒過") && remoteAt() === c1, r.said); sh("git reset -q --hard HEAD~1", WT); accept();
+check("gate fails: not pushed, and the full gate (gate.full) is not run", r.said.includes("檢查沒過") && remoteAt() === c1 && fullRuns() === 0, r.said); sh("git reset -q --hard HEAD~1", WT);
+commit("FULLBROKEN", "Break the full gate"); accept(); r = await openPr();
+check("full gate fails: it ran once the gate passed, and nothing is pushed", r.said.includes("完整閘門沒過") && r.said.includes("test ! -f FULLBROKEN") && remoteAt() === c1 && fullRuns() === 1, r.said); sh("git reset -q --hard HEAD~1", WT); accept();
 r = await openPr("staging", { answer: () => false });
 check("person says no: not pushed", r.said.includes("沒有核准更新") && remoteAt() === c1, r.said);
 
@@ -191,6 +195,7 @@ for (const branch of ["main", "staging"]) {
 edit((x) => (x.branch = BRANCH));
 check("(c7 never pushed)", remoteAt() !== c7);
 
+check("every push went through the full gate", fullRuns() >= 2, String(fullRuns()));
 check("only the req branch was ever pushed: main, staging and no tag touched", others() === OTHERS && !refs().includes("refs/tags/"), refs());
 console.log(failures ? `\n${failures} FAILED` : "\nall passed");
 process.exitCode = failures ? 1 : 0;
