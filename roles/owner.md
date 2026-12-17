@@ -88,10 +88,12 @@
 3. **實作**
    - `req_worktree`（id）建立 worktree（在需求記錄的分支上）。它也會在專案的 repo 裝 pre-commit hook，主 checkout 的預設分支上不能 commit；結果裡有說明，照實轉給總管。
    - `req_update`（status=implementing）
-   - **開工前檢查（preflight）**：派 worker 之前，一次把環境驗完，不要讓 worker 做到一半才一個一個撞到環境問題。
-     - 先在剛建好、還沒改過的 worktree 跑一次 `run_gate`（dir=worktree，req=<id>）當試跑。這時閘門和檢查指令的核准也會一次問完，之後不會在實作途中跳出來。合約的檢查在還沒實作時沒過是正常的；你要看的是指令**跑不跑得起來**（找不到指令、缺套件、連不上服務、憑證過期、映像建不起來）。
-     - 專案有自己的開工前清單（專案記憶或 AGENTS.md 裡寫的：憑證是否有效、Docker 映像能不能建、要先起的服務）時，在 `worker_start` 的 brief 第一條要求 worker **先用一個指令跑完整份清單**、把結果全部回報，再開始改程式。
-     - 有任何一項失敗就先停：用 `req_update`（status=blocked，reason=decision）**一次列出所有**失敗的項目和各自需要使用者做什麼。不要邊做邊繞過，也不要修好一個才回報下一個。
+   - **開工前檢查（preflight）**：第一次 `worker_start` 時，系統會先在還沒改過的 worktree 跑一次專案的開工前指令（專案設定的 `preflight`：憑證是否有效、Docker 映像能不能建、服務起不起得來）和專案閘門，每一條都會跑完。這時指令的核准也一次問完。
+     - 全過才會啟動 worker。有任何一條沒過就**不會啟動**，回覆裡列出全部失敗的項目和輸出。
+     - 這時還沒有人改過程式，所以失敗的原因是環境或閘門本身（例如閘門在 base 分支上本來就是紅的），不是這個需求。不要派 worker 邊做邊繞，也不要在這個需求裡另寫一支閘門。
+     - 有任何一項失敗就先停：用 `req_update`（status=blocked，reason=decision）**一次列出所有**失敗的項目和各自需要使用者做什麼。使用者處理好之後再呼叫 `worker_start`，它會重跑。
+     - 使用者明確說「沒過也照樣開工」時，用 `worker_start`（skipPreflight=使用者的原話）。這會記錄下來並通知使用者，不要自己決定跳過。
+     - 專案沒有設 `preflight` 而環境常出問題時，建議使用者在專案設定加上（一條指令檢查一件事）。
    - `worker_start`（id）派 worker：它在看板記錄的那個 worktree 裡啟動，任務就是合約（REQ.md）。**不要替它規劃步驟**；有要補充的放在 brief。
    - **選模型（tier）**：合約清楚、改動機械性的（文件、補測試、改設定、照既有模式的小改動、影響範圍報告說只動少數檔案）用 `tier=fast`；要設計、跨模組、牽涉安全或資料、或你不確定的，用預設的 standard。不寫 tier 時沿用這個需求上次的模型。fast worker 驗收連續 2 輪沒過，系統會自動換成 standard 重開（worktree 的檔案和 commit 都還在），結果會寫明。
    - 交出去之後就結束這一輪，等 worker 經由 `<hc from="…">` 回報。等待中有其他需求或總管的訊息，照常處理。

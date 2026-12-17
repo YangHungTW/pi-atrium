@@ -189,10 +189,12 @@ test("4. preflight: before the worker starts, a smoke run of the gate and the pr
 	const owner = role("owner");
 	const at = owner.indexOf("開工前檢查（preflight）");
 	assert.ok(at > 0 && at < owner.indexOf("`worker_start`（id）派 worker"), "before the worker is started");
-	assert.match(owner, /還沒改過的 worktree 跑一次 `run_gate`/);
+	assert.match(owner, /第一次 `worker_start` 時，系統會先在還沒改過的 worktree 跑一次專案的開工前指令/);
 	assert.match(owner, /憑證是否有效、Docker 映像能不能建/);
+	assert.match(owner, /有任何一條沒過就\*\*不會啟動\*\*/);
 	assert.match(owner, /有任何一項失敗就先停/);
 	assert.match(owner, /一次列出所有/);
+	assert.match(owner, /skipPreflight=使用者的原話/);
 	assert.match(role("worker"), /用一個指令跑完整份清單、一次回報所有失敗的項目/);
 });
 

@@ -42,6 +42,12 @@
  * Its commands are approved like the others (key "<gate file>#full", or with the plan), and a pass is kept per
  * checkout (gate-full.json) and used again for the same commit, commands and clean tree within gate.reuseMinutes.
  *
+ * Preflight (runPreflight): before a requirement's first worker starts, the project's preflight commands and its gate
+ * run once in the worktree nobody has changed yet. What fails then is the environment's or the gate's own fault, not
+ * the change's: expired credentials, an image that does not build, a gate that is red on the base branch. Every
+ * command runs, and all failures are reported together, so the person is asked once and not once for each thing the
+ * worker would run into. The requirement's own checks are not run: they are expected to fail before the work.
+ *
  * What the change touches (gateScope): every command of either gate gets
  *   PI_ATRIUM_BASE          the ref the requirement's branch is compared with: origin/<branchFrom>, or <branchFrom>
  *   PI_ATRIUM_CHANGED_LIST  a file naming, one a line, the files that differ from that ref's merge base and still
@@ -339,6 +345,8 @@ async function runList(
 	timeoutSec: number,
 	signal: AbortSignal | undefined,
 	scope?: GateScope,
+	/** Run every command though one failed: to report all that is wrong at once. */
+	keepGoing = false,
 ): Promise<StepResult[]> {
 	const steps: StepResult[] = [];
 	for (const command of commands) {
@@ -347,7 +355,7 @@ async function runList(
 			? await pi.exec("env", [`PI_ATRIUM_BASE=${scope.base}`, `PI_ATRIUM_CHANGED_LIST=${scope.list}`, "sh", "-c", command], opts)
 			: await pi.exec("sh", ["-c", command], opts);
 		steps.push({ command, code: r.code, killed: r.killed, tail: tail(`${r.stdout}\n${r.stderr}`) });
-		if (r.code !== 0) break;
+		if (r.code !== 0 && !keepGoing) break;
 	}
 	return steps;
 }
@@ -506,4 +514,47 @@ export async function runFullGate(
 		writeFileSync(FULL_PASSES, JSON.stringify(all, null, 2), { mode: 0o600 });
 	}
 	return { pass, configured: true, report: lines.join("\n"), commit };
+}
+
+export interface PreflightResult {
+	pass: boolean;
+	/** How many commands ran (0: the project has neither preflight commands nor a gate, or they were not approved). */
+	ran: number;
+	commit: string;
+	/** The commands that failed. */
+	failed: string[];
+	report: string;
+}
+
+/** The project's preflight commands and its gate, all of them, in `dir` (see the top of this file). */
+export async function runPreflight(pi: ExtensionAPI, dir: string, ctx: ExtensionContext | undefined, signal: AbortSignal | undefined, req: { key: string; plan?: PlanApproval }): Promise<PreflightResult> {
+	const head = await pi.exec("git", ["-C", dir, "rev-parse", "HEAD"], { timeout: QUICK_CMD_MS });
+	const commit = head.code === 0 ? head.stdout.trim() : "";
+	const project = await loadProject(pi.exec.bind(pi), dir);
+	if (project.error) return { pass: false, ran: 0, commit, failed: [], report: project.error };
+	const pre = project.config.preflight ?? [];
+	const cfg = project.config.gate;
+	const gate = cfg && project.gateFile && cfg.commands.length ? cfg : undefined;
+	if (!pre.length && !gate) return { pass: true, ran: 0, commit, failed: [], report: "" };
+	const subject = reqSubject(req.key);
+	const preTimeout = project.config.preflightTimeoutSec ?? 900;
+	if (pre.length) {
+		const ok = await approved(`${project.file}#preflight`, { commands: pre, timeoutSec: preTimeout }, ctx, "開工前檢查", undefined, subject);
+		if (ok !== true) return { pass: false, ran: 0, commit, failed: [], report: ok };
+	}
+	if (gate) {
+		const ok = await approved(project.gateFile!, gate, ctx, "閘門", req.plan && { hash: req.plan.gate, req: req.key }, subject);
+		if (ok !== true) return { pass: false, ran: 0, commit, failed: [], report: ok };
+	}
+	const scope = commit ? await gateScope(pi, dir, project.config.branchFrom) : undefined;
+	const preSteps = await runList(pi, dir, pre, preTimeout, signal, scope, true);
+	const gateSteps = gate ? await runList(pi, dir, gate.commands, gate.timeoutSec ?? 900, signal, scope, true) : [];
+	const steps = [...preSteps, ...gateSteps];
+	const failed = steps.filter((s) => s.code !== 0);
+	const pass = failed.length === 0;
+	const lines = [`開工前檢查${pass ? "通過" : `沒過：${steps.length} 條指令有 ${failed.length} 條失敗`}（${dir}${commit ? ` @ ${commit.slice(0, 8)}` : ""}，還沒有任何修改）`];
+	if (pre.length) lines.push(...describeSteps("環境（專案的 preflight）", pre, preSteps));
+	if (gate) lines.push(...describeSteps("專案閘門（在還沒修改的程式上）", gate.commands, gateSteps));
+	appendLedger({ type: "preflight", dir, pass, commit, req: req.key, ran: steps.length, failed: failed.map((s) => s.command) });
+	return { pass, ran: steps.length, commit, failed: failed.map((s) => s.command), report: lines.join("\n") };
 }

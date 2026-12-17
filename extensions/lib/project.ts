@@ -20,6 +20,8 @@
  *   "worktreeFiles": { "copy": [".env"], "link": ["node_modules"] }
  *                          optional: gitignored files req_worktree puts in each new worktree from the main
  *                          checkout, copied or as a symlink (lib/worktree-files.ts)
+ *   "preflight": [ "gh auth status", "bin/docker_bundle build" ],
+ *                          optional: checked once before a requirement's first worker starts, with the gate
  *   "allowCommands": [ "bin/seed-test *" ]
  *                          optional: commands the permission gate does not ask about, once you approve the
  *                          list (lib/allowlist.ts)
@@ -76,6 +78,13 @@ export interface ProjectConfig {
 	worktreeFiles?: WorktreeFiles;
 	/** Commands the permission gate does not ask about, once the person approves the list. */
 	allowCommands?: string[];
+	/**
+	 * Checked once before a requirement's first worker starts (lib/gate-core.ts runPreflight), with the gate: is the
+	 * environment ready? Credentials, the image builds, services answer. Every one runs; all failures are reported.
+	 */
+	preflight?: string[];
+	/** Default 900, for each preflight command. */
+	preflightTimeoutSec?: number;
 	/** Acceptance (lib/acceptance.ts); undefined: the defaults (required, no app). */
 	verify?: VerifySetting;
 }
@@ -169,6 +178,16 @@ export async function loadProject(exec: Exec, dir: string): Promise<LoadedProjec
 		if (bad) return { file, config, mainRoot: main, error: `${file}：${bad}` };
 		const f = rawFiles as Partial<WorktreeFiles>;
 		config.worktreeFiles = { copy: f.copy ?? [], link: f.link ?? [] };
+	}
+	const rawPre = (raw as { preflight?: unknown }).preflight;
+	if (rawPre !== undefined) {
+		if (!Array.isArray(rawPre) || !rawPre.every((c) => typeof c === "string" && c.trim())) return { file, config, mainRoot: main, error: `${file} 的 preflight 必須是字串陣列（每個都是一條指令）` };
+		config.preflight = rawPre as string[];
+	}
+	const rawPreTimeout = (raw as { preflightTimeoutSec?: unknown }).preflightTimeoutSec;
+	if (rawPreTimeout !== undefined) {
+		if (!(typeof rawPreTimeout === "number" && Number.isFinite(rawPreTimeout) && rawPreTimeout > 0)) return { file, config, mainRoot: main, error: `${file} 的 preflightTimeoutSec 必須是正數（秒）` };
+		config.preflightTimeoutSec = rawPreTimeout;
 	}
 	const rawAllow = (raw as { allowCommands?: unknown }).allowCommands;
 	if (rawAllow !== undefined) {
