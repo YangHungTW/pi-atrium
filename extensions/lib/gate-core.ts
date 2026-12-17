@@ -23,6 +23,21 @@
  * (reusable): the owner's, the verifier's, the reviewer's and open_pr's run at one commit are then one run.
  * Reuse writes no evidence and is in the ledger as "gate-reuse", never as "gate-run". gate.reuseMinutes
  * (atrium.json) limits its age, null turns it off; run_gate force=true runs whatever is recorded.
+ *
+ * The full gate (gate.full, runFullGate): what is too slow to run every time, such as a large project's whole test
+ * suite. It runs only before a PR is opened or pushed (open_pr, after the gate above passed) and on request
+ * (run_gate full=true). A project without gate.full has none: nothing more runs, and its CI is what runs everything.
+ * Its commands are approved like the others (key "<gate file>#full", or with the plan), and a pass is kept per
+ * checkout (gate-full.json) and used again for the same commit, commands and clean tree within gate.reuseMinutes.
+ *
+ * What the change touches (gateScope): every command of either gate gets
+ *   PI_ATRIUM_BASE          the ref the requirement's branch is compared with: origin/<branchFrom>, or <branchFrom>
+ *   PI_ATRIUM_CHANGED_LIST  a file naming, one a line, the files that differ from that ref's merge base and still
+ *                           exist: committed, uncommitted and untracked
+ * so a project can run what the change touches (`jest --changedSince=$PI_ATRIUM_BASE`,
+ * `xargs bin/test < $PI_ATRIUM_CHANGED_LIST`). pi-atrium does not choose the tests: the project's command does.
+ * Not set outside a git checkout or when the base ref is unknown. A reused result is of the same commit; the base
+ * may have moved since, which the age limit bounds.
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -38,6 +53,15 @@ import { autoApproved, type PlanApproval, POLICY, SITE_POLICIES } from "./confir
 import { type GateConfig, type LoadedProject, loadProject } from "./project.ts";
 
 const APPROVALS = join(STATE_DIR, "gate-approvals.json");
+const FULL_PASSES = join(STATE_DIR, "gate-full.json");
+const SCOPE_DIR = join(STATE_DIR, "gate-changed");
+const FULL_TIMEOUT_SEC = 3600;
+
+/** The full gate of a project, when it has one. */
+function fullOf(project: LoadedProject): GateConfig | undefined {
+	const cfg = project.config.gate;
+	return cfg && project.gateFile && cfg.full?.length ? { commands: cfg.full, timeoutSec: cfg.fullTimeoutSec ?? FULL_TIMEOUT_SEC } : undefined;
+}
 
 interface StepResult {
 	command: string;
@@ -54,18 +78,20 @@ function loadApprovals(): Record<string, string> {
 	}
 }
 
-function fingerprint(cfg: GateConfig): string {
+function fingerprint(cfg: Pick<GateConfig, "commands" | "timeoutSec">): string {
 	return createHash("sha256").update(JSON.stringify({ c: cfg.commands, t: cfg.timeoutSec ?? null })).digest("hex");
 }
 
 /** The commands a plan approves with confirm.gateCmdsWithPlan, and their hashes (kept in r.plan). */
-export function planHashes(project: LoadedProject, checks: string[]): { gate?: string; checks?: string; commands: string[] } {
+export function planHashes(project: LoadedProject, checks: string[]): { gate?: string; checks?: string; full?: string; commands: string[] } {
 	const cfg = project.config.gate;
 	const gate = cfg && project.gateFile && cfg.commands.length ? cfg : undefined;
+	const full = fullOf(project);
 	return {
 		...(gate ? { gate: fingerprint(gate) } : {}),
 		...(checks.length ? { checks: fingerprint({ commands: checks, timeoutSec: gate?.timeoutSec ?? 900 }) } : {}),
-		commands: [...(gate?.commands ?? []), ...checks],
+		...(full ? { full: fingerprint(full) } : {}),
+		commands: [...(gate?.commands ?? []), ...checks, ...(full?.commands ?? [])],
 	};
 }
 
@@ -81,7 +107,7 @@ function reqSubject(key: string): Subject | undefined {
  */
 async function approved(
 	key: string,
-	cfg: GateConfig,
+	cfg: Pick<GateConfig, "commands" | "timeoutSec">,
 	ctx: ExtensionContext | undefined,
 	what = "閘門",
 	planned?: { hash: string | undefined; req: string },
@@ -184,16 +210,56 @@ async function treeClean(pi: ExtensionAPI, dir: string): Promise<boolean> {
 	return st.code === 0 && st.stdout.trim() === "";
 }
 
+/** What the change touches, for the commands (see the top of this file). */
+export interface GateScope {
+	base: string;
+	list: string;
+	files: number;
+}
+
+/** undefined outside a git checkout, or when neither origin/<branchFrom> nor <branchFrom> is a ref. */
+export async function gateScope(pi: ExtensionAPI, dir: string, branchFrom: string): Promise<GateScope | undefined> {
+	const git = (args: string[]) => pi.exec("git", ["-C", dir, ...args], { timeout: QUICK_CMD_MS });
+	let base: string | undefined;
+	for (const ref of [`origin/${branchFrom}`, branchFrom]) {
+		if ((await git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).code === 0) {
+			base = ref;
+			break;
+		}
+	}
+	if (!base) return undefined;
+	const names = new Set<string>();
+	// -z: names as they are, whatever characters they have
+	for (const args of [
+		["diff", "--name-only", "-z", "--diff-filter=d", `${base}...HEAD`],
+		["diff", "--name-only", "-z", "--diff-filter=d", "HEAD"],
+		["ls-files", "-z", "--others", "--exclude-standard"],
+	]) {
+		const r = await git(args);
+		if (r.code !== 0) return undefined;
+		for (const n of r.stdout.split("\0")) if (n && !n.includes("\n")) names.add(n);
+	}
+	const files = [...names].sort();
+	mkdirSync(SCOPE_DIR, { recursive: true, mode: 0o700 });
+	const list = join(SCOPE_DIR, `${createHash("sha256").update(realPath(dir)).digest("hex").slice(0, 16)}.txt`);
+	writeFileSync(list, files.length ? `${files.join("\n")}\n` : "", { mode: 0o600 });
+	return { base, list, files: files.length };
+}
+
 async function runList(
 	pi: ExtensionAPI,
 	dir: string,
 	commands: string[],
 	timeoutSec: number,
 	signal: AbortSignal | undefined,
+	scope?: GateScope,
 ): Promise<StepResult[]> {
 	const steps: StepResult[] = [];
 	for (const command of commands) {
-		const r = await pi.exec("sh", ["-c", command], { cwd: dir, timeout: timeoutSec * 1000, signal });
+		const opts = { cwd: dir, timeout: timeoutSec * 1000, signal };
+		const r = scope
+			? await pi.exec("env", [`PI_ATRIUM_BASE=${scope.base}`, `PI_ATRIUM_CHANGED_LIST=${scope.list}`, "sh", "-c", command], opts)
+			: await pi.exec("sh", ["-c", command], opts);
 		steps.push({ command, code: r.code, killed: r.killed, tail: tail(`${r.stdout}\n${r.stderr}`) });
 		if (r.code !== 0) break;
 	}
@@ -252,7 +318,8 @@ export async function runGate(
 	if (ok !== true) return { pass: false, gatePass: false, report: ok, steps: [], commit };
 
 	const timeoutSec = cfg.timeoutSec ?? 900;
-	const steps = await runList(pi, dir, cfg.commands, timeoutSec, signal);
+	const scope = commit ? await gateScope(pi, dir, project.config.branchFrom) : undefined;
+	const steps = await runList(pi, dir, cfg.commands, timeoutSec, signal, scope);
 	const gatePass = steps.length === cfg.commands.length && steps.every((s) => s.code === 0);
 	const lines = [`檢查目錄：${dir}`, ...describeSteps("專案閘門", cfg.commands, steps)];
 
@@ -270,7 +337,7 @@ export async function runGate(
 				reqPass = false;
 				reqChecks = { passed: 0, total: req.commands.length };
 			} else {
-				const rsteps = await runList(pi, dir, req.commands, timeoutSec, signal);
+				const rsteps = await runList(pi, dir, req.commands, timeoutSec, signal, scope);
 				reqPass = rsteps.length === req.commands.length && rsteps.every((s) => s.code === 0);
 				reqChecks = { passed: rsteps.filter((s) => s.code === 0).length, total: req.commands.length };
 				lines.push(...describeSteps("需求檢查", req.commands, rsteps));
@@ -285,4 +352,72 @@ export async function runGate(
 	const after = await pi.exec("git", ["-C", dir, "rev-parse", "HEAD"], { timeout: QUICK_CMD_MS });
 	const clean = cleanBefore && after.code === 0 && after.stdout.trim() === commit && (await treeClean(pi, dir));
 	return { pass, gatePass, report: lines.join("\n"), steps, commit, reqChecks, gateHash: hashes.gate, checksHash: hashes.checks, clean };
+}
+
+export interface FullGateResult {
+	pass: boolean;
+	/** false: the project has no full gate, so nothing ran and nothing is claimed. */
+	configured: boolean;
+	report: string;
+	commit: string;
+	reused?: { at: string };
+}
+
+type FullPass = { commit: string; hash: string; at: string };
+
+function fullPasses(): Record<string, FullPass> {
+	try {
+		return JSON.parse(readFileSync(FULL_PASSES, "utf8")) as Record<string, FullPass>;
+	} catch {
+		return {};
+	}
+}
+
+/**
+ * The project's full gate (gate.full) in `dir`: see the top of this file. `req`: the requirement it is run for, for
+ * the plan's approval and the flow record.
+ */
+export async function runFullGate(
+	pi: ExtensionAPI,
+	dir: string,
+	ctx: ExtensionContext | undefined,
+	signal?: AbortSignal,
+	req?: { key: string; plan?: PlanApproval; force?: boolean },
+): Promise<FullGateResult> {
+	const head = await pi.exec("git", ["-C", dir, "rev-parse", "HEAD"], { timeout: QUICK_CMD_MS });
+	const commit = head.code === 0 ? head.stdout.trim() : "";
+	const project = await loadProject(pi.exec.bind(pi), dir);
+	if (project.error) return { pass: false, configured: true, report: project.error, commit };
+	const cfg = fullOf(project);
+	if (!cfg) return { pass: true, configured: false, report: "這個專案沒有設完整閘門（gate.full），沒有東西要跑。", commit };
+	const hash = fingerprint(cfg);
+	const where = realPath(dir);
+	const cleanBefore = commit !== "" && (await treeClean(pi, dir));
+	const max = config().gate.reuseMinutes;
+	const kept = fullPasses()[where];
+	if (!req?.force && max !== null && kept && cleanBefore && kept.commit === commit && kept.hash === hash) {
+		const age = clock().getTime() - Date.parse(kept.at);
+		if (age >= 0 && age <= max * 60_000) {
+			appendLedger({ type: "gate-full-reuse", dir, commit, from: kept.at, req: req?.key || null });
+			return { pass: true, configured: true, commit, reused: { at: kept.at }, report: `完整閘門通過（${dir} @ ${commit.slice(0, 8)}）：沿用 ${kept.at} 在同一個 commit、同一組指令、乾淨的工作目錄跑過的結果，這次沒有重跑。` };
+		}
+	}
+	const ok = await approved(`${project.gateFile}#full`, cfg, ctx, "完整閘門", req?.plan && { hash: req.plan.full, req: req.key }, req ? reqSubject(req.key) : undefined);
+	if (ok !== true) return { pass: false, configured: true, report: ok, commit };
+	const scope = commit ? await gateScope(pi, dir, project.config.branchFrom) : undefined;
+	const steps = await runList(pi, dir, cfg.commands, cfg.timeoutSec ?? FULL_TIMEOUT_SEC, signal, scope);
+	const pass = steps.length === cfg.commands.length && steps.every((s) => s.code === 0);
+	const lines = describeSteps("完整閘門", cfg.commands, steps);
+	lines[0] = `完整閘門${pass ? "通過" : "沒有通過"}（${dir}${commit ? ` @ ${commit.slice(0, 8)}` : ""}）`;
+	appendLedger({ type: "gate-full-run", dir, pass, commit, req: req?.key || null, failed: steps.find((s) => s.code !== 0)?.command ?? null });
+	const after = await pi.exec("git", ["-C", dir, "rev-parse", "HEAD"], { timeout: QUICK_CMD_MS });
+	const sameCommit = after.code === 0 && after.stdout.trim() === commit;
+	if (pass && !sameCommit) return { pass: false, configured: true, commit, report: `${lines.join("\n")}\n但是跑的時候 HEAD 換了，這個結果不算數。` };
+	if (pass && cleanBefore && (await treeClean(pi, dir))) {
+		const all = fullPasses();
+		all[where] = { commit, hash, at: clock().toISOString() };
+		mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+		writeFileSync(FULL_PASSES, JSON.stringify(all, null, 2), { mode: 0o600 });
+	}
+	return { pass, configured: true, report: lines.join("\n"), commit };
 }

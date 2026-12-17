@@ -8,7 +8,10 @@
  * A legacy gate.json at the same places still provides `gate`.
  *
  * {
- *   "gate": { "commands": ["bin/rails test"], "timeoutSec": 900 },
+ *   "gate": { "commands": ["bin/lint", "bin/test-changed"], "timeoutSec": 900,
+ *             "full": ["bin/rails test"], "fullTimeoutSec": 3600 },
+ *                          commands: every run of the gate. full (optional): only before a PR (open_pr). Each command
+ *                          gets PI_ATRIUM_BASE and PI_ATRIUM_CHANGED_LIST (lib/gate-core.ts), to run what the change touches.
  *   "branchFrom": "main",
  *   "environments": [ { "name": "staging", "base": "staging" }, { "name": "prod", "base": "main" } ],
  *   "prLimit": { "maxLines": 400, "maxFiles": 20, "exclude": ["*.lock", "db/schema.rb"] },
@@ -39,8 +42,13 @@ import { parseProviderSetting, type ProviderSetting } from "./providers.ts";
 import { checkWorktreeFiles, type WorktreeFiles } from "./worktree-files.ts";
 
 export interface GateConfig {
+	/** Run every time (run_gate, the gate stage, open_pr): keep them quick. */
 	commands: string[];
 	timeoutSec?: number;
+	/** The full gate: run only before a PR is opened or pushed (open_pr), or on request (run_gate full=true). None: not run. */
+	full?: string[];
+	/** Default 3600. */
+	fullTimeoutSec?: number;
 }
 
 export type { Environment } from "../../packages/provenflow/src/flow/requirement.ts";
@@ -191,6 +199,14 @@ export async function loadProject(exec: Exec, dir: string): Promise<LoadedProjec
 	}
 	if (config.gate && (!Array.isArray(config.gate.commands) || !config.gate.commands.every((c) => typeof c === "string"))) {
 		return { file: gateFile, config, mainRoot: main, error: `${gateFile} 的 gate.commands 必須是字串陣列` };
+	}
+	const full = config.gate?.full;
+	if (full !== undefined && (!Array.isArray(full) || !full.every((c) => typeof c === "string" && c.trim()))) {
+		return { file: gateFile, config, mainRoot: main, error: `${gateFile} 的 gate.full 必須是字串陣列（每個都是一條指令）` };
+	}
+	const fullTimeout = config.gate?.fullTimeoutSec;
+	if (fullTimeout !== undefined && !(typeof fullTimeout === "number" && Number.isFinite(fullTimeout) && fullTimeout > 0)) {
+		return { file: gateFile, config, mainRoot: main, error: `${gateFile} 的 gate.fullTimeoutSec 必須是正數（秒）` };
 	}
 	return { file, gateFile, config, mainRoot: main };
 }
