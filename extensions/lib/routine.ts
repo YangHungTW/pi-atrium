@@ -171,11 +171,49 @@ function routineTarget(target: string, ctx: WorktreeContext): "worktree" | "tmp"
 	return scratchRoots(ctx).some((root) => real !== root && isWithin(real, root)) ? "tmp" : undefined;
 }
 
+/** The worktree's scratch folder: what a line that changes folder may still delete below, by a relative path. */
+const SCRATCH = [".pi-task", "tmp"];
+
+/**
+ * The folders a command of the line may run in, when every change of folder is a plain `cd <path>`: the start, and
+ * each cd taken or not (a cd that fails leaves the folder as it was, and ( ) or a pipe only undoes one). undefined
+ * when where it ends cannot be read: pushd, popd, cd - (OLDPWD comes from outside the line), cd with no path, an
+ * option, ~, a variable or a glob, cd behind builtin, command or an assignment, CDPATH (cd then looks elsewhere),
+ * or a function or alias that could be called cd.
+ */
+function foldersOf(command: string, all: string[][], ctx: WorktreeContext): string[] | undefined {
+	if (process.env.CDPATH || /CDPATH|\balias\b|\bfunction\b|\(\s*\)/.test(command)) return undefined;
+	let dirs = [ctx.cwd];
+	for (const words of all) {
+		if (!words.some((w) => CHANGES_DIR.has(base(w)))) continue;
+		const to = words[1] ?? "";
+		if (words[0] !== "cd" || words.length !== 2 || !to || /^[~-]/.test(to) || /[$`\\*?[\]{}'"]/.test(to)) return undefined;
+		dirs = [...new Set([...dirs, ...dirs.map((d) => resolve(d, to))])];
+		if (dirs.length > 32) return undefined;
+	}
+	return dirs;
+}
+
+/**
+ * Whether a relative target of rm -r is below the worktree's scratch folder (.pi-task/tmp/, never the folder itself)
+ * from every folder the line may be in: no glob, no .., symlinks followed.
+ */
+function scratchFromAll(target: string, dirs: string[], ctx: WorktreeContext): boolean {
+	if (/[*?[\]{}]/.test(target)) return false;
+	const scratch = join(ctx.top, ...SCRATCH);
+	return dirs.every((cwd) => {
+		if (routineTarget(target, { ...ctx, cwd }) !== "worktree") return false;
+		const real = realPath(resolve(cwd, target));
+		return real !== scratch && isWithin(real, scratch);
+	});
+}
+
 /**
  * Whether this rm -r is routine, and where its targets are ("tmp" when any is under a scratch root).
- * `moved`: the line changes folder (cd, pushd), so only targets written as absolute paths can be placed.
+ * `moved`: the line changes folder (cd, pushd), so a target is placed only when written as an absolute path, or when
+ * it is below .pi-task/tmp/ of the worktree from every folder the line may be in (`dirs`, foldersOf).
  */
-function rmRoutine(words: string[], ctx: WorktreeContext, moved = false): "worktree" | "tmp" | undefined {
+function rmRoutine(words: string[], ctx: WorktreeContext, moved = false, dirs?: string[]): "worktree" | "tmp" | undefined {
 	const i = programAt(words);
 	if (words.slice(0, i).some((w) => !ASSIGNMENT.test(w))) return undefined; // env -C dir rm…, xargs rm…
 	const program = words[i] ?? "";
@@ -190,8 +228,8 @@ function rmRoutine(words: string[], ctx: WorktreeContext, moved = false): "workt
 		else if (options && w.startsWith("-")) continue;
 		else targets.push(w);
 	}
-	if (moved && targets.some((t) => !isAbsolute(t))) return undefined;
-	const where = targets.map((t) => routineTarget(t, ctx));
+	if (moved && targets.some((t) => !isAbsolute(t) && !(dirs && scratchFromAll(t, dirs, ctx)))) return undefined;
+	const where = targets.map((t) => (moved && !isAbsolute(t) ? "worktree" : routineTarget(t, ctx)));
 	if (!where.length || where.includes(undefined)) return undefined;
 	return where.includes("tmp") ? "tmp" : "worktree";
 }
@@ -357,7 +395,8 @@ export function routineReason(ruleId: string, command: string, ctx: WorktreeCont
 	const all = simpleCommands(command);
 	if (ruleId !== "rm-recursive" && textOnly(ruleId, command, all)) return TEXT_ONLY; // wherever it runs: a search writes nothing
 	if (!(ruleId in ROUTINE)) return undefined;
-	const moved = all.some((words) => CHANGES_DIR.has(base(words[programAt(words)] ?? ""))); // the folder may not be cwd
+	// the folder may not be cwd. Any word: builtin cd, command cd and time cd change it as cd does
+	const moved = all.some((words) => words.some((w) => CHANGES_DIR.has(base(w))));
 	if (moved && ruleId !== "rm-recursive") return undefined;
 	const hits = matching(ruleId, command);
 	if (!hits) return undefined;
@@ -366,7 +405,8 @@ export function routineReason(ruleId: string, command: string, ctx: WorktreeCont
 		// the plain match spans commands (rm⏎-rf x) and hits none alone: asked, as before the reading (isRmRecursive)
 		if (RM_RE.test(command) && !all.some((w) => RM_RE.test(w.join(" ")))) return undefined;
 		const inert = runsNoText(command, all);
-		const where = hits.map((w) => (inert && searchText(w) ? "worktree" : rmRoutine(w, ctx, moved)));
+		const dirs = moved ? foldersOf(command, all, ctx) : undefined;
+		const where = hits.map((w) => (inert && searchText(w) ? "worktree" : rmRoutine(w, ctx, moved, dirs)));
 		if (where.includes(undefined)) return undefined;
 		return where.includes("tmp") ? RM_IN_TMP : ROUTINE[rule];
 	}

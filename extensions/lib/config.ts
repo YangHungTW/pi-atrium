@@ -22,6 +22,9 @@
  *     "owner": {                                                 the project owner's session (extensions/owner-context.ts)
  *       "compactAtTokens": 80000     once idle with more context than this, it compacts (the board and REQ.md keep the state);
  *                                    null: only pi's own compaction, when the context window is nearly full
+ *       "interruptBudget": 3,        how often a small change may ask the person (permission and approval dialogs) before
+ *                                    open_pr tells the owner to explain; null: no budget
+ *       "simpleChangeLines": 200,    a change below this many lines (as the PR limit counts) is small; null: none is
  *       "maxActive": 3               requirements one project works on at once (planning to verifying); req_update refuses
  *                                    to start another and says to queue it; null: no limit
  *     },
@@ -112,6 +115,10 @@ export interface AtriumConfig {
 		compactAtTokens: number | null;
 		/** Requirements of one project in planning, plan_review, implementing or verifying at once. null: no limit. */
 		maxActive: number | null;
+		/** How often a small change may interrupt the person before the owner must explain (lib/friction.ts). null: no budget. */
+		interruptBudget: number | null;
+		/** A change below this many lines is small. null: none is. */
+		simpleChangeLines: number | null;
 	};
 	/** The reviewer (lib/review-policy.ts). */
 	review: {
@@ -189,6 +196,8 @@ export const ENV_VARS = {
 	"gate.reuseMinutes": "PI_ATRIUM_GATE_REUSE_MINUTES",
 	"owner.compactAtTokens": "PI_ATRIUM_OWNER_COMPACT_TOKENS",
 	"owner.maxActive": "PI_ATRIUM_MAX_ACTIVE",
+	"owner.interruptBudget": "PI_ATRIUM_INTERRUPT_BUDGET",
+	"owner.simpleChangeLines": "PI_ATRIUM_SIMPLE_CHANGE_LINES",
 	"dispatcher.compactAtTokens": "PI_ATRIUM_DISPATCHER_COMPACT_TOKENS",
 	"review.smallChangeLines": "PI_ATRIUM_REVIEW_SMALL_CHANGE_LINES",
 	"confirm.gateCmdsWithPlan": "PI_ATRIUM_GATE_CMDS_WITH_PLAN",
@@ -271,7 +280,7 @@ export function defaults(env: Env = process.env): AtriumConfig {
 		herdr: { layout: null, worktreeSpace: "click" },
 		watchdog: { stallMinutes: 120, goneMinutes: 10 },
 		gate: { reuseMinutes: 60 },
-		owner: { compactAtTokens: 80_000, maxActive: 3 },
+		owner: { compactAtTokens: 80_000, maxActive: 3, interruptBudget: 3, simpleChangeLines: 200 },
 		dispatcher: { compactAtTokens: 60_000 },
 		review: { smallChangeLines: null },
 		confirm: { gateCmdsWithPlan: true, autoStagingPr: true, doubleConfirm: "prod" },
@@ -338,6 +347,8 @@ type Fields = {
 	dispatcherCompactAtTokens?: number | null;
 	smallChangeLines?: number | null;
 	maxActive?: number | null;
+	interruptBudget?: number | null;
+	simpleChangeLines?: number | null;
 	prMaxLines?: number;
 	prMaxFiles?: number;
 	prCountTests?: boolean;
@@ -358,7 +369,7 @@ const FIELDS: Record<string, readonly string[]> = {
 	herdr: ["layout", "worktreeSpace"],
 	watchdog: ["stallMinutes", "goneMinutes"],
 	gate: ["reuseMinutes"],
-	owner: ["compactAtTokens", "maxActive"],
+	owner: ["compactAtTokens", "maxActive", "interruptBudget", "simpleChangeLines"],
 	dispatcher: ["compactAtTokens"],
 	review: ["smallChangeLines"],
 	confirm: ["gateCmdsWithPlan", "autoStagingPr", "doubleConfirm"],
@@ -480,6 +491,11 @@ function parseFile(raw: unknown): Fields | { error: string } {
 		if (o.maxActive !== undefined) {
 			if (o.maxActive !== null && !positiveInt(o.maxActive)) return { error: "owner.maxActive 要是正整數（同時進行的需求數），或 null（不限）" };
 			out.maxActive = o.maxActive as number | null;
+		}
+		for (const k of ["interruptBudget", "simpleChangeLines"] as const) {
+			if (o[k] === undefined) continue;
+			if (o[k] !== null && !positiveInt(o[k])) return { error: `owner.${k} 要是正整數，或 null（不設）` };
+			out[k] = o[k] as number | null;
 		}
 	}
 	if (raw.dispatcher !== undefined) {
@@ -638,6 +654,14 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 		else if (/^[1-9]\d*$/.test(active)) out.maxActive = Number(active);
 		else errors.push(`${ENV_VARS["owner.maxActive"]}=${active} 不對：要是正整數（同時進行的需求數），或 none（不限）`);
 	}
+	for (const k of ["interruptBudget", "simpleChangeLines"] as const) {
+		const name = ENV_VARS[`owner.${k}`];
+		const v = get(name);
+		if (v === undefined) continue;
+		if (v === "none") out[k] = null;
+		else if (/^[1-9]\d*$/.test(v)) out[k] = Number(v);
+		else errors.push(`${name}=${v} 不對：要是正整數，或 none（不設）`);
+	}
 	const small = get(ENV_VARS["review.smallChangeLines"]);
 	if (small !== undefined) {
 		if (small === "none") out.smallChangeLines = null;
@@ -710,6 +734,8 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.reuseMinutes !== undefined) c.gate.reuseMinutes = p.reuseMinutes;
 	if (p.compactAtTokens !== undefined) c.owner.compactAtTokens = p.compactAtTokens;
 	if (p.maxActive !== undefined) c.owner.maxActive = p.maxActive;
+	if (p.interruptBudget !== undefined) c.owner.interruptBudget = p.interruptBudget;
+	if (p.simpleChangeLines !== undefined) c.owner.simpleChangeLines = p.simpleChangeLines;
 	if (p.dispatcherCompactAtTokens !== undefined) c.dispatcher.compactAtTokens = p.dispatcherCompactAtTokens;
 	if (p.smallChangeLines !== undefined) c.review.smallChangeLines = p.smallChangeLines;
 	if (p.prMaxLines !== undefined) c.prLimit.maxLines = p.prMaxLines;

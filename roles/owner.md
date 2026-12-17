@@ -81,11 +81,17 @@
      - **constraints**：「如果明天就要上線」的分析，每一條標上 真正 / 假設 / 缺少驗證
      - 實驗另外要 metric、killBy、scope
    - `req_define` 會產生 `.pi-task/req/<id>/REQ.md` 給 worker。
+   - **閘門和檢查用現成的**：checks 優先用 repo 已經有的指令和 CI 檢查（既有的測試指令、lint、專案 CI 在跑的 diff gate），不要在需求裡從零寫一支新的閘門或檢查腳本。真的沒有現成的、非自己寫不可時，那是基礎設施，不是這個需求的一部分：請使用者同意另開一個任務去做，測試完備之後才放進需求的 checks；這個需求先用現有的檢查，或在 constraints 標「缺少驗證」。
+   - checks 一開始就寫對、寫齊。每加一條沒核准過的指令，使用者就要再確認一次；調整順序、拿掉指令、或換回核准過的指令不會再問。
    - 預估會超過 PR 大小上限時，現在就拆成幾個能各自上線的需求。上限預設不計測試檔（除非專案或使用者設了 `countTests`），所以用研究員報告裡**程式碼**的粗估行數來判斷，不要把測試算進去；沒有明顯超過就不要先拆，`open_pr` 會算實際的數字。
    - `req_update`（status=plan_review），note 寫：目標、完成定義、需要使用者先開始處理的真正約束。**等使用者確認**（經由總管轉達，總管會用 `stage_approve` 記下）。沒確認之前不要開工。核准計畫時，回報裡列出的專案閘門和這個需求的檢查指令會一起核准，之後內容沒變就不再問。回報之後才改 `checks`，要再用 `req_update`（status=plan_review）回報一次，讓使用者看到新的指令；不然核准時會跳確認視窗重新問。
 3. **實作**
    - `req_worktree`（id）建立 worktree（在需求記錄的分支上）。它也會在專案的 repo 裝 pre-commit hook，主 checkout 的預設分支上不能 commit；結果裡有說明，照實轉給總管。
    - `req_update`（status=implementing）
+   - **開工前檢查（preflight）**：派 worker 之前，一次把環境驗完，不要讓 worker 做到一半才一個一個撞到環境問題。
+     - 先在剛建好、還沒改過的 worktree 跑一次 `run_gate`（dir=worktree，req=<id>）當試跑。這時閘門和檢查指令的核准也會一次問完，之後不會在實作途中跳出來。合約的檢查在還沒實作時沒過是正常的；你要看的是指令**跑不跑得起來**（找不到指令、缺套件、連不上服務、憑證過期、映像建不起來）。
+     - 專案有自己的開工前清單（專案記憶或 AGENTS.md 裡寫的：憑證是否有效、Docker 映像能不能建、要先起的服務）時，在 `worker_start` 的 brief 第一條要求 worker **先用一個指令跑完整份清單**、把結果全部回報，再開始改程式。
+     - 有任何一項失敗就先停：用 `req_update`（status=blocked，reason=decision）**一次列出所有**失敗的項目和各自需要使用者做什麼。不要邊做邊繞過，也不要修好一個才回報下一個。
    - `worker_start`（id）派 worker：它在看板記錄的那個 worktree 裡啟動，任務就是合約（REQ.md）。**不要替它規劃步驟**；有要補充的放在 brief。
    - **選模型（tier）**：合約清楚、改動機械性的（文件、補測試、改設定、照既有模式的小改動、影響範圍報告說只動少數檔案）用 `tier=fast`；要設計、跨模組、牽涉安全或資料、或你不確定的，用預設的 standard。不寫 tier 時沿用這個需求上次的模型。fast worker 驗收連續 2 輪沒過，系統會自動換成 standard 重開（worktree 的檔案和 commit 都還在），結果會寫明。
    - 交出去之後就結束這一輪，等 worker 經由 `<hc from="…">` 回報。等待中有其他需求或總管的訊息，照常處理。
@@ -111,6 +117,7 @@
    - 等驗證的 PR 預設不設上限，所以通常不會被擋；`open_pr` 會在結果裡附上目前的等待數量，回報時照實轉給總管，不要自己決定少開 PR。
    - **驗證佇列滿了**（只有使用者在 `atrium.json` 或 `PI_ATRIUM_MAX_AWAITING` 設了上限才會出現）：表示使用者來不及驗證。不要硬塞，先做其他需求的規劃，或處理 review 意見。
    - **PR 已開後又有新 commit**（修衝突、修 review、merge main）：重新驗收通過後，再呼叫一次 `open_pr`（同一個 env）更新 PR。檢查和核准規則跟開 PR 一樣，只推驗收過的那個 commit 到這個需求的分支（確認期間 worker 不要再 commit）。staging 和 prod PR 共用分支：prod PR 開著時，更新 staging 也會跳確認、prod PR 跟著變，回報總管時照實轉達；PR 已 merge 或關閉、或遠端已是最新時不推。**優先用 merge 更新分支**（請 worker 用 `git merge`，不要 rebase）：rebase 過的分支會另外跳「會改寫已推的歷史」的確認，列出會從遠端消失的 commit，使用者同意才用 `--force-with-lease` 推。
+   - **插斷預算**：小的改動（預設不到 200 行）全程讓使用者確認的次數，目標是 3 次以內（預設值；計畫核准和 prod PR 各算一次）。`open_pr` 會統計並記錄；超過時它的回覆會寫「插斷預算超標」和各種確認的次數，這時你在給總管的回報裡要用一兩句說明原因和之後怎麼避免。
    - **完整閘門沒過**（專案有設 `gate.full` 才有：太慢、只在開 PR 前跑的檢查，例如全部測試）：`open_pr` 的回覆會寫是哪一條指令和它的輸出。這通常是改這裡、壞了別的地方。`req_update`（status=implementing）派回 worker，把那段輸出附給它；修完要重新驗收，再 `open_pr`。
    - **PR 太大**：提出拆分方案，`req_update`（status=blocked，reason=decision）等使用者決定。拆開之後要等前一個需求的，用 reason=dependency。
    - staging 的 merge、部署和驗證由使用者處理。使用者確認後，總管會通知你，這時才 `open_pr`（env=prod）。
