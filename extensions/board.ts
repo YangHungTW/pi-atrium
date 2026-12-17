@@ -81,7 +81,7 @@ import { watchOnce } from "./lib/watchdog.ts";
 import { watchMerges } from "./lib/merge-watch.ts";
 import { applyKill, killConfirm, recordKillDecision } from "./lib/kill.ts";
 import { acceptanceRequired, DEFAULT_VERIFY, footerSection, notAccepted } from "./lib/acceptance.ts";
-import { testChangesIn, testFooter, testNote, testsWeakened } from "./lib/test-changes.ts";
+import { isTestPath, testChangesIn, testFooter, testNote, testsWeakened } from "./lib/test-changes.ts";
 import { approveFlow, blockedBy, completeStage, flowApproved, isStageDone, pointTo, renderFlow, type Stage, stageName, WHO } from "./lib/flow.ts";
 import { flowMismatch, realign } from "./lib/flow.ts";
 import { type LoadedProject, loadProject, mainCheckout, matchesGlob } from "./lib/project.ts";
@@ -888,17 +888,17 @@ export default function board(pi: ExtensionAPI) {
 			if (fetch.code !== 0) return text(`git fetch origin ${env.base} 失敗：${fetch.stdout}`);
 			const numstat = await exec("git", ["-C", wt, "diff", "--numstat", `origin/${env.base}...HEAD`], { timeout: 30_000 });
 			if (numstat.code !== 0) return text(`算不出 diff：${numstat.stdout}`);
-			const size = measure(numstat.stdout, project.config.prLimit.exclude);
+			const size = measure(numstat.stdout, project.config.prLimit.exclude, project.config.prLimit.countTests);
 			const limit = {
 				...project.config.prLimit,
 				...(stage.maxLines ? { maxLines: stage.maxLines } : {}),
 				...(stage.maxFiles ? { maxFiles: stage.maxFiles } : {}),
 			};
-			if (size.files === 0) return text(`跟 origin/${env.base} 比沒有任何變更，不需要開 PR。`);
+			if (size.files + size.tests === 0) return text(`跟 origin/${env.base} 比沒有任何變更，不需要開 PR。`);
 			if (size.lines > limit.maxLines || size.files > limit.maxFiles) {
 				appendLedger({ type: "pr-too-large", project: r.project, id: r.id, env: env.name, ...size });
 				return text(
-					`PR 太大，不開：${size.lines} 行 / ${size.files} 個檔案（上限 ${limit.maxLines} 行 / ${limit.maxFiles} 個檔案，不計 ${size.excluded} 個排除檔）。\n請把需求拆成幾個可以獨立上線的小需求（各自的 req 分支與 worktree），用 req_update 回報拆分提案（status=blocked），等使用者決定。`,
+					`PR 太大，不開：${size.lines} 行 / ${size.files} 個檔案（上限 ${limit.maxLines} 行 / ${limit.maxFiles} 個檔案，不計 ${size.excluded} 個排除檔${limit.countTests ? "" : `和 ${size.tests} 個測試檔`}）。\n請把需求拆成幾個可以獨立上線的小需求（各自的 req 分支與 worktree），用 req_update 回報拆分提案（status=blocked），等使用者決定。`,
 				);
 			}
 
@@ -1344,11 +1344,13 @@ function describe(path: string): string {
 	return "（沒有 README 或 AGENTS.md）";
 }
 
-export function measure(numstat: string, exclude: string[]) {
+/** A diff's size for the PR limit: excluded files never count; test files only with countTests. */
+export function measure(numstat: string, exclude: string[], countTests = true) {
 	let added = 0;
 	let deleted = 0;
 	let files = 0;
 	let excluded = 0;
+	let tests = 0;
 	for (const line of numstat.split("\n")) {
 		const [a, d, ...rest] = line.split("\t");
 		if (!rest.length) continue;
@@ -1360,11 +1362,15 @@ export function measure(numstat: string, exclude: string[]) {
 			excluded++;
 			continue;
 		}
+		if (!countTests && isTestPath(path)) {
+			tests++;
+			continue;
+		}
 		files++;
 		added += a === "-" ? 0 : Number(a);
 		deleted += d === "-" ? 0 : Number(d);
 	}
-	return { added, deleted, lines: added + deleted, files, excluded };
+	return { added, deleted, lines: added + deleted, files, excluded, tests };
 }
 
 /** What waits for the person, as text: the engine's attention (lib/engine.ts), same as `pi-atrium status`. */

@@ -81,7 +81,7 @@
      - **constraints**：「如果明天就要上線」的分析，每一條標上 真正 / 假設 / 缺少驗證
      - 實驗另外要 metric、killBy、scope
    - `req_define` 會產生 `.pi-task/req/<id>/REQ.md` 給 worker。
-   - 預估會超過 PR 大小上限時，現在就拆成幾個能各自上線的需求。
+   - 預估會超過 PR 大小上限時，現在就拆成幾個能各自上線的需求。上限預設不計測試檔（除非專案或使用者設了 `countTests`），所以用研究員報告裡**程式碼**的粗估行數來判斷，不要把測試算進去；沒有明顯超過就不要先拆，`open_pr` 會算實際的數字。
    - `req_update`（status=plan_review），note 寫：目標、完成定義、需要使用者先開始處理的真正約束。**等使用者確認**（經由總管轉達，總管會用 `stage_approve` 記下）。沒確認之前不要開工。核准計畫時，回報裡列出的專案閘門和這個需求的檢查指令會一起核准，之後內容沒變就不再問。回報之後才改 `checks`，要再用 `req_update`（status=plan_review）回報一次，讓使用者看到新的指令；不然核准時會跳確認視窗重新問。
 3. **實作**
    - `req_worktree`（id）建立 worktree（在需求記錄的分支上）。它也會在專案的 repo 裝 pre-commit hook，主 checkout 的預設分支上不能 commit；結果裡有說明，照實轉給總管。

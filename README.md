@@ -144,6 +144,8 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 | 欄位 | 預設 | 意思 | 環境變數 |
 | --- | --- | --- | --- |
+| `prLimit.maxLines`、`prLimit.maxFiles` | `400`、`20` | PR 大小上限的全域預設：專案的設定檔沒有寫 `prLimit` 的那一項時用這裡的。專案自己的 `prLimit`、流程裡個別 PR 的 `maxLines` / `maxFiles` 優先 | `PI_ATRIUM_PR_MAX_LINES`、`PI_ATRIUM_PR_MAX_FILES` |
+| `prLimit.countTests` | `false` | `false`：測試檔不算進 PR 大小，行數和檔案數都不算（`test/`、`tests/`、`spec/`、`__tests__/`、`e2e/` 底下，以及 `*.test.*`、`*.spec.*`、`*_test.go|py|rb`、`*_spec.rb`、`test_*.py`）。`true`：照算。專案也可以在自己的 `prLimit` 裡設 | `PI_ATRIUM_PR_COUNT_TESTS`（`true` / `false`） |
 | `backpressure.maxAwaiting` | `null`（無上限） | 等你驗證的 PR 到這個數量，就不再開新的 | `PI_ATRIUM_MAX_AWAITING`（`none` 是無上限） |
 | `backpressure.remindAt` | `1` | 等你驗證的 PR 到這個數量，開 PR 時和總管啟動時就提醒你（`/status` 一律顯示） | `PI_ATRIUM_REMIND_AT` |
 | `projectsRoot` | `~/projects` | 放專案的資料夾，一個或多個 | `PI_ATRIUM_PROJECTS_ROOT`（`:` 分隔） |
@@ -394,7 +396,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - 需求分支從 `branchFrom`（遠端的 `origin/<branchFrom>`）分出去，所以 prod PR 只會包含這個需求的變更。
 - `environments` 依序開 PR，前一個環境沒驗證就開不了下一個。
 - `flow`（選填）：自訂關卡順序，見下一節。有 `flow` 時，環境由 `flow` 裡的 PR 關卡決定。
-- `prLimit` 用 `git diff --numstat` 計算，跟 GitHub 上看到的一樣；lockfile、schema、snapshot 預設不計。超過上限不開 PR，負責人會提議拆成幾個小需求。
+- `prLimit` 用 `git diff --numstat` 計算，跟 GitHub 上看到的一樣；lockfile、schema、snapshot 預設不計，**測試檔預設也不計**（要算就在 `prLimit` 加 `"countTests": true`）。專案沒寫的項目用 `atrium.json` 的 `prLimit`（全域預設，見〈設定〉）。超過上限不開 PR，負責人會提議拆成幾個小需求。
 - `.pi-task/` 會加進 `.git/info/exclude`，客戶 repo 不會多出任何檔案。
 - `worktreeFiles`（選填）：每個新 worktree 需要、但 git 不會帶過去的檔案。`req_worktree` 建好 worktree 後，從主 checkout 複製（`copy`）或做成連結（`link`，給大資料夾共用），agent 不用自己下 `cp ../shop/.env .`（指令裡有 `.env` 會跳確認）。只收 git 忽略的檔案（`git check-ignore`）、主 checkout 裡的相對路徑，不能用 `..`、`.git`、`.pi-task`；worktree 裡已經有的不覆蓋。例如 `"worktreeFiles": { "copy": [".env", "config/master.key"], "link": ["node_modules"] }`。agent 讀機密檔的內容照樣要確認。引擎模式下 worktree 是在沙箱外建的，這一步不會做。
 - `allowCommands`（選填）：這個專案裡不用再確認的指令，見〈確認閘會攔什麼〉的〈worktree 裡的日常動作〉。
@@ -869,6 +871,7 @@ npm run lint:sh    # 需要 shellcheck
 | `branch-name`（`node --test test/branch-name.test.mjs`） | 需求分支名稱：預設 `feat/<ticket>-<id>`（ticket 可省略、會清掉空白和符號）；git 不接受的名字、base 分支和 main／master、別的需求的分支都拒絕；開過 PR 就不能改名；`open_pr` 推之前的同一套檢查（舊的 `req/<id>` 分支照樣能推）。端到端（`req_update` 的 ticket、branch，`req_branch` 改本機分支和 worktree，開了 PR 後拒絕）在 `worktree-only` |
 | `progress`（`node --test test/progress.test.mjs`） | 只是進度的回報不叫醒總管：哪些狀態算進度、哪些要送給你；進度類不呼叫 `hc`、不進 outbox、回給 agent 的話寫明沒有通知你；總管下一輪開始時拿到一次、畫面不顯示、同一需求只留最新、超過上限的只計數；其他角色不會取走 |
 | `review-policy`（`node --test test/review-policy.test.mjs`） | 小變更不用 reviewer 的判斷：行數（binary 檔當成很大）、敏感路徑、測試被放寬、讀不到大小或沒有變更時都照樣 review；`review.smallChangeLines` 預設 `null`、設定檔和環境變數、錯的值報錯；REVIEW.md 的結論和「必須修」「建議」各幾條（寫「無」不算）。`reviewer_start` 真的略過、`force=true` 照樣啟動、敏感路徑照樣啟動在 `worktree-only`；reviewer 回報完成時 ledger 記 `review` 在 `owner-report` |
+| `pr-limit`（`node --test test/pr-limit.test.mjs`） | PR 大小：測試檔預設不算行數也不算檔案數、`countTests` 照算、排除檔照舊、改名的路徑；全域預設（`atrium.json` 的 `prLimit` 和環境變數）補上專案沒寫的項目，專案自己寫的優先；錯的值報錯 |
 | `lifecycle`（`node --test test/lifecycle.test.mjs`） | 戳記沒變不動、變了而且閒著才重新載入一次（忙碌、有排隊訊息、被中斷的一輪、沒有戳記都不動）；`/handover` 用角色的摘要指示、寫完才寫交接檔和通知啟動腳本、結束 pi；摘要失敗不換並說明，對話太短照樣換；`/handover all` 和指定終端由各 agent 閒下來時自己接、請求之後才啟動的不算、不是終端編號的拒絕；啟動腳本（假的 pi）：沒有換人時結束碼和參數跟以前一樣，換人時原地再啟動、只帶交接訊息、重新讀 `atrium.env`，fast worker 維持 fast，`PI_ATRIUM_NO_HANDOVER` 照舊 |
 | `worktree-only` | 開發一定在需求的 worktree：負責人沒有 bash，`worker_start`、`reviewer_start` 的 cwd 取自看板；worker、reviewer 在主 checkout 或不對的分支上拒絕啟動；write、edit、bash 寫主 checkout 被擋（大小寫、symlink、`git -C`、`cd`），繞過 hook 的寫法被擋，舊規則照樣命中；pre-commit hook 擋 main 上的 commit、`PI_ATRIUM_ALLOW_MAIN_COMMIT=1` 可以過、既有的 hook 保留並照樣執行、`core.hooksPath` 不裝；端到端：變更只在需求的分支，main 的 HEAD 和工作目錄不變；引擎模式記下沙箱外建好的 worktree |
 | `routine` | worktree 裡的日常動作不問：`rm -r` 在 worktree 裡、`RAILS_ENV=test` 的 `db:` 任務、`curl` 打本機或 compose 服務、docker 的 `--env-file .env` 直接放行（ledger 記 `auto-allowed`、`by: "context"`）；超出的寫法（`rm -rf .`、`..`、指向外面的連結、`cd`、沒寫環境、`DATABASE_URL`、SQL、外部網址、`--resolve`、proxy、`cat .env`…）照舊問；主 checkout 沒有這個放行；`allowCommands` 的比對（`*` 蓋不到接在後面的指令）、要先核准整份清單、改了再問、蓋不掉 `git push`；全域的 `allowCommands`（`atrium.json`）：蓋不掉機密檔和專案清單蓋不掉的、預設清單每條都有理由、都會被問、沒有 `*`，沒核准時照舊擋、核准後放行並記 `by: "global-allow"`、清單改了再問；`req_worktree` 依 `worktreeFiles` 複製 `.env`、連結 `node_modules`，不放追蹤中的檔案、連到主 checkout 外的檔案、已經有的檔案 |

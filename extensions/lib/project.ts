@@ -31,6 +31,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { Environment } from "../../packages/provenflow/src/flow/requirement.ts";
 import { QUICK_CMD_MS } from "./common.ts";
+import { config } from "./config.ts";
 import { defaultFlow, flowEnvironments, parseFlow, type Stage } from "./flow.ts";
 import { checkAllowCommands } from "./allowlist.ts";
 import { parseVerifySetting, type VerifySetting } from "./acceptance.ts";
@@ -48,6 +49,8 @@ export interface PrLimit {
 	maxLines: number;
 	maxFiles: number;
 	exclude: string[];
+	/** false (the default): test files (lib/test-changes.ts isTestPath) count neither as lines nor as files. */
+	countTests: boolean;
 }
 
 export interface ProjectConfig {
@@ -72,6 +75,7 @@ export interface ProjectConfig {
 export const DEFAULT_PR_LIMIT: PrLimit = {
 	maxLines: 400,
 	maxFiles: 20,
+	countTests: false,
 	exclude: [
 		"*.lock",
 		"package-lock.json",
@@ -86,6 +90,11 @@ export const DEFAULT_PR_LIMIT: PrLimit = {
 		"*.min.css",
 	],
 };
+
+/** A project's limit before its own settings: the lists above, with the person's numbers from atrium.json (lib/config.ts prLimit). */
+export function defaultPrLimit(): PrLimit {
+	return { ...DEFAULT_PR_LIMIT, ...config().prLimit };
+}
 
 export const DEFAULT_ENVIRONMENTS: Environment[] = [
 	{ name: "staging", base: "staging" },
@@ -132,7 +141,7 @@ export async function loadProject(exec: Exec, dir: string): Promise<LoadedProjec
 	const config: ProjectConfig = {
 		branchFrom: typeof raw.branchFrom === "string" && raw.branchFrom ? raw.branchFrom : "main",
 		environments,
-		prLimit: { ...DEFAULT_PR_LIMIT, ...(raw.prLimit ?? {}) },
+		prLimit: { ...defaultPrLimit(), ...(raw.prLimit ?? {}) },
 		flow: defaultFlow(environments),
 		flowWritten: false,
 	};
@@ -187,7 +196,7 @@ export async function loadProject(exec: Exec, dir: string): Promise<LoadedProjec
 }
 
 function defaults(): ProjectConfig {
-	return { branchFrom: "main", environments: DEFAULT_ENVIRONMENTS, prLimit: DEFAULT_PR_LIMIT, flow: defaultFlow(DEFAULT_ENVIRONMENTS), flowWritten: false };
+	return { branchFrom: "main", environments: DEFAULT_ENVIRONMENTS, prLimit: defaultPrLimit(), flow: defaultFlow(DEFAULT_ENVIRONMENTS), flowWritten: false };
 }
 
 function validEnvs(v: unknown): Environment[] | undefined {
