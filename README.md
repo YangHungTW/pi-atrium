@@ -291,6 +291,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - `/asks`：在總管的 pane 回答 agent 的權限確認（兩筆以上先列出全部，可依序處理或直接選一筆；每筆再單獨顯示，選同意、拒絕或略過；程式替你到那個終端按鍵），見〈確認閘會攔什麼〉
 - `/board`：總管和負責人可用，翻看進行中的需求（負責人只看自己專案的），選一筆按 enter 看它的合約（REQ.md）和 worktree 裡的報告（SUMMARY.md、REVIEW.md、VERIFY.md；任務看 RESULT.md）
 - `/agents`：總管和負責人可用，翻看在跑的 agent 和狀態（負責人只看自己需求的和自己的研究員），選一個按 enter 看它終端最後 300 行輸出，不用切過去
+- `/handover`：換人。這個 agent 先寫一份交接摘要，然後在**同一個終端**開新的 session：重新讀 `atrium.env`（所以換模型會生效）、載入新安裝的程式、context 從零開始，新的 session 第一件事是讀交接檔。它啟動的其他 agent 不受影響，herdr 裡的名字也不變。`/handover all`：所有執行中的 agent 都換，各自閒下來時才換，正在做事或在等權限確認的做完才換；`/handover <終端編號>`（`/agents` 或 `hc ls` 看得到，例如 `t3p`）：只換那一個。每個角色都能用。見〈更新執行中的 agent〉
 - `/metrics [天數]`：三個訊號，預設看過去 30 天
 - `/impossible`：agent 還做不到的事，★ 代表模型更新過、可以重試
 - `/gate`：跑測試閘門；`/memory`：專案記憶；`/ledger`：本月成本
@@ -867,6 +868,7 @@ npm run lint:sh    # 需要 shellcheck
 | `branch-name`（`node --test test/branch-name.test.mjs`） | 需求分支名稱：預設 `feat/<ticket>-<id>`（ticket 可省略、會清掉空白和符號）；git 不接受的名字、base 分支和 main／master、別的需求的分支都拒絕；開過 PR 就不能改名；`open_pr` 推之前的同一套檢查（舊的 `req/<id>` 分支照樣能推）。端到端（`req_update` 的 ticket、branch，`req_branch` 改本機分支和 worktree，開了 PR 後拒絕）在 `worktree-only` |
 | `progress`（`node --test test/progress.test.mjs`） | 只是進度的回報不叫醒總管：哪些狀態算進度、哪些要送給你；進度類不呼叫 `hc`、不進 outbox、回給 agent 的話寫明沒有通知你；總管下一輪開始時拿到一次、畫面不顯示、同一需求只留最新、超過上限的只計數；其他角色不會取走 |
 | `review-policy`（`node --test test/review-policy.test.mjs`） | 小變更不用 reviewer 的判斷：行數（binary 檔當成很大）、敏感路徑、測試被放寬、讀不到大小或沒有變更時都照樣 review；`review.smallChangeLines` 預設 `null`、設定檔和環境變數、錯的值報錯；REVIEW.md 的結論和「必須修」「建議」各幾條（寫「無」不算）。`reviewer_start` 真的略過、`force=true` 照樣啟動、敏感路徑照樣啟動在 `worktree-only`；reviewer 回報完成時 ledger 記 `review` 在 `owner-report` |
+| `lifecycle`（`node --test test/lifecycle.test.mjs`） | 戳記沒變不動、變了而且閒著才重新載入一次（忙碌、有排隊訊息、被中斷的一輪、沒有戳記都不動）；`/handover` 用角色的摘要指示、寫完才寫交接檔和通知啟動腳本、結束 pi；摘要失敗不換並說明，對話太短照樣換；`/handover all` 和指定終端由各 agent 閒下來時自己接、請求之後才啟動的不算、不是終端編號的拒絕；啟動腳本（假的 pi）：沒有換人時結束碼和參數跟以前一樣，換人時原地再啟動、只帶交接訊息、重新讀 `atrium.env`，fast worker 維持 fast，`PI_ATRIUM_NO_HANDOVER` 照舊 |
 | `worktree-only` | 開發一定在需求的 worktree：負責人沒有 bash，`worker_start`、`reviewer_start` 的 cwd 取自看板；worker、reviewer 在主 checkout 或不對的分支上拒絕啟動；write、edit、bash 寫主 checkout 被擋（大小寫、symlink、`git -C`、`cd`），繞過 hook 的寫法被擋，舊規則照樣命中；pre-commit hook 擋 main 上的 commit、`PI_ATRIUM_ALLOW_MAIN_COMMIT=1` 可以過、既有的 hook 保留並照樣執行、`core.hooksPath` 不裝；端到端：變更只在需求的分支，main 的 HEAD 和工作目錄不變；引擎模式記下沙箱外建好的 worktree |
 | `routine` | worktree 裡的日常動作不問：`rm -r` 在 worktree 裡、`RAILS_ENV=test` 的 `db:` 任務、`curl` 打本機或 compose 服務、docker 的 `--env-file .env` 直接放行（ledger 記 `auto-allowed`、`by: "context"`）；超出的寫法（`rm -rf .`、`..`、指向外面的連結、`cd`、沒寫環境、`DATABASE_URL`、SQL、外部網址、`--resolve`、proxy、`cat .env`…）照舊問；主 checkout 沒有這個放行；`allowCommands` 的比對（`*` 蓋不到接在後面的指令）、要先核准整份清單、改了再問、蓋不掉 `git push`；全域的 `allowCommands`（`atrium.json`）：蓋不掉機密檔和專案清單蓋不掉的、預設清單每條都有理由、都會被問、沒有 `*`，沒核准時照舊擋、核准後放行並記 `by: "global-allow"`、清單改了再問；`req_worktree` 依 `worktreeFiles` 複製 `.env`、連結 `node_modules`，不放追蹤中的檔案、連到主 checkout 外的檔案、已經有的檔案 |
 | `bypass-fix` | 讓規則看錯指令的寫法照問或擋下：`rm -r` 目標的 brace expansion（`.pi-task/tmp/{..,a}/{..,a}/y`）和以 `.` 開頭的萬用字元、註解裡的引號（`grep foo f #'⏎rm -rf ~⏎#'`）、here-document、`$'…'`、反斜線換行、extglob 都不再被當成 worktree 裡的日常動作；`"rm" -rf`、`{rm,-rf,~}`、`rm ~ -rf`、`$'\x72m' -rf` 會問；`\r`、NBSP 直接擋（`odd-blank`）而不是無限遞迴；`allowCommands` 的 `*` 蓋不到 `#`、引號、反斜線、大括號；跟 `git archive origin/main` 的舊版逐條比較，沒有任何指令變成少問 |
@@ -892,6 +894,14 @@ npm run lint:sh    # 需要 shellcheck
 - 看板、記憶、紀錄、`~/pi-tasks` 位置不變，啟動指令（`pi-dispatcher` 等）名稱不變
 
 如果你自己在 shell 設定檔裡寫過 `PI_KIT_*`，要改成 `PI_ATRIUM_*`。
+
+## 更新執行中的 agent
+
+重跑 `install.sh` 之後，已經在跑的 agent 不用你一個個重開：
+
+- **程式和角色說明：自動重新載入。** `install.sh` 每次跑完都會寫一個戳記（`~/.pi/atrium/.installed`）。每個 agent 記得自己載入時的戳記，發現不一樣、而且自己閒著（沒有在跑、沒有排隊的訊息）時，就執行一次 pi 的重新載入（等同 `/reload`）：extensions、角色說明、skills 換成新的，對話留著。每一輪跑完時檢查，閒著的每 30 秒檢查一次（`PI_ATRIUM_LIFECYCLE_EVERY_MS`，`0` 是不定時檢查）。ledger 記 `agent-reload`。
+- **模型、`atrium.env`、想清空 context：換人（`/handover`）。** 模型和 `atrium.env` 是啟動腳本讀的，重新載入不會變。換人時 agent 用它這個角色的摘要指示寫交接檔（`<state>/handover/<終端>.md`，內容是看板和檔案裡沒有的事），結束 pi；啟動腳本（`bin/pi-atrium-env.sh` 的 `run_pi`）還留在終端裡，會重新讀 `atrium.env`、再啟動 pi，第一則訊息就是請它讀交接檔。因為終端的程式沒有結束，herdr 不會把它啟動的 agent 一起結束。寫摘要失敗時不換，原本的 session 照常繼續。ledger 記 `agent-handover`。
+- 引擎模式（`PI_ATRIUM_ENGINE=1`）和不是用 `pi-dispatcher`、`pi-owner` 這些啟動腳本開的 pi 不能原地換人；`PI_ATRIUM_NO_HANDOVER=1` 可以關掉，啟動腳本就跟以前一樣直接換成 pi。
 
 ## 從單專案版本（pi-lead）升級
 
