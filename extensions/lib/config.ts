@@ -3,6 +3,8 @@
  *
  *   {
  *     "backpressure": { "maxAwaiting": null, "remindAt": 1 },   null: no limit on PRs waiting for you
+ *     "prLimit": { "maxLines": 400, "maxFiles": 20, "countTests": false },   a PR's size limit for every project that sets none
+ *                                                                (lib/project.ts); countTests false: test files are not counted
  *     "projectsRoot": "~/projects",                              a folder, or a list of folders
  *     "worktrees": null,                                         null: herdr's worktree folder
  *     "tasksRoot": "~/pi-tasks",
@@ -68,6 +70,13 @@ import { join, resolve } from "node:path";
 import { isEnvName, refusedName } from "./shell-env.ts";
 
 export interface AtriumConfig {
+	/** The PR size limit of a project whose settings give none (lib/project.ts; a project's own prLimit comes first). */
+	prLimit: {
+		maxLines: number;
+		maxFiles: number;
+		/** false: test files (lib/test-changes.ts isTestPath) count neither as lines nor as files. */
+		countTests: boolean;
+	};
 	backpressure: {
 		/** PRs that may wait for the person's verification before new ones stop. null: no limit. */
 		maxAwaiting: number | null;
@@ -164,6 +173,9 @@ export interface LoadedConfig {
 
 /** Environment variables that override a field, by field path. */
 export const ENV_VARS = {
+	"prLimit.maxLines": "PI_ATRIUM_PR_MAX_LINES",
+	"prLimit.maxFiles": "PI_ATRIUM_PR_MAX_FILES",
+	"prLimit.countTests": "PI_ATRIUM_PR_COUNT_TESTS",
 	"backpressure.maxAwaiting": "PI_ATRIUM_MAX_AWAITING",
 	"backpressure.remindAt": "PI_ATRIUM_REMIND_AT",
 	projectsRoot: "PI_ATRIUM_PROJECTS_ROOT",
@@ -250,6 +262,7 @@ export function configFile(env: Env = process.env): string {
 
 export function defaults(env: Env = process.env): AtriumConfig {
 	return {
+		prLimit: { maxLines: 400, maxFiles: 20, countTests: false },
 		backpressure: { maxAwaiting: null, remindAt: 1 },
 		projectsRoot: [join(homedir(), "projects")],
 		worktrees: null,
@@ -325,6 +338,9 @@ type Fields = {
 	dispatcherCompactAtTokens?: number | null;
 	smallChangeLines?: number | null;
 	maxActive?: number | null;
+	prMaxLines?: number;
+	prMaxFiles?: number;
+	prCountTests?: boolean;
 	gateCmdsWithPlan?: boolean;
 	autoStagingPr?: boolean;
 	doubleConfirm?: DoubleConfirm;
@@ -336,7 +352,8 @@ type Fields = {
 };
 
 const FIELDS: Record<string, readonly string[]> = {
-	"": ["backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "watchdog", "gate", "owner", "dispatcher", "review", "confirm", "shellEnv", "sandbox", "allowCommands", "allowWrite"],
+	"": ["prLimit", "backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "watchdog", "gate", "owner", "dispatcher", "review", "confirm", "shellEnv", "sandbox", "allowCommands", "allowWrite"],
+	prLimit: ["maxLines", "maxFiles", "countTests"],
 	backpressure: ["maxAwaiting", "remindAt"],
 	herdr: ["layout", "worktreeSpace"],
 	watchdog: ["stallMinutes", "goneMinutes"],
@@ -366,6 +383,21 @@ function parseFile(raw: unknown): Fields | { error: string } {
 	if (bad) return { error: bad };
 	const out: Fields = {};
 
+	if (raw.prLimit !== undefined) {
+		const l = raw.prLimit;
+		if (!isObject(l)) return { error: 'prLimit 要是物件，例如 { "maxLines": 400, "maxFiles": 20, "countTests": false }' };
+		const bad0 = unknownFields(l, "prLimit");
+		if (bad0) return { error: bad0 };
+		for (const [k, to] of [["maxLines", "prMaxLines"], ["maxFiles", "prMaxFiles"]] as const) {
+			if (l[k] === undefined) continue;
+			if (!positiveInt(l[k])) return { error: `prLimit.${k} 要是正整數` };
+			out[to] = l[k] as number;
+		}
+		if (l.countTests !== undefined) {
+			if (typeof l.countTests !== "boolean") return { error: "prLimit.countTests 要是 true 或 false" };
+			out.prCountTests = l.countTests;
+		}
+	}
 	if (raw.backpressure !== undefined) {
 		const b = raw.backpressure;
 		if (!isObject(b)) return { error: "backpressure 要是物件，例如 { \"maxAwaiting\": null, \"remindAt\": 1 }" };
@@ -618,6 +650,18 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 		else if (/^[1-9]\d*$/.test(dCompact)) out.dispatcherCompactAtTokens = Number(dCompact);
 		else errors.push(`${ENV_VARS["dispatcher.compactAtTokens"]}=${dCompact} 不對：要是正整數（token 數），或 none（不提早 compact）`);
 	}
+	for (const [k, to] of [["maxLines", "prMaxLines"], ["maxFiles", "prMaxFiles"]] as const) {
+		const name = ENV_VARS[`prLimit.${k}`];
+		const v = get(name);
+		if (v === undefined) continue;
+		if (/^[1-9]\d*$/.test(v)) out[to] = Number(v);
+		else errors.push(`${name}=${v} 不對：要是正整數`);
+	}
+	const countTests = get(ENV_VARS["prLimit.countTests"]);
+	if (countTests !== undefined) {
+		if (countTests === "true" || countTests === "false") out.prCountTests = countTests === "true";
+		else errors.push(`${ENV_VARS["prLimit.countTests"]}=${countTests} 不對：要是 true 或 false`);
+	}
 	for (const k of ["gateCmdsWithPlan", "autoStagingPr"] as const) {
 		const name = ENV_VARS[`confirm.${k}`];
 		const v = get(name);
@@ -668,6 +712,9 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.maxActive !== undefined) c.owner.maxActive = p.maxActive;
 	if (p.dispatcherCompactAtTokens !== undefined) c.dispatcher.compactAtTokens = p.dispatcherCompactAtTokens;
 	if (p.smallChangeLines !== undefined) c.review.smallChangeLines = p.smallChangeLines;
+	if (p.prMaxLines !== undefined) c.prLimit.maxLines = p.prMaxLines;
+	if (p.prMaxFiles !== undefined) c.prLimit.maxFiles = p.prMaxFiles;
+	if (p.prCountTests !== undefined) c.prLimit.countTests = p.prCountTests;
 	if (p.gateCmdsWithPlan !== undefined) c.confirm.gateCmdsWithPlan = p.gateCmdsWithPlan;
 	if (p.autoStagingPr !== undefined) c.confirm.autoStagingPr = p.autoStagingPr;
 	if (p.doubleConfirm !== undefined) c.confirm.doubleConfirm = p.doubleConfirm;
