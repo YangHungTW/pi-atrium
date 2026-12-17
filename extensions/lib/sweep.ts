@@ -12,7 +12,13 @@
  * - a task's assistant or admin (a-, admin-<id>) once the task is closed or gone;
  * - a researcher (q-<id>) a day after it ended: it has no requirement, and a question asked again within a day still
  *   gets the handoff.
- * Never one still live, one whose start timed out (spawn_pending: it may still be starting), one shown in a Herdr App
+ * Before that, the same round ends (`hc kill`) the workers, reviewers and verifiers that are still live but idle
+ * though their requirement is on the board and closed for CLOSED_GRACE_MS: an agent never ends on its own (pi waits
+ * for the next message), so without this each closed requirement leaves up to three sessions waiting for nothing.
+ * Ended, they are finished terminals, and the next round removes them as above. Not one that is working or waits at
+ * a permission dialog, and not one whose requirement is not on the board (it may be another board's).
+ *
+ * Never removed: one still live, one whose start timed out (spawn_pending: it may still be starting), one shown in a Herdr App
  * pane (its pane is the person's to close), an owner, the dispatcher, or anything not named as pi-atrium names its agents.
  * No pi imports: plain node.
  */
@@ -23,7 +29,7 @@ import { agentName, officePrefix } from "./common.ts";
 export const RESEARCH_KEEP_MS = 24 * 60 * 60 * 1000;
 
 /** A terminal as `hc ls --all --json` lists it. */
-export type ListedTerminal = { address: string; name?: string | null; state?: string; reason?: string | null };
+export type ListedTerminal = { address: string; name?: string | null; state?: string; reason?: string | null; status?: string | null };
 /** What `hc get` adds: when it ended, and its labels (herdr.tab: shown in a pane). */
 export type TerminalDetail = { finished_ms?: number | null; labels?: Record<string, string> | null };
 
@@ -66,6 +72,44 @@ export function removable(t: ListedTerminal, d: TerminalDetail | undefined, now:
 
 /** One hc command: its exit code and output (lib/restart.ts HcExec). */
 export type Hc = (args: string[], timeout?: number) => Promise<{ code: number; stdout: string }>;
+
+/** A closed requirement's agents are left alone this long: a last report or a memory note may still be on its way. */
+export const CLOSED_GRACE_MS = 2 * 60 * 1000;
+/** herdr's statuses of an agent that waits for input. Working, blocked or unknown: not ended. */
+const WAITING = new Set(["idle", "done"]);
+
+/**
+ * The live workers, reviewers and verifiers to end: this office's, waiting for input, whose requirement is on the
+ * board and has been closed for CLOSED_GRACE_MS.
+ */
+export function idleOfClosed(terminals: ListedTerminal[], reqs: Requirement[], now: number, office = officePrefix()): ListedTerminal[] {
+	const closed = new Set<string>();
+	for (const r of reqs) {
+		if (r.type === "task" || isOpen(r) || !(now - Date.parse(r.updated) >= CLOSED_GRACE_MS)) continue;
+		for (const b of [`w-${r.id}`, `r-${r.id}`, `v-${r.id}`]) closed.add(agentName(b));
+	}
+	return terminals.filter((t) => t.state === "live" && typeof t.name === "string" && WAITING.has(t.status ?? "") && kindOf(t.name, office) === "req" && closed.has(t.name));
+}
+
+/**
+ * End them (hc kill, by address). Returns the names ended; a failing hc call skips that terminal; nothing throws.
+ */
+export async function endIdleOfClosed(hc: Hc, reqs: Requirement[], now: number, office = officePrefix()): Promise<string[]> {
+	const ls = await hc(["ls", "--json"], 30_000).catch(() => undefined);
+	if (!ls || ls.code !== 0) return [];
+	let listed: ListedTerminal[];
+	try {
+		listed = (JSON.parse(ls.stdout) as { terminals?: ListedTerminal[] }).terminals ?? [];
+	} catch {
+		return [];
+	}
+	const ended: string[] = [];
+	for (const t of idleOfClosed(listed, reqs, now, office)) {
+		const k = await hc(["kill", t.address], 30_000).catch(() => undefined);
+		if (k?.code === 0) ended.push(t.name ?? t.address);
+	}
+	return ended;
+}
 
 /**
  * One sweep: hc ls --all, hc get for each candidate, hc rm (by address: a live terminal may hold the name again) for
