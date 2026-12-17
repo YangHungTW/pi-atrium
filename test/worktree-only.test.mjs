@@ -33,6 +33,7 @@ Object.assign(process.env, {
 	PI_ATRIUM_STATE: `${HOME}/.pi/atrium-state`,
 	PI_ATRIUM_BOARD: `${HOME}/.pi/board`,
 	PI_ATRIUM_PROJECTS_ROOT: ROOT,
+	PI_ATRIUM_MAX_ACTIVE: "none", // this file opens many requirements in one project; 5c sets a limit of its own
 	HERDR_APP_HOME: `${T}/herdr-app-home`,
 	PATH: `${T}/bin:${process.env.PATH}`,
 	GIT_AUTHOR_NAME: "t",
@@ -391,6 +392,32 @@ check(
 	b3.results[0].text.includes("沒有改：") && b3.results[0].text.includes("pull/9") && brd(BR).branch === `feat/T-1-${BR}` && sh("git branch --show-current", RWT).trim() === `feat/T-1-${BR}`,
 	show(b3.results),
 );
+
+// 5c. owner.maxActive: a new or queued requirement does not start while the project works on that many ---------
+const m = await run(
+	"owner",
+	WEB,
+	[
+		call("req_update", { id: "max-1", status: "planning", title: "一", note: "n" }),
+		call("req_update", { id: "max-2", status: "planning", title: "二", note: "n" }),
+		call("req_update", { id: "max-3", status: "planning", title: "三", note: "n" }),
+		call("req_update", { id: "max-3", status: "queued", title: "三", note: "排隊" }),
+		call("req_update", { id: "max-3", status: "planning", note: "n" }),
+		call("req_update", { id: "max-2", status: "blocked", reason: "decision", note: "要問" }),
+		call("req_update", { id: "max-3", status: "planning", note: "有空位了" }),
+		call("req_update", { id: "max-2", status: "planning", note: "回來做" }),
+	],
+	{ env: { PI_ATRIUM_MAX_ACTIVE: "3" } }, // the web project has one under way already
+);
+const webReq = (id) => (existsSync(`${HOME}/.pi/board/web/${id}.json`) ? JSON.parse(readFileSync(`${HOME}/.pi/board/web/${id}.json`, "utf8")).status : undefined);
+check(
+	"owner.maxActive=3, one under way: the third new one is not created and is told to queue; queued it still does not start; a blocked one frees its place",
+	m.results[2]?.text.includes("上限是 3 個") && m.results[2].text.includes("max-1") && m.results[2].text.includes("max-2") && m.results[2].text.includes("沒有建立") && m.results[4]?.text.includes("沒有更新") && !m.results[6]?.text.includes("上限是") && webReq("max-3") === "planning",
+	show([m.results[2], m.results[4], m.results[6], webReq("max-3")]),
+);
+check("… one that was already under way (blocked, back to planning) is never held back", !m.results[7]?.text.includes("上限是") && webReq("max-2") === "planning", show(m.results[7]));
+const unlimited = await run("owner", WEB, [call("req_update", { id: "max-4", status: "planning", title: "四", note: "n" })], { env: { PI_ATRIUM_MAX_ACTIVE: "none" } });
+check("… none: no limit", !unlimited.results[0]?.text.includes("上限是") && webReq("max-4") === "planning", show(unlimited.results));
 
 // 6. engine mode: the worktree made outside the sandbox is taken, not made again ---------------------------
 const EID = "20261211-engine";

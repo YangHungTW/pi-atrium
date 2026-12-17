@@ -103,6 +103,9 @@ function watchEveryMs(): number {
 
 // --- tools -----------------------------------------------------------------------
 
+/** Statuses in which a requirement takes the owner's attention and agents (owner.maxActive counts these). */
+const ACTIVE: ReadonlySet<string> = new Set(["planning", "plan_review", "implementing", "verifying"]);
+
 export default function board(pi: ExtensionAPI) {
 	const role = getRole();
 	const exec = pi.exec.bind(pi);
@@ -471,6 +474,16 @@ export default function board(pi: ExtensionAPI) {
 				};
 			}
 			if (r.type === "task") return text("這是無專案任務，請用 task_update。");
+			// owner.maxActive: a requirement that is new or queued does not start while the project works on that many
+			const limit = config().owner.maxActive;
+			if (limit !== null && ACTIVE.has(status) && (!r.history.length || r.status === "queued")) {
+				const busy = listReqs(proj.name).filter((x) => x.id !== r!.id && x.type !== "task" && ACTIVE.has(x.status));
+				if (busy.length >= limit) {
+					return text(
+						`這個專案已經有 ${busy.length} 個需求在進行（${busy.map((x) => x.id).join("、")}），上限是 ${limit} 個（owner.maxActive）。沒有${r.history.length ? "更新" : "建立"}。先用 status=queued ${r.history.length ? "留在排隊" : "接下來排隊"}，等其中一個開了 PR、完成或卡住再開始。使用者要你現在就做的話，請他調高或拿掉上限。`,
+					);
+				}
+			}
 			let flowNote = "";
 			if (!r.stage && !r.stages && isOpen(r)) {
 				const f = await flowFor(r.worktree ?? proj.path, ctx);

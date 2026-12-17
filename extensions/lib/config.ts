@@ -20,6 +20,8 @@
  *     "owner": {                                                 the project owner's session (extensions/owner-context.ts)
  *       "compactAtTokens": 80000     once idle with more context than this, it compacts (the board and REQ.md keep the state);
  *                                    null: only pi's own compaction, when the context window is nearly full
+ *       "maxActive": 3               requirements one project works on at once (planning to verifying); req_update refuses
+ *                                    to start another and says to queue it; null: no limit
  *     },
  *     "review": {                                                the reviewer (lib/review-policy.ts)
  *       "smallChangeLines": null     a number: reviewer_start starts no reviewer for a change of at most that many lines that
@@ -99,6 +101,8 @@ export interface AtriumConfig {
 	owner: {
 		/** Context tokens above which an idle owner compacts. null: never early (pi's own compaction only). */
 		compactAtTokens: number | null;
+		/** Requirements of one project in planning, plan_review, implementing or verifying at once. null: no limit. */
+		maxActive: number | null;
 	};
 	/** The reviewer (lib/review-policy.ts). */
 	review: {
@@ -172,6 +176,7 @@ export const ENV_VARS = {
 	"watchdog.goneMinutes": "PI_ATRIUM_GONE_MINUTES",
 	"gate.reuseMinutes": "PI_ATRIUM_GATE_REUSE_MINUTES",
 	"owner.compactAtTokens": "PI_ATRIUM_OWNER_COMPACT_TOKENS",
+	"owner.maxActive": "PI_ATRIUM_MAX_ACTIVE",
 	"dispatcher.compactAtTokens": "PI_ATRIUM_DISPATCHER_COMPACT_TOKENS",
 	"review.smallChangeLines": "PI_ATRIUM_REVIEW_SMALL_CHANGE_LINES",
 	"confirm.gateCmdsWithPlan": "PI_ATRIUM_GATE_CMDS_WITH_PLAN",
@@ -253,7 +258,7 @@ export function defaults(env: Env = process.env): AtriumConfig {
 		herdr: { layout: null, worktreeSpace: "click" },
 		watchdog: { stallMinutes: 120, goneMinutes: 10 },
 		gate: { reuseMinutes: 60 },
-		owner: { compactAtTokens: 80_000 },
+		owner: { compactAtTokens: 80_000, maxActive: 3 },
 		dispatcher: { compactAtTokens: 60_000 },
 		review: { smallChangeLines: null },
 		confirm: { gateCmdsWithPlan: true, autoStagingPr: true, doubleConfirm: "prod" },
@@ -319,6 +324,7 @@ type Fields = {
 	compactAtTokens?: number | null;
 	dispatcherCompactAtTokens?: number | null;
 	smallChangeLines?: number | null;
+	maxActive?: number | null;
 	gateCmdsWithPlan?: boolean;
 	autoStagingPr?: boolean;
 	doubleConfirm?: DoubleConfirm;
@@ -335,7 +341,7 @@ const FIELDS: Record<string, readonly string[]> = {
 	herdr: ["layout", "worktreeSpace"],
 	watchdog: ["stallMinutes", "goneMinutes"],
 	gate: ["reuseMinutes"],
-	owner: ["compactAtTokens"],
+	owner: ["compactAtTokens", "maxActive"],
 	dispatcher: ["compactAtTokens"],
 	review: ["smallChangeLines"],
 	confirm: ["gateCmdsWithPlan", "autoStagingPr", "doubleConfirm"],
@@ -438,6 +444,10 @@ function parseFile(raw: unknown): Fields | { error: string } {
 		if (o.compactAtTokens !== undefined) {
 			if (o.compactAtTokens !== null && !positiveInt(o.compactAtTokens)) return { error: "owner.compactAtTokens 要是正整數（token 數），或 null（不提早 compact）" };
 			out.compactAtTokens = o.compactAtTokens as number | null;
+		}
+		if (o.maxActive !== undefined) {
+			if (o.maxActive !== null && !positiveInt(o.maxActive)) return { error: "owner.maxActive 要是正整數（同時進行的需求數），或 null（不限）" };
+			out.maxActive = o.maxActive as number | null;
 		}
 	}
 	if (raw.dispatcher !== undefined) {
@@ -590,6 +600,12 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 		else if (/^[1-9]\d*$/.test(compact)) out.compactAtTokens = Number(compact);
 		else errors.push(`${ENV_VARS["owner.compactAtTokens"]}=${compact} 不對：要是正整數（token 數），或 none（不提早 compact）`);
 	}
+	const active = get(ENV_VARS["owner.maxActive"]);
+	if (active !== undefined) {
+		if (active === "none") out.maxActive = null;
+		else if (/^[1-9]\d*$/.test(active)) out.maxActive = Number(active);
+		else errors.push(`${ENV_VARS["owner.maxActive"]}=${active} 不對：要是正整數（同時進行的需求數），或 none（不限）`);
+	}
 	const small = get(ENV_VARS["review.smallChangeLines"]);
 	if (small !== undefined) {
 		if (small === "none") out.smallChangeLines = null;
@@ -649,6 +665,7 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.goneMinutes !== undefined) c.watchdog.goneMinutes = p.goneMinutes;
 	if (p.reuseMinutes !== undefined) c.gate.reuseMinutes = p.reuseMinutes;
 	if (p.compactAtTokens !== undefined) c.owner.compactAtTokens = p.compactAtTokens;
+	if (p.maxActive !== undefined) c.owner.maxActive = p.maxActive;
 	if (p.dispatcherCompactAtTokens !== undefined) c.dispatcher.compactAtTokens = p.dispatcherCompactAtTokens;
 	if (p.smallChangeLines !== undefined) c.review.smallChangeLines = p.smallChangeLines;
 	if (p.gateCmdsWithPlan !== undefined) c.confirm.gateCmdsWithPlan = p.gateCmdsWithPlan;
