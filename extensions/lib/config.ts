@@ -13,7 +13,9 @@
  *                                                                "click": not until the requirement is clicked in the Agents tree
  *     "watchdog": {                                              the dispatcher's watch on running requirements (lib/watchdog.ts)
  *       "stallMinutes": 120,         a requirement being worked on whose board has not changed this long is reported; null: off
- *       "goneMinutes": 10            an owner or worker whose herdr terminal is gone this long after the last board change is reported
+ *       "goneMinutes": 10,           an owner or worker whose herdr terminal is gone this long after the last board change is reported
+ *       "idleMinutes": 15            a requirement being worked on whose owner and agents all wait for input this long: the owner is
+ *                                    told, the person after as long again; null: off
  *     },
  *     "gate": {                                                  the test gate (lib/gate-core.ts)
  *       "reuseMinutes": 60           a full pass recorded for a requirement is used again, not run again, at the same commit
@@ -105,6 +107,8 @@ export interface AtriumConfig {
 		stallMinutes: number | null;
 		/** Minutes after the last board change before a gone owner or worker terminal is reported. */
 		goneMinutes: number;
+		/** Minutes the owner and every agent of a requirement being worked on all wait for input before the owner is told. null: never. */
+		idleMinutes: number | null;
 	};
 	/** The test gate (lib/gate-core.ts). */
 	gate: {
@@ -197,6 +201,7 @@ export const ENV_VARS = {
 	"herdr.worktreeSpace": "PI_ATRIUM_HERDR_WORKTREE_SPACE",
 	"watchdog.stallMinutes": "PI_ATRIUM_STALL_MINUTES",
 	"watchdog.goneMinutes": "PI_ATRIUM_GONE_MINUTES",
+	"watchdog.idleMinutes": "PI_ATRIUM_IDLE_MINUTES",
 	"gate.reuseMinutes": "PI_ATRIUM_GATE_REUSE_MINUTES",
 	"owner.compactAtTokens": "PI_ATRIUM_OWNER_COMPACT_TOKENS",
 	"owner.maxActive": "PI_ATRIUM_MAX_ACTIVE",
@@ -283,7 +288,7 @@ export function defaults(env: Env = process.env): AtriumConfig {
 		tasksRoot: dataPath(undefined, "tasks", join(homedir(), "pi-tasks"), env),
 		adminZones: [],
 		herdr: { layout: null, worktreeSpace: "click" },
-		watchdog: { stallMinutes: 120, goneMinutes: 10 },
+		watchdog: { stallMinutes: 120, goneMinutes: 10, idleMinutes: 15 },
 		gate: { reuseMinutes: 60 },
 		owner: { compactAtTokens: 80_000, maxActive: 3, preflight: true, interruptBudget: 3, simpleChangeLines: 200 },
 		dispatcher: { compactAtTokens: 60_000 },
@@ -347,6 +352,7 @@ type Fields = {
 	worktreeSpace?: WorktreeSpace;
 	stallMinutes?: number | null;
 	goneMinutes?: number;
+	idleMinutes?: number | null;
 	reuseMinutes?: number | null;
 	compactAtTokens?: number | null;
 	dispatcherCompactAtTokens?: number | null;
@@ -373,7 +379,7 @@ const FIELDS: Record<string, readonly string[]> = {
 	prLimit: ["maxLines", "maxFiles", "countTests"],
 	backpressure: ["maxAwaiting", "remindAt"],
 	herdr: ["layout", "worktreeSpace"],
-	watchdog: ["stallMinutes", "goneMinutes"],
+	watchdog: ["stallMinutes", "goneMinutes", "idleMinutes"],
 	gate: ["reuseMinutes"],
 	owner: ["compactAtTokens", "maxActive", "preflight", "interruptBudget", "simpleChangeLines"],
 	dispatcher: ["compactAtTokens"],
@@ -473,6 +479,10 @@ function parseFile(raw: unknown): Fields | { error: string } {
 		if (w.goneMinutes !== undefined) {
 			if (!positiveInt(w.goneMinutes)) return { error: "watchdog.goneMinutes 要是正整數（分鐘）" };
 			out.goneMinutes = w.goneMinutes as number;
+		}
+		if (w.idleMinutes !== undefined) {
+			if (w.idleMinutes !== null && !positiveInt(w.idleMinutes)) return { error: "watchdog.idleMinutes 要是正整數（分鐘），或 null（不檢查）" };
+			out.idleMinutes = w.idleMinutes as number | null;
 		}
 	}
 	if (raw.gate !== undefined) {
@@ -646,6 +656,12 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 		if (/^[1-9]\d*$/.test(gone)) out.goneMinutes = Number(gone);
 		else errors.push(`${ENV_VARS["watchdog.goneMinutes"]}=${gone} 不對：要是正整數（分鐘）`);
 	}
+	const idle = get(ENV_VARS["watchdog.idleMinutes"]);
+	if (idle !== undefined) {
+		if (idle === "none") out.idleMinutes = null;
+		else if (/^[1-9]\d*$/.test(idle)) out.idleMinutes = Number(idle);
+		else errors.push(`${ENV_VARS["watchdog.idleMinutes"]}=${idle} 不對：要是正整數（分鐘），或 none（不檢查）`);
+	}
 	const reuse = get(ENV_VARS["gate.reuseMinutes"]);
 	if (reuse !== undefined) {
 		if (reuse === "none") out.reuseMinutes = null;
@@ -746,6 +762,7 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.worktreeSpace !== undefined) c.herdr.worktreeSpace = p.worktreeSpace;
 	if (p.stallMinutes !== undefined) c.watchdog.stallMinutes = p.stallMinutes;
 	if (p.goneMinutes !== undefined) c.watchdog.goneMinutes = p.goneMinutes;
+	if (p.idleMinutes !== undefined) c.watchdog.idleMinutes = p.idleMinutes;
 	if (p.reuseMinutes !== undefined) c.gate.reuseMinutes = p.reuseMinutes;
 	if (p.compactAtTokens !== undefined) c.owner.compactAtTokens = p.compactAtTokens;
 	if (p.maxActive !== undefined) c.owner.maxActive = p.maxActive;
