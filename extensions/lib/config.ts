@@ -17,6 +17,8 @@
  *       "idleMinutes": 15            a requirement being worked on whose owner and agents all wait for input this long: the owner is
  *                                    told, the person after as long again; null: off
  *     },
+ *     "load": { "maxPerCpu": null, "maxWaitMinutes": 5 },       worker_start, reviewer_start and verifier_start wait (at most maxWaitMinutes)
+ *                                                                while the load average per CPU is above maxPerCpu; null: never wait
  *     "gate": {                                                  the test gate (lib/gate-core.ts)
  *       "reuseMinutes": 60           a full pass recorded for a requirement is used again, not run again, at the same commit
  *                                    with the same commands on a clean tree, for this long; null: always run
@@ -110,6 +112,13 @@ export interface AtriumConfig {
 		/** Minutes the owner and every agent of a requirement being worked on all wait for input before the owner is told. null: never. */
 		idleMinutes: number | null;
 	};
+	/** Waiting for the machine before an agent is started (lib/load.ts). */
+	load: {
+		/** The 1-minute load average per CPU above which worker_start, reviewer_start and verifier_start wait. null: never wait. */
+		maxPerCpu: number | null;
+		/** The longest such a wait; after it the agent is started anyway. */
+		maxWaitMinutes: number;
+	};
 	/** The test gate (lib/gate-core.ts). */
 	gate: {
 		/** Minutes a requirement's recorded full pass may stand in for a run (same commit, commands, clean tree). null: never. */
@@ -202,6 +211,8 @@ export const ENV_VARS = {
 	"watchdog.stallMinutes": "PI_ATRIUM_STALL_MINUTES",
 	"watchdog.goneMinutes": "PI_ATRIUM_GONE_MINUTES",
 	"watchdog.idleMinutes": "PI_ATRIUM_IDLE_MINUTES",
+	"load.maxPerCpu": "PI_ATRIUM_LOAD_MAX_PER_CPU",
+	"load.maxWaitMinutes": "PI_ATRIUM_LOAD_MAX_WAIT_MINUTES",
 	"gate.reuseMinutes": "PI_ATRIUM_GATE_REUSE_MINUTES",
 	"owner.compactAtTokens": "PI_ATRIUM_OWNER_COMPACT_TOKENS",
 	"owner.maxActive": "PI_ATRIUM_MAX_ACTIVE",
@@ -289,6 +300,7 @@ export function defaults(env: Env = process.env): AtriumConfig {
 		adminZones: [],
 		herdr: { layout: null, worktreeSpace: "click" },
 		watchdog: { stallMinutes: 120, goneMinutes: 10, idleMinutes: 15 },
+		load: { maxPerCpu: null, maxWaitMinutes: 5 },
 		gate: { reuseMinutes: 60 },
 		owner: { compactAtTokens: 80_000, maxActive: 3, preflight: true, interruptBudget: 3, simpleChangeLines: 200 },
 		dispatcher: { compactAtTokens: 60_000 },
@@ -353,6 +365,8 @@ type Fields = {
 	stallMinutes?: number | null;
 	goneMinutes?: number;
 	idleMinutes?: number | null;
+	maxPerCpu?: number | null;
+	maxWaitMinutes?: number;
 	reuseMinutes?: number | null;
 	compactAtTokens?: number | null;
 	dispatcherCompactAtTokens?: number | null;
@@ -375,11 +389,12 @@ type Fields = {
 };
 
 const FIELDS: Record<string, readonly string[]> = {
-	"": ["prLimit", "backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "watchdog", "gate", "owner", "dispatcher", "review", "confirm", "shellEnv", "sandbox", "allowCommands", "allowWrite"],
+	"": ["prLimit", "backpressure", "projectsRoot", "worktrees", "tasksRoot", "adminZones", "herdr", "watchdog", "load", "gate", "owner", "dispatcher", "review", "confirm", "shellEnv", "sandbox", "allowCommands", "allowWrite"],
 	prLimit: ["maxLines", "maxFiles", "countTests"],
 	backpressure: ["maxAwaiting", "remindAt"],
 	herdr: ["layout", "worktreeSpace"],
 	watchdog: ["stallMinutes", "goneMinutes", "idleMinutes"],
+	load: ["maxPerCpu", "maxWaitMinutes"],
 	gate: ["reuseMinutes"],
 	owner: ["compactAtTokens", "maxActive", "preflight", "interruptBudget", "simpleChangeLines"],
 	dispatcher: ["compactAtTokens"],
@@ -483,6 +498,20 @@ function parseFile(raw: unknown): Fields | { error: string } {
 		if (w.idleMinutes !== undefined) {
 			if (w.idleMinutes !== null && !positiveInt(w.idleMinutes)) return { error: "watchdog.idleMinutes 要是正整數（分鐘），或 null（不檢查）" };
 			out.idleMinutes = w.idleMinutes as number | null;
+		}
+	}
+	if (raw.load !== undefined) {
+		const l = raw.load;
+		if (!isObject(l)) return { error: 'load 要是物件，例如 { "maxPerCpu": 2, "maxWaitMinutes": 5 }' };
+		const badL = unknownFields(l, "load");
+		if (badL) return { error: badL };
+		if (l.maxPerCpu !== undefined) {
+			if (l.maxPerCpu !== null && !(typeof l.maxPerCpu === "number" && Number.isFinite(l.maxPerCpu) && l.maxPerCpu > 0)) return { error: "load.maxPerCpu 要是大於 0 的數字（每顆 CPU 的負載），或 null（不等）" };
+			out.maxPerCpu = l.maxPerCpu as number | null;
+		}
+		if (l.maxWaitMinutes !== undefined) {
+			if (!positiveInt(l.maxWaitMinutes)) return { error: "load.maxWaitMinutes 要是正整數（分鐘）" };
+			out.maxWaitMinutes = l.maxWaitMinutes as number;
 		}
 	}
 	if (raw.gate !== undefined) {
@@ -662,6 +691,17 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 		else if (/^[1-9]\d*$/.test(idle)) out.idleMinutes = Number(idle);
 		else errors.push(`${ENV_VARS["watchdog.idleMinutes"]}=${idle} 不對：要是正整數（分鐘），或 none（不檢查）`);
 	}
+	const perCpu = get(ENV_VARS["load.maxPerCpu"]);
+	if (perCpu !== undefined) {
+		if (perCpu === "none") out.maxPerCpu = null;
+		else if (/^\d+(\.\d+)?$/.test(perCpu) && Number(perCpu) > 0) out.maxPerCpu = Number(perCpu);
+		else errors.push(`${ENV_VARS["load.maxPerCpu"]}=${perCpu} 不對：要是大於 0 的數字，或 none（不等）`);
+	}
+	const loadWait = get(ENV_VARS["load.maxWaitMinutes"]);
+	if (loadWait !== undefined) {
+		if (/^[1-9]\d*$/.test(loadWait)) out.maxWaitMinutes = Number(loadWait);
+		else errors.push(`${ENV_VARS["load.maxWaitMinutes"]}=${loadWait} 不對：要是正整數（分鐘）`);
+	}
 	const reuse = get(ENV_VARS["gate.reuseMinutes"]);
 	if (reuse !== undefined) {
 		if (reuse === "none") out.reuseMinutes = null;
@@ -763,6 +803,8 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.stallMinutes !== undefined) c.watchdog.stallMinutes = p.stallMinutes;
 	if (p.goneMinutes !== undefined) c.watchdog.goneMinutes = p.goneMinutes;
 	if (p.idleMinutes !== undefined) c.watchdog.idleMinutes = p.idleMinutes;
+	if (p.maxPerCpu !== undefined) c.load.maxPerCpu = p.maxPerCpu;
+	if (p.maxWaitMinutes !== undefined) c.load.maxWaitMinutes = p.maxWaitMinutes;
 	if (p.reuseMinutes !== undefined) c.gate.reuseMinutes = p.reuseMinutes;
 	if (p.compactAtTokens !== undefined) c.owner.compactAtTokens = p.compactAtTokens;
 	if (p.maxActive !== undefined) c.owner.maxActive = p.maxActive;
