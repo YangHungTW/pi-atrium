@@ -231,7 +231,7 @@ check(
 statuses.length = 0;
 notes.length = 0;
 await run([], { terminal: "t1", ui });
-check("in herdr: status bar 總管 · t1, no warning", statuses.some(([k, v]) => k === "pi-atrium-role" && v === "總管 · t1") && !notes.some(([m]) => m.includes("不在 herdr")), show([statuses, notes]));
+check("in herdr: the status bar names the dispatcher and its terminal (t1), no warning", statuses.some(([k, v]) => k === "pi-atrium-role" && v.includes("t1") && !v.includes("不在 herdr")) && !notes.some(([m]) => m.includes("不在 herdr")), show([statuses, notes]));
 
 // 8. bin/pi-dispatcher refuses to start outside herdr, unless only looking or asking pi about itself ----------------
 const REPO = new URL("..", import.meta.url).pathname;

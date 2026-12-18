@@ -10,7 +10,6 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 import { execReady } from "./exec-ready.mjs";
-import { hcSent } from "./hc-sent.mjs";
 import { INTRUDERS, intruderCalls, intruders } from "./intruders.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
@@ -691,18 +690,20 @@ const ob = await run("owner", SHOP, [
 	call("req_update", { id: ID, status: "implementing", note: "派回 worker" }),
 	call("board", {}),
 ], { env: { HC_TERMINAL_ID: "t2" } }); // not the dispatcher's address (t1): a report to oneself is not sent
-const hcAll = await hcSent(`${HOME}/.pi/ledger`, HCLOG, "派回 worker");
-const wtLine = `worktree：${WT}（req/${ID}）`;
-const planningLine = hcAll.split("\n").find((l) => l.includes("還沒開工")) ?? "";
+const wtLine = `worktree：${WT}（feat/${ID}）`;
+// progress (planning, implementing) is kept for the dispatcher, not sent (lib/progress.ts)
+const progress = (() => { try { return readFileSync(`${HOME}/.pi/atrium-state/progress.jsonl`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text); } catch { return []; } })();
+const planningLine = progress.find((l) => l.includes("還沒開工")) ?? "";
+const backLine = progress.find((l) => l.includes("派回 worker")) ?? "";
 check(
-	"board: worktree path and req/<id> branch once there is one, the branch before",
-	ob.results[2]?.text.includes(wtLine) && ob.results[2].text.includes(`分支：req/${NEW_ID}`),
+	"board: worktree path and branch once there is one, the branch before",
+	ob.results[2]?.text.includes(wtLine) && ob.results[2].text.includes(`分支：feat/${NEW_ID}`),
 	ob.results[2]?.text,
 );
 check(
 	"owner's report to the dispatcher: with the worktree and branch when there is one, unchanged before",
-	hcAll.includes("派回 worker") && hcAll.includes(wtLine) && planningLine.includes("規劃中") && !planningLine.includes("worktree："),
-	hcAll,
+	backLine.includes(wtLine) && planningLine.includes("規劃中") && !planningLine.includes("worktree："),
+	show(progress),
 );
 
 process.exit(failures ? 1 : 0);
