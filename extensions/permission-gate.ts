@@ -49,6 +49,7 @@ import { blockAgentPush } from "./lib/engine-git.ts";
 import { allowApproved, allowMatches, GLOBAL_NEVER_ALLOWED, globalAllowKey, NEVER_ALLOWED, recordAllowApproval } from "./lib/allowlist.ts";
 import { bashWritesMain, HOOK_BYPASS, inMainCheckout, mainScope } from "./lib/main-checkout.ts";
 import { askPermission } from "./lib/permission-ask.ts";
+import { awayHint } from "./lib/away.ts";
 import { loadProject } from "./lib/project.ts";
 import { ENV_LISTING_REASON, envListing, routineReason, worktreeContext } from "./lib/routine.ts";
 import { BASH_RULES, type BashRule, flowStoreDir, isSecretPath } from "./lib/rules.ts";
@@ -255,7 +256,7 @@ export default function permissionGate(pi: ExtensionAPI) {
 			if (await passesWithoutAsking(pi, ctx, hits, command)) return undefined;
 			const hit = hits[0]!;
 			const ok = await ask(ctx, hit.label, command, hit.id, matched(hit.pattern, command));
-			return ok ? undefined : { block: true, reason: `使用者未核准：${hit.label}。請換個做法，或請使用者自己執行。` };
+			return ok ? undefined : { block: true, reason: `使用者未核准：${hit.label}。請換個做法，或請使用者自己執行。${awayHint()}` };
 		}
 
 		// read / grep / find / ls on secrets
@@ -270,7 +271,7 @@ export default function permissionGate(pi: ExtensionAPI) {
 			}
 			if (isSecretPath(target)) {
 				const ok = await ask(ctx, "讀取機密檔", target, "secrets-read");
-				return ok ? undefined : { block: true, reason: `使用者未核准讀取機密檔：${target}。需要的值請向使用者詢問，不要自己讀。` };
+				return ok ? undefined : { block: true, reason: `使用者未核准讀取機密檔：${target}。需要的值請向使用者詢問，不要自己讀。${awayHint()}` };
 			}
 			return undefined;
 		}
@@ -313,13 +314,13 @@ export default function permissionGate(pi: ExtensionAPI) {
 			}
 			if (isSecretPath(target)) {
 				const ok = await ask(ctx, "修改機密檔", target, "secrets-file");
-				return ok ? undefined : { block: true, reason: `使用者未核准修改機密檔：${target}` };
+				return ok ? undefined : { block: true, reason: `使用者未核准修改機密檔：${target}${awayHint()}` };
 			}
 			const tmp = process.env.TMPDIR ?? "/tmp";
 			if (!isWithin(target, ctx.cwd) && !isWithin(target, tmp) && !isWithin(target, "/tmp")) {
 				if (await writeAllowed(ctx, target)) return undefined;
 				const ok = await ask(ctx, "寫到目前專案以外的位置", target, "outside-cwd");
-				return ok ? undefined : { block: true, reason: `使用者未核准寫到專案外：${target}` };
+				return ok ? undefined : { block: true, reason: `使用者未核准寫到專案外：${target}${awayHint()}` };
 			}
 		}
 		return undefined;

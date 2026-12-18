@@ -62,6 +62,8 @@ import {
 	worktreeNote,
 	writeReq,
 } from "./lib/board-store.ts";
+import { awayState, noAskWhy } from "./lib/away.ts";
+import { reapDead } from "./lib/procs.ts";
 import { blockFor, REASON_HELP, releaseWaiters } from "./lib/blocked.ts";
 import { config, engineMode } from "./lib/config.ts";
 import { checkoutOf, discoverProjects, installMainGuard, projectKeyOf } from "./lib/main-checkout.ts";
@@ -75,7 +77,7 @@ import { defaultBranch, newBranchProblem, renameProblem } from "./lib/branch-nam
 import { planHashes, rememberPlanCommands, runFullGate, runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, hcSend, reportToDispatcher } from "./lib/herdr.ts";
 import { progressOnly } from "./lib/progress.ts";
-import { type OutboxEntry, outboxMessage, redeliverToOwners, takeOutbox } from "./lib/outbox.ts";
+import { keepOutbox, type OutboxEntry, outboxMessage, redeliverToOwners, takeOutbox } from "./lib/outbox.ts";
 import { endIdleOfClosed, sweepFinished } from "./lib/sweep.ts";
 import { asksOf, budgetNote, interruptBudget, readFlow } from "./lib/friction.ts";
 import { watchOnce } from "./lib/watchdog.ts";
@@ -193,7 +195,7 @@ export default function board(pi: ExtensionAPI) {
 			if (!asked.ok) {
 				appendLedger({ ...forceLog, decision });
 				if (asked.shown) return "使用者沒有同意改寫已推的歷史，沒有推。可以改用 merge 更新分支。";
-				return asked.ended ? "改寫歷史的確認被撤回或取消，沒有推。" : "沒有互動介面，無法請使用者同意改寫已推的歷史，沒有推。";
+				return asked.ended ? "改寫歷史的確認被撤回或取消，沒有推。" : `${noAskWhy()}，無法請使用者同意改寫已推的歷史，沒有推。`;
 			}
 		}
 		const moved = await movedSince(r.worktree!, commit);
@@ -315,12 +317,18 @@ export default function board(pi: ExtensionAPI) {
 			if (asking) pi.sendMessage({ customType: "atrium-permission", content: asking, display: true }, { triggerTurn: true, deliverAs: "followUp" });
 			// the dispatcher's own reports now (taken, they are nowhere else); those meant for a project's owner go to
 			// owner-<project> again first, kept in a file meanwhile (lib/outbox.ts), and what still fails comes here
-			const taken = takeOutbox();
 			const ownerOnes = (e: OutboxEntry) => !!(e.project && e.req);
+			// away mode (lib/away.ts): what is for the person waits in the outbox until /away off; owners still get theirs
+			const all = takeOutbox();
+			const held = awayState() ? all.filter((e) => !ownerOnes(e)) : [];
+			keepOutbox(held);
+			const taken = all.filter((e) => !held.includes(e));
 			const giveKept = (kept: string) => kept && pi.sendMessage({ customType: "atrium-outbox", content: kept, display: true }, { triggerTurn: true, deliverAs: "followUp" });
 			giveKept(outboxMessage(taken.filter((e) => !ownerOnes(e))));
 			giveKept(outboxMessage(await redeliverToOwners(taken.filter(ownerOnes), exec)));
 			// PRs merged on the platform finish their merge wait (lib/merge-watch.ts) before the board is looked at
+			// what an agent that is no longer running left behind (a dev server, a watcher) is ended (lib/procs.ts)
+			if (process.env.PI_ATRIUM_REAP !== "0") reapDead();
 			const merged = await watchMerges(listReqs(), { exec, flowOf: mergeFlowOf, prState: (dir, provider, url) => prState(dir, provider as ProviderSetting | undefined, url, undefined) });
 			if (merged) pi.sendMessage({ customType: "atrium-merge", content: merged, display: true }, { triggerTurn: true, deliverAs: "followUp" });
 			const found = await watchOnce(listReqs(), exec, config().watchdog);
@@ -944,7 +952,7 @@ export default function board(pi: ExtensionAPI) {
 			const upd = existing ? { update: true } : {};
 			if (auto) autoApproved({ type: "pr-approval", project: r.project, id: r.id, env: env.name, plan: r.plan!.at, ...upd }, POLICY.autoStagingPr);
 			else {
-				if (!asked.shown) return text(`沒有互動介面，無法請使用者核准 push ${existing ? "更新" : "與開"} PR。`);
+				if (!asked.shown) return text(`${noAskWhy()}，無法請使用者核准 push ${existing ? "更新" : "與開"} PR。`);
 				appendLedger({ type: "pr-approval", project: r.project, id: r.id, env: env.name, decision: asked.ok ? "approved" : "denied", ...upd });
 				if (!asked.ok) return text(`使用者沒有核准${existing ? "更新" : "開"} PR。`);
 			}
@@ -1020,7 +1028,7 @@ export default function board(pi: ExtensionAPI) {
 			);
 			const twice = asked.policy === undefined;
 			if (twice) {
-				if (!asked.shown) return text("沒有互動介面，無法請使用者確認。");
+				if (!asked.shown) return text(`${noAskWhy()}，無法請使用者確認。`);
 				appendLedger({ type: "verify", project: r.project, id: r.id, env: params.env, decision: asked.ok ? "approved" : "denied" });
 				if (!asked.ok) return text("使用者沒有確認。");
 			} else autoApproved({ type: "verify", project: r.project, id: r.id, env: params.env }, POLICY.singleConfirm);
@@ -1062,7 +1070,7 @@ export default function board(pi: ExtensionAPI) {
 			if (!isOpen(r)) return text(`這個需求已經${STATUS_LABEL[r.status]}。`);
 			const { title, detail } = killConfirm(r, params.reason);
 			const { ok, shown, ended } = await confirmReq(ctx, "kill", r, title, detail);
-			if (!shown && !ended) return text("沒有互動介面，無法請使用者確認。");
+			if (!shown && !ended) return text(`${noAskWhy()}，無法請使用者確認。`);
 			if (ended) return text(ended === "cancelled" ? "已取消，沒有殺掉。" : "這個確認已經撤回或回答來源不明，沒有殺掉。");
 			recordKillDecision(r, params.reason, ok);
 			if (!ok) return text("使用者沒有確認殺掉。");
@@ -1129,7 +1137,7 @@ export default function board(pi: ExtensionAPI) {
 				const risky = BASH_RULES.filter((rule) => rule.pattern.test(run)).map((rule) => rule.label);
 				if (risky.length) {
 					const { ok, shown } = await confirmReq(ctx, "run_hook", r, `流程要執行有風險的指令`, `${r.project} / ${r.id}\n$ ${run}\n\n${risky.map((x) => `⚠ ${x}`).join("\n")}`);
-					if (!shown) return text(`關卡指令有風險（${risky.join("、")}），需要使用者核准，但沒有互動介面。`);
+					if (!shown) return text(`關卡指令有風險（${risky.join("、")}），需要使用者核准，但${noAskWhy()}。`);
 					appendLedger({ type: "hook-approval", project: r.project, id: r.id, stage: stage.id, decision: ok ? "approved" : "denied" });
 					if (!ok) return text("使用者沒有核准這個指令。請問使用者要怎麼處理，不要換個方式再試。");
 				}
@@ -1259,7 +1267,7 @@ export default function board(pi: ExtensionAPI) {
 			// twice: the person pressed the dialog (also when the policy could not be recorded and they were asked)
 			const twice = asked.policy === undefined;
 			if (twice) {
-				if (!asked.shown) return text(`沒有互動介面，無法請使用者確認。${what ? `${what}跟計畫回報時不同，要使用者重新看過。` : ""}`);
+				if (!asked.shown) return text(`${noAskWhy()}，無法請使用者確認。${what ? `${what}跟計畫回報時不同，要使用者重新看過。` : ""}`);
 				appendLedger({ type: "stage-approval", project: r.project, id: r.id, stage: stageId, decision: asked.ok ? "approved" : "denied", ...(changed.length ? { changedSinceReview: changed } : {}) });
 				if (!asked.ok) return text("使用者沒有核准。");
 			} else autoApproved({ type: "stage-approval", project: r.project, id: r.id, stage: stageId }, POLICY.singleConfirm);

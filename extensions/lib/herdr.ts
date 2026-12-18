@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { appendLedger, getRole, ownerOf, STATE_DIR } from "./common.ts";
+import { awayNow } from "./away.ts";
 import { engineMode } from "./config.ts";
 import { queueReport } from "./outbox.ts";
 import { noteProgress } from "./progress.ts";
@@ -99,6 +100,9 @@ export function reportToDispatcher(pi: ExtensionAPI, text: string, o: { quiet?: 
 	return reportToDispatcherWith((cmd, args, opts) => pi.exec(cmd, args, opts), text, undefined, o);
 }
 
+/** What a report kept for an absent person answers its caller. */
+export const AWAY_NOTE = "（使用者現在不在：回報已存起來，他回來時會一起看到。不用等他，繼續做不需要他的部分）";
+
 /** What a quiet report answers its caller: the agent must not think the person was told. */
 export const QUIET_NOTE = "（只是進度：已記在看板，沒有另外通知總管和使用者；總管下次對話時會看到）";
 
@@ -121,6 +125,11 @@ export function reportToDispatcherWith(exec: Exec, text: string, to = dispatcher
 		return "（總管目前沒有在 herdr 裡執行：回報先存起來，總管下次啟動時會收到）";
 	}
 	if (to === process.env.HC_TERMINAL_ID) return "";
+	// away mode (lib/away.ts): the dispatcher is not woken for someone who is not there; given as one list on /away off
+	if (keep && awayNow()) {
+		queueReport({ to, text, why: "away" });
+		return AWAY_NOTE;
+	}
 	const failed = () => {
 		if (keep) queueReport({ to, text, why: "send-failed" });
 	};

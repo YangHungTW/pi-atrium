@@ -47,7 +47,8 @@ import type { FlowStore } from "../../packages/provenflow/src/store.ts";
 import type { Actor, Ask, Command, ConfirmKind, FlowState, Subject } from "../../packages/provenflow/src/types.ts";
 import { ASK_DIALOG, alive, askOwnersDir, sourcesSinceFile } from "./ask-view.ts";
 import { awaitingNow } from "./board-store.ts";
-import { appendLedger, clock, STATE_DIR } from "./common.ts";
+import { appendLedger, clock, getRole, STATE_DIR } from "./common.ts";
+import { awayNow, deferAsk } from "./away.ts";
 import { appendEvents } from "./events.ts";
 import { config, engineMode } from "./config.ts";
 import { decided as engineDecided } from "./engine-decisions.ts";
@@ -99,7 +100,7 @@ export const POLL_MS = 500;
 export { ASK_DIALOG, askOwnersDir, ENGINE_DECISION } from "./ask-view.ts";
 
 /**
- * shown: false when there is no UI; the ask then stays open. askId: the ask in the flow store,
+ * shown: false when there is no UI, or the person is away (lib/away.ts); the ask then stays open. askId: the ask in the flow store,
  * undefined when it could not be recorded.
  */
 export interface ConfirmViaResult {
@@ -118,6 +119,12 @@ type ConfirmCtx = { hasUI: boolean; ui: Pick<ExtensionContext["ui"], "confirm">;
 
 /** For a caller with no pi ctx at all: like a session without a UI, the ask is recorded and waits. */
 export const NO_UI: ConfirmCtx = { hasUI: false, ui: { confirm: async () => false } };
+
+/** This session's display name (agent-names.ts setSelfLabel; read here directly, as lib/outbox.ts does). */
+const selfLabel = (): string | undefined => {
+	const name = (globalThis as { [k: symbol]: unknown })[Symbol.for("pi-atrium.selfLabel")];
+	return typeof name === "string" && name ? name : undefined;
+};
 
 /** A new FileStore each time: it reads where the data directory is now (the constructor touches no file). */
 const storeOf = (o?: { store?: FlowStore }) => o?.store ?? new FileStore();
@@ -147,6 +154,11 @@ export async function confirmVia(ctx: ConfirmCtx, title: string, detail: string,
 		}
 	}
 	if (!ctx.hasUI) return { ok: false, shown: false, ...(askId ? { askId } : {}) };
+	// away mode (lib/away.ts): as with no UI, nothing is shown and the ask stays open for the person's return
+	if (awayNow()) {
+		deferAsk({ who: selfLabel() ?? getRole(), ...(process.env.HC_TERMINAL_ID ? { terminal: process.env.HC_TERMINAL_ID } : {}), kind, ...(opts.subject?.project ? { project: opts.subject.project } : {}), ...(opts.subject?.req ? { req: opts.subject.req } : {}), title: opts.stored?.title ?? title, detail: opts.stored?.detail ?? detail });
+		return { ok: false, shown: false, ...(askId ? { askId } : {}) };
+	}
 
 	if (askId && opts.owned) own(askId);
 	let ok: boolean;

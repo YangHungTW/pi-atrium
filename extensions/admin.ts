@@ -32,6 +32,7 @@ import { dirname, join, relative } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, expandHome, getRole, IMPOSSIBLE_FILE, isWithin, LEDGER_DIR, MEMORY_ROOT, PLUGINS_DIR, STATE_DIR, TASKS_ROOT } from "./lib/common.ts";
 import { adminEnabled, config, configFile, engineAuthDir } from "./lib/config.ts";
+import { awayHint, awayNow, deferAsk } from "./lib/away.ts";
 import { bashTouchesMain, HOOK_BYPASS, inMainCheckout, mainScope } from "./lib/main-checkout.ts";
 import { BASH_RULES, flowStoreDir, isSecretPath } from "./lib/rules.ts";
 
@@ -143,6 +144,11 @@ async function approve(ctx: ExtensionContext, title: string, body: string, kind:
 		appendLedger({ type: "admin", kind, decision: "blocked-no-ui", detail: detail.slice(0, 300) });
 		return false;
 	}
+	// away mode (lib/away.ts): nobody to approve, kept for the person's return
+	if (awayNow()) {
+		deferAsk({ who: "admin", ...(process.env.HC_TERMINAL_ID ? { terminal: process.env.HC_TERMINAL_ID } : {}), kind: "admin", rule: kind, cwd: ctx.cwd, title, detail: body });
+		return false;
+	}
 	const ok = await ctx.ui.confirm(title, body, { blockedKind: "permission" });
 	appendLedger({ type: "admin", kind, decision: ok ? "approved" : "denied", detail: detail.slice(0, 300) });
 	return ok;
@@ -224,7 +230,7 @@ export default function admin(pi: ExtensionAPI) {
 				"bash",
 				command,
 			);
-			return ok ? undefined : { block: true, reason: "使用者沒有核准這個指令。請問使用者要怎麼調整，不要換個方式再試。" };
+			return ok ? undefined : { block: true, reason: `使用者沒有核准這個指令。請問使用者要怎麼調整，不要換個方式再試。${awayHint()}` };
 		}
 
 		// any other tool: pi-atrium's own tools are limited by roles.ts; everything else asks

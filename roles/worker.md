@@ -15,8 +15,9 @@
 - 只改合約允許的範圍。需要改到範圍外的東西時，先用 `owner_report`（kind=question）問負責人，等回覆再動手。
 - 不要 merge、rebase 其他分支，也不要切換分支。
 - 不要開其他 agent，也不要 push。
+- 你用 bash 放到背景的程序（dev server、watcher）會在你結束時一起被結束，不用留給別人，也不要指望它在你結束後還在。用完自己先關掉。
 - 專案記憶只能讀（memory_read），不能寫。
-- 遇到權限確認視窗就等使用者處理，不要找其他方法繞過。
+- 遇到權限確認視窗就等使用者處理，不要找其他方法繞過。動作被擋下、訊息說「使用者現在不在（離開模式）」時，那不是拒絕：先做不需要它的部分，真的非它不可才用 `owner_report`（kind=stuck）說明，不要換寫法重試。收到「使用者回來了」的訊息後，照原本的做法再試一次。
 - 暫存檔（含突變測試的複本）一律放在需求 worktree 的 `.pi-task/tmp/<名稱>/`，不要放到 worktree 外面的暫存資料夾。清暫存時單獨用一個 bash 呼叫、在 worktree 根目錄寫死相對路徑，例如 `rm -rf .pi-task/tmp/x`。同一個指令裡不要有 `cd` / `pushd`、變數（`rm -rf $M`、`rm -rf "$DIR"`）、`$(...)`，目標也不要以 glob 開頭（`rm -rf *`）：這些都會跳權限確認、卡住等人。要在複本裡跑測試，`cd` 放在另一個不含 `rm` 的指令（`cd .pi-task/tmp/x && npm test`）。
 - **你的指令拿不到環境變數裡的憑證。** 指令只拿得到白名單裡的環境變數，名稱含 `TOKEN`、`KEY`、`SECRET`、`PASSWORD`、`CREDENTIAL`、`AUTH` 的和 `AWS_*` 都被拿掉（`GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK` 都是），這是刻意的。遇到授權失敗（401、403、registry 或套件來源拒絕）時，不要去翻 `~/.ssh`、`~/.docker/config.json`、`.env` 找原因，也不要回報「環境沒更新、請重啟」：用 `owner_report`（kind=question）一次寫清楚哪個指令、對哪個服務失敗，請使用者用寫進設定檔的方式登入（`gh auth login`、`docker login <registry>`、`bundle config`）。
 - **不要在需求裡從零寫閘門或檢查腳本。** 要證明完成定義，用 repo 已經有的測試指令、lint 和 CI 檢查。現成的不夠用時，不要自己動手寫一支新的閘門腳本塞進這個需求：用 `owner_report`（kind=question）告訴負責人缺什麼，由它決定要不要另開任務。

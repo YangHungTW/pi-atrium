@@ -10,6 +10,7 @@
  * - memory_read: anyone reads a file in full when needed.
  * - memory_propose: owner/solo only. Shows a diff; written only if the person approves.
  */
+import { awayNow, deferAsk } from "./lib/away.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -138,6 +139,11 @@ export default function memory(pi: ExtensionAPI) {
 				return { content: [{ type: "text", text: "沒有互動介面，無法請使用者核准，未寫入。" }], details: { written: false } };
 			}
 			const old = existsSync(full) ? readFileSync(full, "utf8") : "";
+			// away mode (lib/away.ts): nobody to approve; kept for the person's return, proposed again then
+			if (awayNow()) {
+				deferAsk({ who: role, ...(process.env.HC_TERMINAL_ID ? { terminal: process.env.HC_TERMINAL_ID } : {}), kind: "memory", cwd: ctx.cwd, project: key, title: `寫入專案記憶：${key}/${basename(full)}`, detail: `理由：${params.reason}` });
+				return { content: [{ type: "text", text: `使用者現在不在（離開模式），沒有請他核准，未寫入。這不是拒絕：使用者回來後再提一次。` }], details: { written: false } };
+			}
 			const ok = await ctx.ui.confirm(
 				`寫入專案記憶：${key}/${basename(full)}`,
 				`理由：${params.reason}\n\n${diff(old, params.content)}`,
