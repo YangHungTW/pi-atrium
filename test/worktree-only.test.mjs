@@ -120,7 +120,7 @@ check(
 	!o0.active.includes("bash") &&
 		!o0.active.includes("edit") &&
 		["read", "grep", "find", "ls", "write", "worker_start", "reviewer_start", "req_worktree", "agent_send"].every((t) => o0.active.includes(t)) &&
-		show(o0.params.worker_start) === show(["id", "brief", "tier"]) &&
+		show(o0.params.worker_start) === show(["id", "brief", "tier", "skipPreflight"]) &&
 		show(o0.params.reviewer_start) === show(["id", "brief", "force"]),
 	`${o0.active} ${show(o0.params.worker_start)}`,
 );
@@ -418,6 +418,63 @@ check(
 check("… one that was already under way (blocked, back to planning) is never held back", !m.results[7]?.text.includes("上限是") && webReq("max-2") === "planning", show(m.results[7]));
 const unlimited = await run("owner", WEB, [call("req_update", { id: "max-4", status: "planning", title: "四", note: "n" })], { env: { PI_ATRIUM_MAX_ACTIVE: "none" } });
 check("… none: no limit", !unlimited.results[0]?.text.includes("上限是") && webReq("max-4") === "planning", show(unlimited.results));
+
+// 5d. preflight: before the first worker, the project's preflight commands and its gate run in the untouched worktree;
+// a failure starts no worker and lists every failure; fixed, the worker starts; waived, it starts and the person is told
+const PRE = "max-4";
+const webSettings = `${WEB}/.pi-task/project.json`;
+const webBefore = existsSync(webSettings) ? readFileSync(webSettings, "utf8") : undefined;
+const preCmds = ["test -f READY.flag", `echo creds-expired; exit 7`];
+const gateCmds = ["test -f Gatefile", "true"];
+mkdirSync(`${WEB}/.pi-task`, { recursive: true });
+writeFileSync(webSettings, JSON.stringify({ ...(webBefore ? JSON.parse(webBefore) : {}), gate: { commands: gateCmds }, preflight: preCmds }));
+// the person approved these commands before (lib/gate-core.ts keeps them one by one)
+mkdirSync(`${HOME}/.pi/atrium-state`, { recursive: true });
+writeFileSync(`${HOME}/.pi/atrium-state/gate-approved-commands.json`, JSON.stringify({ [webSettings]: gateCmds, [`${webSettings}#preflight`]: [...preCmds, "true"] }));
+const preRuns = () => log(HCLOG).split("\n").filter((l) => l.startsWith(`hc run --bg --name w-${PRE} `)).length;
+const preReq = () => JSON.parse(readFileSync(`${HOME}/.pi/board/web/${PRE}.json`, "utf8"));
+const pf1 = await run("owner", WEB, [
+	call("req_define", { id: PRE, goal: "四", guardrails: [], done: ["四"], checks: ["test -f four.rb"], constraints: [] }),
+	call("req_worktree", { id: PRE }),
+	call("worker_start", { id: PRE }),
+]);
+const said = pf1.results[2]?.text ?? "";
+check(
+	"preflight fails: no worker started; every failure listed at once (both preflight commands and the gate's), the passing gate command still ran",
+	preRuns() === 0 && said.includes("沒有啟動 worker") && said.includes("4 條指令有 3 條失敗") && said.includes("test -f READY.flag") && said.includes("creds-expired") && said.includes("exit 7") && said.includes("test -f Gatefile") && said.includes("$ true"),
+	said,
+);
+check("preflight fails: told to report all of it in one blocked update, and how the person may waive it", said.includes("一次列出上面全部失敗的項目") && said.includes("skipPreflight"), said);
+check("preflight fails: says a token in the environment does not reach an agent's commands, log in through the tool's own settings", said.includes("拿不到環境變數裡的 token") && said.includes("不要請使用者改 shell 設定檔或重啟 worker") && said.includes("docker login"), said);
+check("preflight fails: recorded on the requirement and in the ledger; the requirement's own check was not run", preReq().preflight?.pass === false && preReq().preflight.failed.length === 3 && ledger().some((e) => e.type === "preflight" && e.pass === false && e.ran === 4) && !said.includes("four.rb"), show(preReq().preflight));
+const pf2 = await run("owner", WEB, [call("worker_start", { id: PRE })]);
+check("preflight still failing: run again, still no worker", preRuns() === 0 && pf2.results[0]?.text.includes("沒有啟動 worker"), show(pf2.results));
+const pf3 = await run("owner", WEB, [call("worker_start", { id: PRE, skipPreflight: "使用者說閘門壞了先做" })]);
+check(
+	"preflight waived on the person's word: the worker starts, the waiver is recorded and the person is told what was skipped",
+	preRuns() === 1 && preReq().preflight?.waived === "使用者說閘門壞了先做" && ledger().some((e) => e.type === "preflight-waived" && e.id === PRE) && (log(HCLOG).includes("開工前檢查沒過，負責人說明你同意照樣開工") || log(`${HOME}/.pi/atrium-state/outbox.jsonl`).includes("開工前檢查沒過，負責人說明你同意照樣開工")),
+	show(pf3.results),
+);
+// fixed: a new requirement passes, the worker starts, and the preflight is not run again for it
+writeFileSync(webSettings, JSON.stringify({ ...(webBefore ? JSON.parse(webBefore) : {}), gate: { commands: ["true"] }, preflight: ["true"] }));
+const PRE2 = "max-3";
+const before2 = ledger().filter((e) => e.type === "preflight").length;
+const pf4 = await run("owner", WEB, [
+	call("req_update", { id: PRE2, status: "planning", note: "n" }),
+	call("req_define", { id: PRE2, goal: "三", guardrails: [], done: ["三"], checks: [], constraints: [] }),
+	call("req_worktree", { id: PRE2 }),
+	call("worker_start", { id: PRE2 }),
+	call("worker_start", { id: PRE2, brief: "再一次" }),
+]);
+check(
+	"preflight passes: the worker starts; a second worker_start does not run it again",
+	log(HCLOG).split("\n").filter((l) => l.startsWith(`hc run --bg --name w-${PRE2} `)).length >= 1 && JSON.parse(readFileSync(`${HOME}/.pi/board/web/${PRE2}.json`, "utf8")).preflight?.pass === true && ledger().filter((e) => e.type === "preflight").length === before2 + 1,
+	show(pf4.results),
+);
+const pf5 = await run("owner", WEB, [call("req_update", { id: "max-2", status: "planning", note: "n" }), call("req_worktree", { id: "max-2" }), call("worker_start", { id: "max-2" })], { env: { PI_ATRIUM_PREFLIGHT: "false" } });
+check("owner.preflight false: nothing is run", !pf5.results[2]?.text.includes("開工前檢查") && ledger().filter((e) => e.type === "preflight").length === before2 + 1, show(pf5.results));
+if (webBefore === undefined) rmSync(webSettings, { force: true });
+else writeFileSync(webSettings, webBefore);
 
 // 6. engine mode: the worktree made outside the sandbox is taken, not made again ---------------------------
 const EID = "20261211-engine";

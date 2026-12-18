@@ -25,6 +25,8 @@
  *       "interruptBudget": 3,        how often a small change may ask the person (permission and approval dialogs) before
  *                                    open_pr tells the owner to explain; null: no budget
  *       "simpleChangeLines": 200,    a change below this many lines (as the PR limit counts) is small; null: none is
+ *       "preflight": true,           before a requirement's first worker starts, run the project's preflight commands and
+ *                                    its gate in the untouched worktree; a failure starts no worker (lib/gate-core.ts)
  *       "maxActive": 3               requirements one project works on at once (planning to verifying); req_update refuses
  *                                    to start another and says to queue it; null: no limit
  *     },
@@ -115,6 +117,8 @@ export interface AtriumConfig {
 		compactAtTokens: number | null;
 		/** Requirements of one project in planning, plan_review, implementing or verifying at once. null: no limit. */
 		maxActive: number | null;
+		/** Run the preflight before a requirement's first worker starts (lib/gate-core.ts runPreflight). */
+		preflight: boolean;
 		/** How often a small change may interrupt the person before the owner must explain (lib/friction.ts). null: no budget. */
 		interruptBudget: number | null;
 		/** A change below this many lines is small. null: none is. */
@@ -196,6 +200,7 @@ export const ENV_VARS = {
 	"gate.reuseMinutes": "PI_ATRIUM_GATE_REUSE_MINUTES",
 	"owner.compactAtTokens": "PI_ATRIUM_OWNER_COMPACT_TOKENS",
 	"owner.maxActive": "PI_ATRIUM_MAX_ACTIVE",
+	"owner.preflight": "PI_ATRIUM_PREFLIGHT",
 	"owner.interruptBudget": "PI_ATRIUM_INTERRUPT_BUDGET",
 	"owner.simpleChangeLines": "PI_ATRIUM_SIMPLE_CHANGE_LINES",
 	"dispatcher.compactAtTokens": "PI_ATRIUM_DISPATCHER_COMPACT_TOKENS",
@@ -280,7 +285,7 @@ export function defaults(env: Env = process.env): AtriumConfig {
 		herdr: { layout: null, worktreeSpace: "click" },
 		watchdog: { stallMinutes: 120, goneMinutes: 10 },
 		gate: { reuseMinutes: 60 },
-		owner: { compactAtTokens: 80_000, maxActive: 3, interruptBudget: 3, simpleChangeLines: 200 },
+		owner: { compactAtTokens: 80_000, maxActive: 3, preflight: true, interruptBudget: 3, simpleChangeLines: 200 },
 		dispatcher: { compactAtTokens: 60_000 },
 		review: { smallChangeLines: null },
 		confirm: { gateCmdsWithPlan: true, autoStagingPr: true, doubleConfirm: "prod" },
@@ -349,6 +354,7 @@ type Fields = {
 	maxActive?: number | null;
 	interruptBudget?: number | null;
 	simpleChangeLines?: number | null;
+	ownerPreflight?: boolean;
 	prMaxLines?: number;
 	prMaxFiles?: number;
 	prCountTests?: boolean;
@@ -369,7 +375,7 @@ const FIELDS: Record<string, readonly string[]> = {
 	herdr: ["layout", "worktreeSpace"],
 	watchdog: ["stallMinutes", "goneMinutes"],
 	gate: ["reuseMinutes"],
-	owner: ["compactAtTokens", "maxActive", "interruptBudget", "simpleChangeLines"],
+	owner: ["compactAtTokens", "maxActive", "preflight", "interruptBudget", "simpleChangeLines"],
 	dispatcher: ["compactAtTokens"],
 	review: ["smallChangeLines"],
 	confirm: ["gateCmdsWithPlan", "autoStagingPr", "doubleConfirm"],
@@ -491,6 +497,10 @@ function parseFile(raw: unknown): Fields | { error: string } {
 		if (o.maxActive !== undefined) {
 			if (o.maxActive !== null && !positiveInt(o.maxActive)) return { error: "owner.maxActive 要是正整數（同時進行的需求數），或 null（不限）" };
 			out.maxActive = o.maxActive as number | null;
+		}
+		if (o.preflight !== undefined) {
+			if (typeof o.preflight !== "boolean") return { error: "owner.preflight 要是 true 或 false" };
+			out.ownerPreflight = o.preflight;
 		}
 		for (const k of ["interruptBudget", "simpleChangeLines"] as const) {
 			if (o[k] === undefined) continue;
@@ -654,6 +664,11 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 		else if (/^[1-9]\d*$/.test(active)) out.maxActive = Number(active);
 		else errors.push(`${ENV_VARS["owner.maxActive"]}=${active} 不對：要是正整數（同時進行的需求數），或 none（不限）`);
 	}
+	const pre = get(ENV_VARS["owner.preflight"]);
+	if (pre !== undefined) {
+		if (pre === "true" || pre === "false") out.ownerPreflight = pre === "true";
+		else errors.push(`${ENV_VARS["owner.preflight"]}=${pre} 不對：要是 true 或 false`);
+	}
 	for (const k of ["interruptBudget", "simpleChangeLines"] as const) {
 		const name = ENV_VARS[`owner.${k}`];
 		const v = get(name);
@@ -734,6 +749,7 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.reuseMinutes !== undefined) c.gate.reuseMinutes = p.reuseMinutes;
 	if (p.compactAtTokens !== undefined) c.owner.compactAtTokens = p.compactAtTokens;
 	if (p.maxActive !== undefined) c.owner.maxActive = p.maxActive;
+	if (p.ownerPreflight !== undefined) c.owner.preflight = p.ownerPreflight;
 	if (p.interruptBudget !== undefined) c.owner.interruptBudget = p.interruptBudget;
 	if (p.simpleChangeLines !== undefined) c.owner.simpleChangeLines = p.simpleChangeLines;
 	if (p.dispatcherCompactAtTokens !== undefined) c.dispatcher.compactAtTokens = p.dispatcherCompactAtTokens;

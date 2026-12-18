@@ -28,6 +28,9 @@ import { checkoutOf } from "./lib/main-checkout.ts";
 import { testChangesIn, testNote, testsWeakened } from "./lib/test-changes.ts";
 import { changeSizeIn, reviewReason } from "./lib/review-policy.ts";
 import { config } from "./lib/config.ts";
+import { runPreflight } from "./lib/gate-core.ts";
+import { reportToDispatcher } from "./lib/herdr.ts";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Agent, endedText, finished, hcError, look, ownerHandoff, researchHandoff, sendOrStart, StartError, unreachable, worktreeHandoff } from "./lib/restart.ts";
 import { researchDir } from "./lib/research.ts";
 import { chooseTier, FAST_MAX_FAILS, type TierChoice, type WorkerTier, workerLauncher } from "./lib/worker-tier.ts";
@@ -138,7 +141,36 @@ export default function dispatchTools(pi: ExtensionAPI) {
 	});
 
 	/** Start (or, when it runs there already, message) the requirement's worker, reviewer or verifier in its worktree. */
-	async function startInWorktree(kind: "worker" | "reviewer" | "verifier", cwd: string, id: string, brief: string | undefined, asked?: WorkerTier, force?: boolean) {
+	/**
+	 * Before a requirement's first worker: the project's preflight and its gate in the untouched worktree
+	 * (lib/gate-core.ts runPreflight). Returns what to answer when no worker may start, undefined to go on. Once passed
+	 * or waived it is not run again; a requirement whose gate already ran (evidence) is past it.
+	 */
+	async function preflightStop(r: NonNullable<ReturnType<typeof readReq>>, ctx: ExtensionContext | undefined, signal: AbortSignal | undefined, waive: string | undefined): Promise<string | undefined> {
+		if (!config().owner.preflight || r.preflight?.pass || r.preflight?.waived || r.evidence || !r.worktree) return undefined;
+		const now = clock().toISOString();
+		if (waive?.trim()) {
+			const why = waive.trim();
+			writeReq({ ...readReq(r.project, r.id)!, preflight: { at: now, commit: r.preflight?.commit ?? "", pass: false, failed: r.preflight?.failed ?? [], waived: why } });
+			appendLedger({ type: "preflight-waived", project: r.project, id: r.id, why, failed: r.preflight?.failed ?? [] });
+			// the person sees what was skipped in their name
+			reportToDispatcher(pi, `[${r.project}] ${r.id}「${r.title}」：開工前檢查沒過，負責人說明你同意照樣開工：「${why}」。沒過的項目：${(r.preflight?.failed ?? []).join("、") || "（還沒跑）"}。不是你的決定的話，請告訴總管。`);
+			return undefined;
+		}
+		const res = await runPreflight(pi, r.worktree, ctx, signal, { key: `req:${r.project}/${r.id}`, plan: r.plan });
+		if (res.pass && res.ran === 0 && !res.report) return undefined; // the project has nothing to check
+		if (res.ran > 0) writeReq({ ...readReq(r.project, r.id)!, preflight: { at: now, commit: res.commit, pass: res.pass, failed: res.failed } });
+		if (res.pass) return undefined;
+		return (
+			`沒有啟動 worker。${res.report}\n\n` +
+			"這些是在還沒改任何程式的 worktree 上跑的，所以失敗的原因是環境（憑證、映像、服務）或閘門本身，不是這個需求。不要派 worker 去邊做邊繞。\n" +
+			"是憑證或授權的問題時：agent 的指令拿不到環境變數裡的 token（名稱含 TOKEN、KEY、SECRET、PASSWORD、CREDENTIAL、AUTH 的和 AWS_* 都會被拿掉），所以不要請使用者改 shell 設定檔或重啟 worker，請他們用寫進設定檔的方式登入（gh auth login、docker login <registry>、bundle config）。\n" +
+			"用 req_update（status=blocked，reason=decision）**一次列出上面全部失敗的項目**，每一項寫使用者需要做什麼（重新登入、補權限、決定閘門怎麼辦）。使用者處理好之後，再呼叫一次 worker_start，它會重跑這個檢查。\n" +
+			"使用者明確決定「沒過也照樣開工」時，worker_start 加 skipPreflight=<使用者的原話>：會記錄下來並告訴使用者。"
+		);
+	}
+
+	async function startInWorktree(kind: "worker" | "reviewer" | "verifier", cwd: string, id: string, brief: string | undefined, asked?: WorkerTier, force?: boolean, run?: { ctx?: ExtensionContext; signal?: AbortSignal; skipPreflight?: string }) {
 		const here = checkoutOf(cwd);
 		const main = here?.mainTop ?? here?.top ?? cwd;
 		const project = slug(basename(main));
@@ -160,6 +192,10 @@ export default function dispatchTools(pi: ExtensionAPI) {
 					`沒有啟動 reviewer：這個分支只改了 ${size!.lines} 行（${size!.files.length} 個檔案），沒有敏感路徑，測試也沒有被放寬，照設定（review.smallChangeLines=${limit}）由閘門和驗收員把關。你判斷還是需要 review 的話，用 force=true 再呼叫一次。`,
 				);
 			}
+		}
+		if (kind === "worker") {
+			const stop = await preflightStop(r, run?.ctx, run?.signal, run?.skipPreflight);
+			if (stop) return text(stop);
 		}
 		const reqMd = join(main, TASK_DIR, "req", id, "REQ.md");
 		const extra = brief?.trim() ? `\n\n${brief.trim()}` : "";
@@ -278,15 +314,16 @@ export default function dispatchTools(pi: ExtensionAPI) {
 		name: "worker_start",
 		label: "Worker start",
 		description:
-			"Start the requirement's worker in its worktree (the one req_worktree made and the board records; you do not give a folder), with the contract (REQ.md) as its task. When it already runs there, the brief is sent to it instead (to send it back to fix something). Create the worktree with req_worktree first. tier: fast (the cheap model) for mechanical work with a clear contract: docs, adding tests, small local changes; standard for the rest. Left out: the tier it last ran on (standard the first time). A fast worker goes back to standard after " +
+			"Start the requirement's worker in its worktree (the one req_worktree made and the board records; you do not give a folder), with the contract (REQ.md) as its task. Before the first start it runs the preflight in the untouched worktree (the project's preflight commands and its gate): when any fails no worker is started and every failure is listed, for you to report at once. When it already runs there, the brief is sent to it instead (to send it back to fix something). Create the worktree with req_worktree first. tier: fast (the cheap model) for mechanical work with a clear contract: docs, adding tests, small local changes; standard for the rest. Left out: the tier it last ran on (standard the first time). A fast worker goes back to standard after " +
 			`${FAST_MAX_FAILS} failed acceptance rounds in a row. A different tier than the running worker's ends it and starts it again on the other model (the worktree keeps its files and commits).`,
 		parameters: Type.Object({
 			id: Type.String({ description: "Requirement id" }),
 			brief: Type.Optional(Type.String({ description: "Anything to add to the contract, or what to fix when it runs already" })),
 			tier: Type.Optional(Type.Union([Type.Literal("fast"), Type.Literal("standard")], { description: "fast: the cheap model, for mechanical work; standard: the worker model" })),
+			skipPreflight: Type.Optional(Type.String({ description: "Only when the preflight failed and the person decided to start anyway: their words. Recorded and reported to them" })),
 		}),
-		async execute(_id, p, _signal, _onUpdate, ctx) {
-			return startInWorktree("worker", ctx.cwd, p.id, p.brief, p.tier);
+		async execute(_id, p, signal, _onUpdate, ctx) {
+			return startInWorktree("worker", ctx.cwd, p.id, p.brief, p.tier, undefined, { ctx, signal, skipPreflight: p.skipPreflight });
 		},
 	});
 

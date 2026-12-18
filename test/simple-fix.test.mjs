@@ -185,14 +185,27 @@ test("3. gate tools: no gate script built from nothing inside a requirement; exi
 	assert.match(worker, /不要一輪一輪拆開跑/);
 });
 
+test("credentials: the owner and the worker are told a token in the environment never reaches a command, and what to ask for", () => {
+	for (const f of ["owner", "worker"]) {
+		const md = readFileSync(new URL(`../roles/${f}.md`, import.meta.url), "utf8");
+		assert.match(md, /只拿得到白名單裡的環境變數/, f);
+		assert.match(md, /`GH_TOKEN`、`GITHUB_TOKEN`、`SSH_AUTH_SOCK`/, f);
+		assert.match(md, /docker login <registry>/, f);
+	}
+	const owner = readFileSync(new URL("../roles/owner.md", import.meta.url), "utf8");
+	assert.match(owner, /改 `~\/\.zshenv`、`atrium\.env` 或重啟 worker 都不會生效/);
+});
+
 test("4. preflight: before the worker starts, a smoke run of the gate and the project's list at once; any failure stops and is reported together", () => {
 	const owner = role("owner");
 	const at = owner.indexOf("開工前檢查（preflight）");
 	assert.ok(at > 0 && at < owner.indexOf("`worker_start`（id）派 worker"), "before the worker is started");
-	assert.match(owner, /還沒改過的 worktree 跑一次 `run_gate`/);
+	assert.match(owner, /第一次 `worker_start` 時，系統會先在還沒改過的 worktree 跑一次專案的開工前指令/);
 	assert.match(owner, /憑證是否有效、Docker 映像能不能建/);
+	assert.match(owner, /有任何一條沒過就\*\*不會啟動\*\*/);
 	assert.match(owner, /有任何一項失敗就先停/);
 	assert.match(owner, /一次列出所有/);
+	assert.match(owner, /skipPreflight=使用者的原話/);
 	assert.match(role("worker"), /用一個指令跑完整份清單、一次回報所有失敗的項目/);
 });
 

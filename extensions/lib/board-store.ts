@@ -48,6 +48,8 @@ export interface Requirement extends CoreRequirement {
 	plan?: PlanApproval;
 	/** The gate and check commands listed in the last plan report (confirm.gateCmdsWithPlan). */
 	planReview?: PlanReview;
+	/** The check before the first worker started (lib/gate-core.ts runPreflight): passed, failed, or waived on the person's word. */
+	preflight?: { at: string; commit: string; pass: boolean; failed: string[]; waived?: string };
 	/** The last acceptance report (verify_report, lib/acceptance.ts). */
 	acceptance?: Acceptance;
 	/** Failed acceptance rounds in a row (0 after a pass). */
