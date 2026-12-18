@@ -653,15 +653,28 @@ if [ "$SKIP_HERDR" = 0 ] && { [ -d "$HERDR_APP_DIR" ] || command -v herdr-app >/
   cp "$layout_src" "$layout_dest"
   cp "$layout_src" "$layout_mine"
   ok "layout：${layout_dest}"
-  mod_src="$ATRIUM_HOME/herdr-mods/atrium"
-  mod_dest="$HERDR_APP_DIR/mods/atrium"
-  mod_mine="$STATE_DIR/herdr-mod-installed/atrium"
+  mod_src="$ATRIUM_HOME/herdr-mods/pi-atrium"
+  mod_dest="$HERDR_APP_DIR/mods/pi-atrium"
+  mod_mine="$STATE_DIR/herdr-mod-installed/pi-atrium"
+  # Before 0.8 the mod was installed as mods/atrium, the name the atrium project's own mod has. That copy goes
+  # when it is still the one an older install put there (as its state folder kept it); anything else there
+  # (atrium's mod, or a copy you changed) is left alone. A .bak an older install made of yours comes back.
+  old_dest="$HERDR_APP_DIR/mods/atrium"
+  old_mine="$STATE_DIR/herdr-mod-installed/atrium"
+  if [ -d "$old_dest" ] && [ -d "$old_mine" ] && node "$same" same-mod "$old_dest" "$old_mine"; then
+    rm -rf "$old_dest" "$old_mine"
+    [ -d "$old_dest.bak" ] && mv "$old_dest.bak" "$old_dest"
+    ok "移除舊名稱的 mod：${old_dest}（現在叫 pi-atrium）"
+  elif [ -d "$old_mine" ]; then
+    rm -rf "$old_mine"
+    [ -d "$old_dest" ] && warn "${old_dest} 不是 pi-atrium 上次裝的那份，沒有動它（pi-atrium 的 mod 現在裝在 mods/pi-atrium）"
+  fi
   if [ -d "$mod_dest" ] && ! node "$same" same-mod "$mod_dest" "$mod_src" && ! node "$same" same-mod "$mod_dest" "$mod_mine"; then
     bak="$mod_dest.bak"
     if [ -e "$bak" ] && ! node "$same" same-mod "$mod_dest" "$bak"; then bak="$mod_dest.bak.$(date +%Y%m%d%H%M%S).$$"; fi
     rm -rf "$bak"
     cp -R "$mod_dest" "$bak"
-    warn "已備份你原本的 mods/atrium 為 $(basename "$bak")"
+    warn "已備份你原本的 mods/pi-atrium 為 $(basename "$bak")"
   fi
   mkdir -p "$mod_dest" "$mod_mine"
   for f in "$mod_src"/*; do

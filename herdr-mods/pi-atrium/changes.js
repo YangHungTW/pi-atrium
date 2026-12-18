@@ -77,22 +77,22 @@ function openDiff(v, file, cx) {
 	const mode = diffMode(layoutOptions().diff_open);
 	if (mode === "fullscreen") {
 		if (shared(OVERLAY_KEY)) return;
-		const id = openOverlay({ mod: "atrium", props: { part: "diff", fullscreen: true }, kind: "dialog", width: 0.94, height: 0.92 });
+		const id = openOverlay({ mod: "pi-atrium", props: { part: "diff", fullscreen: true }, kind: "dialog", width: 0.94, height: 0.92 });
 		setShared(OVERLAY_KEY, id);
 		return;
 	}
 	const tab = f?.tab;
 	const inTab = () => panes().filter((p) => p.tab === tab);
 	const zoom = () => {
-		const mine = inTab().find((p) => p.mod === "atrium");
+		const mine = inTab().find((p) => p.mod === "pi-atrium");
 		if (mine && !mine.zoomed) run("pane.zoom", { pane: mine.pane });
 	};
-	if (inTab().some((p) => p.mod === "atrium")) {
+	if (inTab().some((p) => p.mod === "pi-atrium")) {
 		if (mode === "cover") zoom();
 		return;
 	}
 	const beside = inTab().find((p) => p.focused && p.terminal) ?? inTab().find((p) => p.terminal) ?? inTab()[0];
-	run("pane.split", { direction: "right", ...(beside ? { pane: beside.pane } : {}), mod: "atrium", props: { part: "diff" } });
+	run("pane.split", { direction: "right", ...(beside ? { pane: beside.pane } : {}), mod: "pi-atrium", props: { part: "diff" } });
 	if (mode === "cover") cx.timer.after(60, () => zoom()); // the new pane is in panes() once the split applied
 }
 
@@ -215,7 +215,7 @@ export function closeDiff(v) {
 		setShared(OVERLAY_KEY, null);
 		return;
 	}
-	const mine = panes().find((p) => p.mod === "atrium" && p.tab === focused()?.tab);
+	const mine = panes().find((p) => p.mod === "pi-atrium" && p.tab === focused()?.tab);
 	if (mine) run("pane.close", { pane: mine.pane });
 }
 

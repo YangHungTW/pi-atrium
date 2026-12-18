@@ -9,7 +9,7 @@
 // Exit 1: different, or a file missing or unreadable.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { unpinText } from "../herdr-mods/atrium/lib.js";
+import { unpinText } from "../herdr-mods/pi-atrium/lib.js";
 
 const [cmd, a, b] = process.argv.slice(2);
 const read = (p) => {

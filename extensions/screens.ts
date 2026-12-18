@@ -17,7 +17,7 @@ import { projectPath } from "./lib/dispatch.ts";
 import { type Action, type Entry, ListScreen } from "./lib/list-screen.ts";
 import { checkoutOf } from "./lib/main-checkout.ts";
 import { type LsTerminal, statusWord } from "./lib/owner-widget.ts";
-import { agentLabel, agentRole, parseRegister } from "../herdr-mods/atrium/names.js";
+import { agentLabel, agentRole, parseRegister } from "../herdr-mods/pi-atrium/names.js";
 
 const ACTIONS: [string, Action][] = [
 	["tui.select.up", "up"],

@@ -1,13 +1,13 @@
 /**
  * Agents' display names in pi-atrium's own messages ("worker - Mina · agent-names (t3p)"), the same as the atrium
- * mod shows (herdr-mods/atrium/names.js: one file for both). Only for showing: messages are still sent to the herdr
+ * mod shows (herdr-mods/pi-atrium/names.js: one file for both). Only for showing: messages are still sent to the herdr
  * terminal names and addresses, and the ledger, board and outbox keep the addresses.
  * The names are in the register <STATE>/agent-names.json (names.js register): written here, under a lock file, read
  * by the mod. Every agent registers itself at session start (roles.ts, the status line).
  */
 import { openSync, closeSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { agentLabel, agentRole, register, withTerminal } from "../../herdr-mods/atrium/names.js";
+import { agentLabel, agentRole, register, withTerminal } from "../../herdr-mods/pi-atrium/names.js";
 import { STATE_DIR } from "./common.ts";
 
 export { withTerminal };
