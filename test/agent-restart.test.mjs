@@ -110,6 +110,8 @@ process.env.PI_ATRIUM_ROLE = "owner"; // its role, read when it loads
 (await import("../extensions/board.ts")).default({ registerTool() {}, registerCommand() {}, on: (e, fn) => (on[e] = fn), exec: pi.exec, sendMessage() {} });
 const call = (name, params, cwd = ROOT, ctx = { hasUI: false }) => tools[name].execute("call", params, undefined, undefined, { cwd, ...ctx });
 const out = (r) => r.content.map((c) => c.text).join("\n");
+/** task_start's answer: its text, or the message of the error it failed with (every failure of it is an error). */
+const taskText = (...args) => call("task_start", ...args).then(out, (e) => e.message);
 
 const term = (name) => (existsSync(`${TERMS}/${name}.json`) ? JSON.parse(readFileSync(`${TERMS}/${name}.json`, "utf8")) : undefined);
 const setTerm = (name, t) => writeFileSync(`${TERMS}/${name}.json`, JSON.stringify(t));
@@ -233,14 +235,14 @@ test("worker_start: a finished worker is started again in its worktree, told to 
 
 test("task_start: an open task whose assistant finished is started again with the same id; running, it is left", async () => {
 	const ID = "20261205-nas-report";
-	const first = out(await call("task_start", { title: "NAS 報告", brief: "查硬碟", id: ID }));
+	const first = await taskText({ title: "NAS 報告", brief: "查硬碟", id: ID });
 	assert.match(first, /已開始任務/);
 	assert.equal(term(`a-${ID}`).state, "live");
-	const left = out(await call("task_start", { title: "NAS 報告", brief: "again", id: ID }));
+	const left = await taskText({ title: "NAS 報告", brief: "again", id: ID });
 	assert.match(left, /已經存在/);
 	assert.equal(did("run").length, 1);
 	setTerm(`a-${ID}`, ended(`${TASKS}/${ID}`));
-	const r = out(await call("task_start", { title: "NAS 報告", brief: "繼續寫報告", id: ID }));
+	const r = await taskText({ title: "NAS 報告", brief: "繼續寫報告", id: ID });
 	assert.match(r, /重新啟動/);
 	const m = term(`a-${ID}`).message;
 	assert.ok(m.startsWith("【交接】"), m);
@@ -301,7 +303,7 @@ test("a finished terminal of the name in another folder is never removed: engine
 	assert.match(res.ownerError.message, /elsewhere/);
 	const ID = "20261207-new-task";
 	setTerm(`a-${ID}`, ended(`${T}/elsewhere`));
-	const r = out(await call("task_start", { title: "新任務", brief: "b", id: ID }));
+	const r = await taskText({ title: "新任務", brief: "b", id: ID });
 	assert.match(r, /啟動助理失敗/);
 	assert.equal(did("rm").length, 0);
 	assert.equal(did("run").length, 2, "one run each, no second");
@@ -313,7 +315,7 @@ test("a finished terminal of the name in another folder is never removed: engine
 test("a new task is never restarted, even when a finished terminal in its folder holds the name", async () => {
 	const ID = "20261207-new-task-2";
 	setTerm(`a-${ID}`, ended(`${TASKS}/${ID}`));
-	const r = out(await call("task_start", { title: "新任務", brief: "b", id: ID }));
+	const r = await taskText({ title: "新任務", brief: "b", id: ID });
 	assert.match(r, /啟動助理失敗/);
 	assert.equal(did("rm").length, 0);
 	assert.equal(term(`a-${ID}`).state, "finished");
@@ -347,15 +349,15 @@ test("task_start: a finished admin is restarted only after the person confirms, 
 	const asked = [];
 	const ui = (answer) => ({ hasUI: true, ui: { confirm: async (title, message) => (asked.push({ title, message }), answer) } });
 	setTerm(`admin-${ID}`, { cwd: dir, state: "live" });
-	assert.match(out(await call("task_start", { title: "x", brief: "y", id: ID }, ROOT, ui(true))), /已經存在/);
+	assert.match(await taskText({ title: "x", brief: "y", id: ID }, ROOT, ui(true)), /已經存在/);
 	assert.equal(asked.length, 0, "a running admin: nothing asked");
 	setTerm(`admin-${ID}`, ended(dir));
-	assert.match(out(await call("task_start", { title: "x", brief: "y", id: ID }, ROOT, ui(false))), /沒有同意/);
+	assert.match(await taskText({ title: "x", brief: "y", id: ID }, ROOT, ui(false)), /沒有同意/);
 	assert.equal(asked.length, 1);
 	assert.ok(asked[0].message.includes("加 skill") && asked[0].message.includes("加一個全域 skill"), "the board's title and brief, not this call's");
 	assert.equal(did("rm").length + did("run").length, 0);
 	assert.equal(term(`admin-${ID}`).state, "finished");
-	assert.match(out(await call("task_start", { title: "x", brief: "y", id: ID }, ROOT, ui(true))), /重新啟動/);
+	assert.match(await taskText({ title: "x", brief: "y", id: ID }, ROOT, ui(true)), /重新啟動/);
 	const run = did("run");
 	assert.equal(run.length, 1);
 	assert.ok(run[0].includes("pi-admin"), JSON.stringify(run[0]));

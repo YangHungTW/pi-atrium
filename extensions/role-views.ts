@@ -17,7 +17,7 @@ import { listReqs, readReq } from "./lib/board-store.ts";
 import { getRole, realPath, slug } from "./lib/common.ts";
 import { config, managerEnabled } from "./lib/config.ts";
 import { engineWaiting } from "./lib/engine.ts";
-import { checkoutOf } from "./lib/main-checkout.ts";
+import { checkoutOf, projectKeyOf } from "./lib/main-checkout.ts";
 import { type LsTerminal, ownerCounts, ownerWidgetLines } from "./lib/owner-widget.ts";
 import { researchDir } from "./lib/research.ts";
 import { dispatcherWidgetLines, ownerStatus, reqWidgetLines, researchWidgetLines, titleText, waitingCount } from "./lib/role-views.ts";
@@ -67,7 +67,7 @@ export default function roleViews(pi: ExtensionAPI) {
 	async function view(ctx: ExtensionContext): Promise<View> {
 		const here = checkoutOf(ctx.cwd);
 		const main = here?.mainTop ?? here?.top ?? ctx.cwd;
-		const project = slug(basename(main));
+		const project = projectKeyOf(main);
 		if (role === "owner") {
 			const terminals = await liveTerminals();
 			let register: Record<string, string> = {};

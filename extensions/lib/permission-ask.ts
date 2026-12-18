@@ -24,7 +24,7 @@ import { PERMISSION } from "./ask-view.ts";
 import { displayName, withTerminal } from "./agent-names.ts";
 import { listReqs } from "./board-store.ts";
 import { agentName, getRole, ownerOf, realPath, slug, TASKS_PROJECT } from "./common.ts";
-import { checkoutOf } from "./main-checkout.ts";
+import { checkoutOf, projectKeyOf } from "./main-checkout.ts";
 
 /**
  * Who asks: its herdr name (as dispatch.ts names it) and that name without the office prefix (`base`, undefined when
@@ -42,7 +42,7 @@ export function asker(cwd: string, role: string = getRole()): { name: string; ba
 		const here = checkoutOf(cwd);
 		const main = here?.main ? here.top : here?.mainTop;
 		if (!here || !main) return { name: role };
-		const project = slug(basename(main));
+		const project = projectKeyOf(main);
 		const top = realPath(here.top);
 		const req = here.main ? undefined : listReqs().find((r) => r.project === project && r.worktree && realPath(r.worktree) === top);
 		const research = role === "researcher" && process.env.PI_ATRIUM_RESEARCH_ID ? slug(process.env.PI_ATRIUM_RESEARCH_ID) : "";

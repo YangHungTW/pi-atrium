@@ -1,13 +1,16 @@
 // Development happens only in a requirement's worktree (extensions/roles.ts, extensions/dispatch.ts,
 // extensions/permission-gate.ts, extensions/lib/main-checkout.ts): the owner has no bash and starts worker and
 // reviewer with worker_start / reviewer_start in the worktree the board records; a worker anywhere else does
-// not start; nobody writes a main checkout (case and symlink variants too); the pre-commit hook refuses a
-// commit on the main checkout's main and keeps a hook that was there. All in temporary repos.
+// not start; nobody writes a main checkout (case and symlink variants too, deeper repos and submodules); the
+// pre-commit hook refuses a commit in the main checkout on any branch, keeps a hook that was there, upgrades its
+// older self in place, and is installed as soon as owner_dispatch reaches the owner. The board and the owner's
+// reports show where the work is. All in temporary repos.
 import { execSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 import { execReady } from "./exec-ready.mjs";
+import { INTRUDERS, intruderCalls, intruders } from "./intruders.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -81,7 +84,7 @@ const ledger = () =>
 const state = (repo) => sh("git rev-parse main; git status --porcelain --untracked-files=all", repo);
 const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
 
-async function run(role, cwd, steps, { env = {} } = {}) {
+async function run(role, cwd, steps, { env = {}, extensions = [] } = {}) {
 	process.env.PI_ATRIUM_ROLE = role;
 	process.env.HC_TERMINAL_ID = "t1";
 	const saved = {};
@@ -92,7 +95,7 @@ async function run(role, cwd, steps, { env = {} } = {}) {
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 	let asked = 0;
 	faux.setResponses([...steps.map((s) => async () => (asked++, s)), fauxAssistantMessage("done")]);
-	const loader = new DefaultResourceLoader({ cwd, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider)] });
+	const loader = new DefaultResourceLoader({ cwd, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider), ...extensions] });
 	await loader.reload();
 	const { session } = await createAgentSession({ cwd, agentDir: `${HOME}/.pi/agent`, resourceLoader: loader, sessionManager: SessionManager.inMemory(), model: faux.getModel() });
 	await session.bindExtensions({});
@@ -100,7 +103,7 @@ async function run(role, cwd, steps, { env = {} } = {}) {
 	const params = Object.fromEntries(session.agent.state.tools.map((t) => [t.name, Object.keys(t.parameters?.properties ?? {})]));
 	const results = [];
 	session.subscribe((e) => {
-		if (e.type === "tool_execution_end") results.push({ isError: e.isError, text: show(e.result?.content ?? e.result) });
+		if (e.type === "tool_execution_end") results.push({ name: e.toolName, isError: e.isError, text: show(e.result?.content ?? e.result) });
 	});
 	await session.prompt("go");
 	session.dispose();
@@ -125,6 +128,43 @@ check(
 	`${o0.active} ${show(o0.params.worker_start)}`,
 );
 check("worker_start before the requirement exists / has a worktree: refused, nothing started", o0.results[0]?.isError && !log(HCLOG).includes("hc run"), show(o0.results));
+
+// 1b. the owner's allowlist: exactly its tools, and anything else that gets in is blocked and written down ----------
+{
+	const OWNER_TOOLS = ["read", "grep", "find", "ls", "write", "board", "req_update", "owner_reply", "req_define", "req_worktree", "req_branch", "worker_start", "reviewer_start", "verifier_start", "research_start", "agent_send", "terminals", "open_pr", "stage_done", "req_realign", "memory_read", "memory_propose", "run_gate", "impossible"];
+	const same = (a, b) => show([...a].sort()) === show([...b].sort());
+	const ix = intruders();
+	const oi = await run("owner", SHOP, [intruderCalls(fauxAssistantMessage, fauxToolCall)], { extensions: [ix.extension] });
+	check("owner: active tools at session start are exactly the allowlist (other extensions' tools left out)", same(oi.active, OWNER_TOOLS), oi.active.join(","));
+	check("owner: active tools when the run starts are exactly the allowlist", same(ix.seen.atStart ?? [], OWNER_TOOLS), show(ix.seen.atStart));
+	const blocked = INTRUDERS.map((n) => oi.results.find((r) => r.name === n));
+	check(
+		"owner: mcp__*, codemode, tool_search, another extension's tool and a late tool are all blocked, none ran",
+		blocked.every((r) => r?.isError && r.text.includes("負責人只能用自己的工具")) && !oi.results.some((r) => r.text.includes("RAN")),
+		show(oi.results),
+	);
+	const led = readdirSync(`${HOME}/.pi/ledger`).flatMap((f) => readFileSync(`${HOME}/.pi/ledger/${f}`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)));
+	check(
+		"owner: each blocked call is in the ledger (rule tool-allowlist)",
+		INTRUDERS.every((n) => led.some((e) => e.rule === "tool-allowlist" && e.decision === "blocked" && e.detail === `owner ${n}`)),
+		show(led.filter((e) => e.rule === "tool-allowlist")),
+	);
+	// what was there stays: bash refused, write only under .pi-task/ (the permission gate's message comes first)
+	const ok = await run("owner", SHOP, [
+		fauxAssistantMessage([
+			fauxToolCall("bash", { command: "git worktree add ../x" }),
+			fauxToolCall("write", { path: `${SHOP}/app.rb`, content: "x" }),
+			fauxToolCall("write", { path: `${SHOP}/.pi-task/notes.md`, content: "x" }),
+		]),
+	]);
+	const [b, w, tw] = ["bash", "write", "write"].map((n, k) => ok.results.filter((r) => r.name === n)[k === 2 ? 1 : 0]);
+	check(
+		"owner: bash refused, a write outside .pi-task/ refused with where to write; a .pi-task/ write still works",
+		b?.isError && !b.text.includes("RAN") && w?.isError && w.text.includes(".pi-task/") && tw && !tw.isError,
+		show(ok.results),
+	);
+	rmSync(`${SHOP}/.pi-task/notes.md`, { force: true });
+}
 
 // 2. end to end: requirement -> owner -> feat/<id> worktree -> worker commits ----------------------------
 const o1 = await run("owner", SHOP, [
@@ -494,6 +534,176 @@ check(
 	"engine mode: req_worktree records the worktree made outside the sandbox",
 	e.results[2]?.text.includes("沙箱外建好") && JSON.parse(readFileSync(`${HOME}/.pi/board/shop/${EID}.json`, "utf8")).worktree === EWT,
 	show(e.results),
+);
+
+// 7. the hook refuses a commit in the main checkout on any branch, or none --------------------------------
+const commitIn = (dir, env = {}) => spawnSync("git", ["-C", dir, "commit", "-q", "--allow-empty", "-m", "x"], { encoding: "utf8", env: { ...process.env, ...env } });
+sh("git checkout -q -b topic", SHOP);
+const onTopic = commitIn(SHOP);
+sh("git checkout -q --detach", SHOP);
+const detached = commitIn(SHOP);
+const headBefore = sh("git rev-parse HEAD", SHOP).trim();
+const pastDetached = commitIn(SHOP, { PI_ATRIUM_ALLOW_MAIN_COMMIT: "1" });
+sh("git checkout -q main", SHOP);
+const inWt = commitIn(WT);
+check(
+	"pre-commit hook: main checkout on a feature branch and on a detached HEAD refused (says where); PI_ATRIUM_ALLOW_MAIN_COMMIT=1 lets the person; a linked worktree commits",
+	onTopic.status !== 0 &&
+		onTopic.stderr.includes("topic") &&
+		detached.status !== 0 &&
+		detached.stderr.includes("detached HEAD") &&
+		pastDetached.status === 0 &&
+		inWt.status === 0 &&
+		sh("git log -1 --format=%s", WT).trim() === "x",
+	`${onTopic.stderr} | ${detached.stderr} | ${pastDetached.stderr} | ${inWt.stderr} ${headBefore}`,
+);
+
+const { HOOK_MARK, HOOK_READY, OLD_HOOK_MARKS, discoverProjects, mainCheckouts, projectKeyOf, projectPath, ProjectKeyConflict, MAX_SCAN_DIRS } = await import("../extensions/lib/main-checkout.ts");
+const LEGACY = `${T}/legacy`;
+sh(`git init -q -b main ${LEGACY}`, T);
+writeFileSync(`${LEGACY}/.git/hooks/pre-commit`, `#!/bin/sh\n${OLD_HOOK_MARKS[0]}\nexit 0\n`);
+const upgraded = installMainGuard(LEGACY, ["main"]);
+sh("git checkout -q -b topic", LEGACY);
+const legacyTopic = commitIn(LEGACY);
+const webAgain = installMainGuard(WEB);
+check(
+	"an older pi-atrium hook is upgraded in place (not moved aside as the person's); installing again changes nothing",
+	upgraded.ok &&
+		readFileSync(`${LEGACY}/.git/hooks/pre-commit`, "utf8").includes(HOOK_MARK) &&
+		!readFileSync(`${LEGACY}/.git/hooks/pre-commit`, "utf8").includes(OLD_HOOK_MARKS[0]) &&
+		!existsSync(`${LEGACY}/.git/hooks/pre-commit.pi-atrium-chained`) &&
+		legacyTopic.status !== 0 &&
+		webAgain.ok &&
+		webAgain.message === HOOK_READY &&
+		readFileSync(`${WEB}/.git/hooks/pre-commit.pi-atrium-chained`, "utf8") === WEB_HOOK,
+	`${show(upgraded)} ${legacyTopic.stderr} ${show(webAgain)}`,
+);
+
+// 8. owner_dispatch installs the hook as soon as the owner is reached (and the engine's dispatch too) --------
+const BLOG = `${ROOT}/blog`;
+sh(`git init -q -b main ${BLOG}`, T);
+const d = await run("dispatcher", ROOT, [call("owner_dispatch", { project: "blog", request: "加上 RSS" }), call("owner_dispatch", { project: "blog", request: "再加上標籤" })]);
+const blogTopic = (sh("git checkout -q -b topic", BLOG), commitIn(BLOG));
+check(
+	"owner_dispatch: the owner started, the hook installed at once (any branch refused); the second dispatch does not repeat it",
+	!d.results[0]?.isError &&
+		d.results[0].text.includes("已裝 pre-commit hook") &&
+		!d.results[1]?.isError &&
+		!d.results[1].text.includes("pre-commit") &&
+		readFileSync(`${BLOG}/.git/hooks/pre-commit`, "utf8").includes(HOOK_MARK) &&
+		blogTopic.status !== 0 &&
+		ledger().some((e) => e.type === "main-guard" && e.project === "blog" && e.ok && e.by === "owner_dispatch"),
+	show(d.results),
+);
+
+const ENG = `${ROOT}/eng`;
+sh(`git init -q -b main ${ENG}`, T);
+const { dispatch } = await import("../extensions/lib/dispatch.ts");
+const engine = await dispatch({ project: "eng", task: false, key: "wt-only-engine-1", text: "加上 API" }, "test");
+check(
+	"the engine's dispatch installs the hook once the owner is told",
+	engine.owner !== null && existsSync(`${ENG}/.git/hooks/pre-commit`) && readFileSync(`${ENG}/.git/hooks/pre-commit`, "utf8").includes(HOOK_MARK),
+	show(engine),
+);
+
+// 9. deeper repos and submodules are main checkouts too; the scan has limits -------------------------------
+const DEEP = `${ROOT}/client/acme/app`;
+const DEEPER = `${ROOT}/a/b/c/deep`;
+for (const dir of [DEEP, DEEPER, `${ROOT}/node_modules/pkg`, `${ROOT}/x/y`, `${ROOT}/x-y`]) {
+	mkdirSync(dir, { recursive: true });
+	sh("git init -q -b main && git commit -q --allow-empty -m init", dir);
+}
+const MONO = `${ROOT}/mono`;
+mkdirSync(MONO, { recursive: true });
+sh(`git init -q -b main && git -c protocol.file.allow=always submodule add -q ${T}/remotes/web.git libs/web`, MONO);
+const found = discoverProjects();
+const keys = found.map((p) => p.key);
+let conflict;
+try {
+	projectPath("x-y");
+} catch (e) {
+	conflict = e;
+}
+check(
+	"discoverProjects: repos down to 3 folders (key from the path), not deeper, not in node_modules; submodules not listed as projects",
+	["shop", "web", "client-acme-app", "mono"].every((k) => keys.includes(k)) &&
+		found.find((p) => p.key === "client-acme-app")?.depth === 3 &&
+		!keys.some((k) => k.includes("deep") || k.includes("pkg") || k.includes("libs")) &&
+		projectPath("client-acme-app") === DEEP &&
+		projectKeyOf(DEEP) === "client-acme-app" &&
+		projectKeyOf(SHOP) === "shop" &&
+		conflict instanceof ProjectKeyConflict &&
+		conflict.paths.length === 2 &&
+		conflict.message.includes(`${ROOT}/x/y`) &&
+		conflict.message.includes(`${ROOT}/x-y`),
+	`${keys.join(",")} ${conflict?.message}`,
+);
+
+const WIDE = `${T}/wide`;
+for (let i = 0; i < MAX_SCAN_DIRS + 20; i++) mkdirSync(`${WIDE}/d${String(i).padStart(4, "0")}`, { recursive: true });
+mkdirSync(`${WIDE}/zzz/late`, { recursive: true });
+sh("git init -q -b main", `${WIDE}/zzz/late`);
+mkdirSync(`${WIDE}/early`, { recursive: true });
+sh("git init -q -b main", `${WIDE}/early`);
+const wide = discoverProjects([WIDE]).map((p) => p.key);
+check("discoverProjects: reads at most MAX_SCAN_DIRS folders (a repo past the limit is not reached)", wide.includes("early") && !wide.includes("zzz-late"), wide.join(","));
+
+const mains = mainCheckouts(WT).map((m) => realpathSync(m));
+const SUPER = `${T}/outside-super`;
+mkdirSync(SUPER, { recursive: true });
+sh(`git init -q -b main && git -c protocol.file.allow=always submodule add -q ${T}/remotes/shop.git sub`, SUPER);
+const fromSub = mainCheckouts(`${SUPER}/sub`).map((m) => realpathSync(m));
+check(
+	"mainCheckouts: deeper repos and submodules (.gitmodules); from inside a submodule, its superproject too",
+	[DEEP, `${MONO}/libs/web`, SHOP].every((p) => mains.includes(realpathSync(p))) && !mains.includes(realpathSync(DEEPER)) && fromSub.includes(realpathSync(SUPER)) && fromSub.includes(realpathSync(`${SUPER}/sub`)),
+	`${mains.join("\n")}\n--\n${fromSub.join("\n")}`,
+);
+
+const deep = await run("worker", WT, [
+	call("write", { path: `${DEEP}/x.rb`, content: "x" }),
+	call("write", { path: `${DEEPER}/x.rb`, content: "x" }),
+	call("write", { path: `${MONO}/libs/web/x.rb`, content: "x" }),
+	call("edit", { path: `${MONO}/libs/web/app.rb`, edits: [{ oldText: "puts 1", newText: "puts 2" }] }),
+	call("bash", { command: `cd ${DEEPER} && printf x >> y.rb` }),
+	call("bash", { command: `printf x >> ${DEEP.toUpperCase()}/z.rb` }),
+	call("write", { path: `${ROOT}/client/notes.txt`, content: "x" }),
+]);
+check(
+	"permission-gate: a repo 3 folders down, one deeper (looked up in git), a submodule: write / edit / bash refused as main checkouts",
+	deep.results.slice(0, 6).every((r) => r.isError && r.text.includes("主 checkout")) &&
+		!["x.rb", "z.rb"].some((f) => existsSync(`${DEEP}/${f}`)) &&
+		!existsSync(`${DEEPER}/x.rb`) &&
+		!existsSync(`${DEEPER}/y.rb`) &&
+		!existsSync(`${MONO}/libs/web/x.rb`),
+	show(deep.results),
+);
+check(
+	"permission-gate: a folder in the projects root that is no repo is not a main checkout (it asks as outside the project)",
+	deep.results[6]?.isError && !deep.results[6].text.includes("主 checkout") && deep.results[6].text.includes("專案外"),
+	show(deep.results[6]),
+);
+
+// 10. the board and the owner's reports say where the work is ----------------------------------------------
+const NEW_ID = "20261214-no-wt";
+const ob = await run("owner", SHOP, [
+	call("req_update", { id: NEW_ID, status: "planning", title: "還沒開工", note: "規劃中" }),
+	call("req_update", { id: ID, status: "implementing", note: "派回 worker" }),
+	call("board", {}),
+], { env: { HC_TERMINAL_ID: "t2" } }); // not the dispatcher's address (t1): a report to oneself is not sent
+const wtLine = `worktree：${WT}（feat/${ID}）`;
+// progress (planning, implementing) is kept for the dispatcher, not sent (lib/progress.ts)
+const progress = (() => { try { return readFileSync(`${HOME}/.pi/atrium-state/progress.jsonl`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).text); } catch { return []; } })();
+const planningLine = progress.find((l) => l.includes("還沒開工")) ?? "";
+const backLine = progress.find((l) => l.includes("派回 worker")) ?? "";
+check(
+	"board: worktree path and branch once there is one, the branch before",
+	ob.results[2]?.text.includes(wtLine) && ob.results[2].text.includes(`分支：feat/${NEW_ID}`),
+	ob.results[2]?.text,
+);
+check(
+	"owner's report to the dispatcher: with the worktree and branch when there is one, unchanged before",
+	backLine.includes(wtLine) && planningLine.includes("規劃中") && !planningLine.includes("worktree："),
+	show(progress),
 );
 
 process.exit(failures ? 1 : 0);

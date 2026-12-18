@@ -267,7 +267,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - 不用 atrium layout：在 `atrium.json` 設 `"herdr": { "worktreeSpace": "auto" }`（或 `atrium.env` 設 `PI_ATRIUM_HERDR_WORKTREE_SPACE=auto`，優先於設定檔），`req_worktree` 就照舊在建好 worktree 時開 space。預設值是 `"click"`；其他值是設定錯誤，跟其他設定鍵一樣在啟動時顯示（設定檔整份不用，環境變數只略過那一個）。
 - 不改設定、手動開：在 Herdr App 的側邊欄對 worktree 開一個 space，或執行 `req_worktree` 結果裡給的 `herdr-app do space.new --folder <worktree>`。
 
-**開發一定在需求的 worktree**：負責人用 `req_worktree` 建需求分支的 worktree，`worker_start` 讓 worker 在那裡改、commit，`reviewer_start` 讓 reviewer 檢查。總管和負責人都沒有 bash；任何角色寫主 checkout 都會被 permission-gate 擋下（負責人自己的 `.pi-task/` 除外；bash 指令裡只是讀主 checkout 的檔案不算，例如 `cat <主 checkout>/.pi-task/req/<id>/REQ.md; git status; ls`，同一行有 `git -C <主 checkout> …`、`cd <主 checkout>`、`cp`、導向進去的照擋）；worker 和 reviewer 不在需求的 worktree 就不啟動。`req_worktree` 會在專案的 repo 裝 pre-commit hook（`.git/hooks/pre-commit`），在主 checkout 的 main、master 或預設分支上 commit 會被拒絕：
+**開發一定在需求的 worktree**：負責人用 `req_worktree` 建需求分支的 worktree，`worker_start` 讓 worker 在那裡改、commit，`reviewer_start` 讓 reviewer 檢查。總管和負責人都沒有 bash；任何角色寫主 checkout 都會被 permission-gate 擋下（負責人自己的 `.pi-task/` 除外；bash 指令裡只是讀主 checkout 的檔案不算，例如 `cat <主 checkout>/.pi-task/req/<id>/REQ.md; git status; ls`，同一行有 `git -C <主 checkout> …`、`cd <主 checkout>`、`cp`、導向進去的照擋）；worker 和 reviewer 不在需求的 worktree 就不啟動。總管第一次把事情交給負責人（`owner_dispatch`）時、以及 `req_worktree`，都會在專案的 repo 裝 pre-commit hook（`.git/hooks/pre-commit`），在主 checkout 上 commit 會被拒絕，不論哪個分支：
 
 **需求的分支名稱**（`extensions/lib/branch-name.ts`）：預設 `feat/<ticket>-<id>`，例如 `feat/PROJ-123-20261217-add-coupon`；ticket 可省略，就是 `feat/20261217-add-coupon`（id 本身是「日期-簡短英文」）。
 - 跟總管說 ticket 編號或指定分支名稱，總管用 `owner_dispatch` 的 `ticket`、`branch` 原樣轉給負責人，負責人建立需求時（`req_update`）照用。
@@ -275,17 +275,21 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - 會拒絕的情況：已經從這條分支開了 PR（PR 綁在分支上，改名會讓 PR 斷掉，要先關 PR）、git 不接受的名字、環境的 base 分支或 main／master、和別的需求重複。
 - `open_pr` 推之前會再檢查一次同樣的條件（看板的分支是資料，agent 改得到），不再要求一定是 `req/` 開頭。
 
-- 你自己真的要在主 checkout 的 main 上 commit：`PI_ATRIUM_ALLOW_MAIN_COMMIT=1 git commit …`。
+- 你自己真的要在主 checkout 上 commit：`PI_ATRIUM_ALLOW_MAIN_COMMIT=1 git commit …`。
 - 原本就有 pre-commit hook 時，它會改名為 `pre-commit.pi-atrium-chained`，pi-atrium 的 hook 檢查完會接著執行它，內容不變。
 - repo 設了 `core.hooksPath`（例如 husky）時不裝，`req_worktree` 的結果會說明原因；這時主 checkout 只靠 permission-gate 保護。
 - 引擎模式下 pi 在沙箱裡，`git worktree add` 要寫 `.git/worktrees/` 和沙箱外的 worktree 資料夾，hook 要寫 `.git/hooks`，都做不到。worktree 要在沙箱外先建好（`req_worktree` 的結果會給出指令），建好後再呼叫 `req_worktree`，它會記到看板。
+
+**總管與負責人只有白名單裡的工具**：總管是讀的工具（`read`、`grep`、`find`、`ls`）加上分派的工具；負責人另外有只能寫 `.pi-task/` 的 `write` 和負責人工具（`extensions/roles.ts`）。其他工具（MCP 工具、codemode、tool_search、別的 extension 的工具、啟動後才註冊的工具）一開始就不給，每次對話前再篩一次，真的被呼叫到也會擋下並在 ledger 記 `tool-allowlist`；MCP 伺服器的說明也不放進它們的提示詞。讀檔範圍沒有鎖：總管仍然可以讀任何專案來判斷歸屬，但要讀程式碼才答得出來的問題交給負責人（見〈使用〉）。總管的提示詞用自己的開頭取代 pi 預設的「coding assistant」，也不載入開發用 skill；助理、worker 和你自己開的 pi 照舊有 MCP 和 skill。
+
+這些規則寫在角色提示詞（`roles/*.md`）、herdr template 和啟動指令裡：**更新 pi-atrium 之後要重跑 `./install.sh`**，裝好的 `~/.pi/atrium` 才會換成新版。
 
 需求的 worktree 建在 herdr 的 worktree 資料夾：Herdr App 設定裡的 `worktrees.directory`，預設 `~/.herdr/worktrees`，路徑是 `<目錄>/<repo>/req-<需求 id>`，跟你在 Herdr App 用「New worktree」建的放在一起，側邊欄會收在所屬 repo 底下。要另外指定位置可以在設定檔設 `worktrees`。移除時建議用 Herdr App 的 Remove worktree。
 
 ## 使用
 
-1. 在 Herdr App 開一個分頁執行 `pi-dispatcher`（或 `hc run --name dispatcher pi-dispatcher`，再 `hc attach dispatcher`）。
-2. 直接跟總管說需求。判斷不出專案時它會問你。專案的需求它會用 `owner_dispatch` 交給該專案的負責人（沒在跑就在專案裡啟動），不屬於任何專案的用 `task_start` 交給助理。交不出去時（herdr 沒在跑、找不到專案、herdr 裡有同名但不在這個專案的 terminal、啟動失敗），它會告訴你原因，不會自己動手做。
+1. 在 Herdr App 開一個分頁執行 `pi-dispatcher`（或 `hc run --name dispatcher pi-dispatcher`，再 `hc attach dispatcher`）。不在 herdr 裡（沒有 `HC_TERMINAL_ID`）時 `pi-dispatcher` 會拒絕啟動並 exit 1：總管在那裡啟動不了任何人。只想唯讀看看板可以用 `PI_ATRIUM_ALLOW_NO_HERDR=1 pi-dispatcher`，狀態列會一直顯示「總管 · 不在 herdr（無法派工）」；`--version`、`--help`、`-h`、`--list-models` 不受影響。
+2. 直接跟總管說需求。判斷不出專案時它會問你。專案的需求它會用 `owner_dispatch` 交給該專案的負責人（沒在跑就在專案裡啟動），不屬於任何專案的用 `task_start` 交給助理。交不出去時（herdr 沒在跑、找不到專案、herdr 裡有同名但不在這個專案的 terminal、啟動失敗），它會告訴你原因，不會自己動手做，也不會改用別的工具交出去：找不到專案時它會用 `projects_list` 確認名稱並問你是哪個專案，不會改開任務。專案的修改不論大小都交給負責人，不會改成任務交給助理。`task_start` 不在 herdr 裡時直接回錯，不會留下沒人做的任務資料夾。
 
    **已結束的 agent 會自動重開並交接**：herdr 裡同名的負責人、助理、管理員、worker、reviewer 或驗收員已經結束（`hc get` 的 `state` 是 `finished`，例如程式 exit 127；`reason` 是 `spawn_pending` 的狀態不明，不算）時，再用 `owner_dispatch`、`task_start`（同一個任務 id）、`worker_start`、`reviewer_start`、`verifier_start` 分派，pi-atrium 會用 `hc rm` 清掉那一個已結束的 terminal、在同一個資料夾開新的，訊息開頭附上交接：負責人要先用 board 看還沒完成的需求、讀 REQ.md、SUMMARY.md、REVIEW.md，並附上交接摘要（每個未完成需求的 id、狀態、最後一則 note、worktree，和還在跑的 w-/r-/v- terminal）；助理和管理員先讀 TASK.md 和已有的成果；worker、reviewer、驗收員先讀合約和 worktree 裡的 `.pi-task/SUMMARY.md`、REVIEW.md、VERIFY.md。不用再手動 `hc kill` / `hc rm`。還在跑的（包括 `status` 是 done、只是在等輸入的）照舊只送訊息；同名但在別的資料夾仍然是 `name_conflict`，不會被清掉；新開的任務不會重開別人留下的同名 terminal；管理員要確認是已結束之後才會問你要不要重開；重開失敗回報 `start_failed` 並說明是清不掉舊的還是新的開不起來，不會重試；每次重開都寫進 ledger（`agent-restart`）。`agent_send` 不會重開：送到已結束的 agent 時會說明它已經結束，請改用上面的工具。
 3. 負責人會回報計畫（目標、完成定義、需要你先開始處理的真正約束，以及要跑的閘門和檢查指令），**等你確認才開工**。你回總管就好，總管會記下核准並轉達。
@@ -816,7 +820,7 @@ jq -r 'select(.type=="gate") | "\(.decision) \(.rule)"' ~/.pi/ledger/*.jsonl | s
 ### 已知限制
 
 - **regex 不是沙箱**：繞得過。引擎模式下 pi 在沙箱裡，見〈引擎模式的沙箱〉（它也有擋不住的部分）；非引擎模式沒有沙箱。用 Bedrock 時，上面的 Bedrock 專用權限才是底線；用其他 provider 時，請確認 shell 環境裡沒有其他雲端或服務的高權限憑證。要更強的隔離，可以讓 worker 跑在容器或另一個 macOS 使用者底下。
-- **擋寫主 checkout 的 bash 規則擋不完**：總管和負責人都沒有 bash 了；worker 和 reviewer 有 bash，permission-gate 只看得到指令字面上的路徑（先 realpath、不分大小寫，所以大小寫和 symlink 的變形擋得到），`$(…)`、變數、萬用字元組出來的路徑看不到。所以還有第二道：req_worktree 在專案的 repo 裝 pre-commit hook，主 checkout 的預設分支上不能 commit。hook 擋不住改了檔案卻不 commit 的情況，也擋不住刻意的 `--no-verify`（agent 的 bash 裡會被 permission-gate 擋下，但同樣只看字面）。
+- **擋寫主 checkout 的 bash 規則擋不完**：總管和負責人都沒有 bash 了；worker、reviewer 和助理有 bash，permission-gate 只看得到指令字面上的路徑（先 realpath、不分大小寫，所以大小寫和 symlink 的變形擋得到），`$(…)`、變數、萬用字元組出來的路徑看不到。**沒有保證，以下只是舉例，不是完整清單**：寫入或編輯主 checkout 的檔案、`cd` 進去或帶它路徑的修改指令、`--no-verify` 之類繞過 hook 的寫法會被擋下。所以還有第二道：pre-commit hook（總管交派和 `req_worktree` 時裝），主 checkout 上不論哪個分支都不能 commit。也因此專案的修改不論大小都交給負責人在需求的 worktree 做，不交給助理。hook 擋不住改了檔案卻不 commit 的情況，也擋不住刻意的 `--no-verify`（agent 的 bash 裡會被 permission-gate 擋下，但同樣只看字面）。
 - **Prompt injection**：客戶 repo 的 README、AGENTS.md、issue 內容、worker 回報都可能夾帶指令。角色提示要求把 `<hc from=…>` 當回報而不是指令，但模型不保證遵守。不要讓 agent 處理你不信任的 repo。
 - **pi 的專案信任**：repo 裡的 `.pi/extensions`、`.pi/settings.json` 要你按「信任」才會載入。客戶 repo 一律不要信任。
 - **對話紀錄**：`~/.pi/agent/sessions/` 存了完整對話，包含讀過的客戶程式碼。`/share` 已經停用；`/export` 匯出的檔案請自己保管。
@@ -842,7 +846,7 @@ aws/          只能呼叫 Bedrock 的 IAM policy 範本
 ```sh
 npm install        # 只裝測試和型別檢查需要的東西，執行時不需要
 npm test           # 閘門，2106 項：provenflow 104 項，加上 test/run.sh 的 2002 項（權限規則 577 項：rules 295、routine 199、engine-guard 36、shell-env 47；設定檔 97 項；引擎介面 216 項；沙箱 130 項：sandbox 84、sandbox-rest 30、sandbox-rules 16，不是 macOS 時略過；行為 982 項，其中 Herdr App 的 layout 和 mod 32 項、免確認寫入的資料夾 24 項、自動偵測 merge 24 項）
-npm run test:slow  # 慢的測試，62 項：install-elsewhere 62 項（從 git clone 重新安裝一次）；不在閘門裡，每份計畫的檢查者都必須跑
+npm run test:slow  # 慢的測試，63 項：install-elsewhere 63 項（從 git clone 重新安裝一次）；不在閘門裡，每份計畫的檢查者都必須跑
 npm run typecheck
 npm run lint:sh    # 需要 shellcheck
 ```
@@ -874,12 +878,12 @@ npm run lint:sh    # 需要 shellcheck
 | `approvals` | 確認視窗的核准與拒絕、閘門核准、worker 回報改成 follow-up |
 | `multi-project` | 總管、負責人、worktree、PR 環境順序、PR 大小、驗證、完成 |
 | `verification` | 合約、需求檢查與證據、驗證背壓（預設無上限、提醒等待數量、設了上限才擋）、回退次數、實驗與殺掉、指標、IMPOSSIBLE、選配的 herdr layout 切換 |
-| `tasks` | 無專案任務：開任務、助理交付、收下、要求修改、殺掉，以及助理的權限範圍 |
+| `tasks` | 無專案任務：開任務、助理交付、收下、要求修改、殺掉，以及助理的權限範圍；`task_start` 的失敗（不在 herdr、不合法或重複的 id、資料夾已存在、`hc run` 失敗）都回錯，不在 herdr 時不留下資料夾和看板紀錄 |
 | `admin` | 管理員：啟動前確認、每個寫入的 diff 與核准、備份、不能碰的位置、唯讀指令判斷、沒有 UI 時全部擋下 |
 | `confirm-policy` | 確認次數：計畫核准時列出並核准閘門和檢查指令，之後不再問、指令改了才問（只改參數也問）；計畫回報之後才改的檢查指令或專案閘門（例如多一行 `echo SNEAKY > sneaky.txt`），`stage_approve` 和 `open_pr` 都會跳視窗，同意前不會執行；計畫核准後 staging（和 qa）PR 自動開、回覆和通知寫「已自動開」和連結，prod PR 照舊要按；只有進 prod 的核准和驗證會再跳視窗；依政策通過的都在紀錄寫 `auto-approved`、`by: policy` 和政策名稱；三個設定改回舊值時每一處都照舊問，只改一個時只有那一處照舊 |
 | `confirm-sites` | 流程裡的 7 處確認（`open_pr`、`verify_env`、`kill`、`run_hook`、`approve_stage`、`approve_flow`、`approve_gate_cmds`）經過 provenflow：每一處的同意、拒絕，以及可以依政策通過的那幾處，都在 `flow/` 留下 `confirm.asked`（種類正確）和回答（person，或 pi-atrium 加政策名稱）；`flow/` 寫不進去、提交一直衝突、拿不到鎖、政策的回答寫不進去，或核心拒絕（`policy_not_allowed`）時，都不會依政策通過，改成問你，你拒絕就不執行；沒有互動介面時，確認會留著等；同一件事不重開確認、內容不同時舊的撤成 `superseded`，引擎模式和沒有互動介面時一直等到 `flow/` 出現回答，中斷時撤成 `cancelled`，pi 重新啟動時撤掉沒有人在等的確認，來源對不上的「你本人」回答不放行；`answer`、`decide`：跟你在視窗按下去的結果（看板、ledger、訊息）相同、只多了來源（`engine-decisions/` 的一行，ledger 另記 `engine-decision`），沒有開著的確認、雜湊不符、已經回答或撤回、沒有這個選項都回對應的錯誤而且不留來源，`decide kill` 先開確認、帶雜湊回答才生效，`decide accept` 讓等著的 `task_accept` 繼續，引擎介面的程式碼不送 `ask.autoAnswer` |
 | `flow-store` | 確認紀錄 `flow/` 的儲存層與 `confirmVia`：一致性、鎖、多行程同時寫入；非引擎模式照舊由視窗決定、不讀也不寫 `engine-decisions/`；引擎模式等 `flow/` 裡的回答，只認 `engine-decisions/` 的來源：來源是別的選擇、只有 ledger 的 `engine-decision`、別人寫的政策代答都不放行（`unverified-answer`）；`engine-decisions/` 是 0644、0755、多一個 hardlink、檔案或資料夾是 symlink 時不寫、不認任何來源，恢復後照常 |
-| `dispatcher-hands-off` | 總管只讀、只分派：工具清單沒有 bash、edit、write；專案需求用 `owner_dispatch` 開或送給負責人，非專案需求用 `task_start` 給助理；四種失敗（`not_in_herdr`、`unknown_project`、`name_conflict`、`start_failed`）各有原因；跑完專案主 checkout 的 HEAD 和 git status 不變 |
+| `dispatcher-hands-off` | 總管只讀、只分派：工具清單剛好是白名單（沒有 bash、edit、write），MCP、codemode、tool_search、別的 extension 的工具和晚註冊的工具被擋下並記 ledger；專案需求用 `owner_dispatch` 開或送給負責人，非專案需求用 `task_start` 給助理；四種失敗（`not_in_herdr`、`unknown_project`、`name_conflict`、`start_failed`）各有原因，`unknown_project` 不導向 `task_start`；跑完專案主 checkout 的 HEAD 和 git status 不變；不在 herdr 時狀態列常駐提醒；`bin/pi-dispatcher` 不在 herdr 時 exit 1、`PI_ATRIUM_ALLOW_NO_HERDR=1` 和 `--version` 等可以啟動 |
 | `agent-restart`（`node --test test/agent-restart.test.mjs`，自己帶暫存 HOME 和假的 hc） | 已結束的負責人、助理、管理員（先確認）、worker、驗收員和引擎分派的助理會清掉重開並交接（交接摘要的內容、沒有未完成需求時寫「沒有」）；還在跑的只送訊息；cwd 不對是 `name_conflict`（已結束的不清掉、還在跑的不送）；`spawn_pending` 不算結束；herdr 沒在跑是 `not_in_herdr`；`hc rm`、`hc run` 失敗是 `start_failed` 且只試一次；`agent_send` 說明已結束、不重開；ledger 有 `agent-restart` |
 | `worker-tier`（`node --test test/worker-tier.test.mjs`，自己帶暫存 HOME 和假的 hc） | `worker_start` 的 tier：fast 用 `pi-worker --fast`、standard 用 `pi-worker`；看板記下 `workerTier`，沒寫 tier 時沿用；fast 驗收連續 2 輪沒過自動換 standard；換 tier 時先 `hc kill` 正在跑的、再交接重開（已結束的直接重開）；`hc kill` 失敗時報錯、不啟動、tier 不變；ledger 有 `worker-tier-switch`；reviewer、驗收員不受影響 |
 | `owner-context`（`node --test test/owner-context.test.mjs`） | 負責人閒下來、context 超過 `owner.compactAtTokens` 時壓縮，帶負責人的摘要指示；同時只壓一次；別的角色、中斷的、忙碌中、有排隊訊息、低於門檻、設成 `null` 都不壓；ledger 有 `owner-compact`（成功和失敗）；設定檔和 `PI_ATRIUM_OWNER_COMPACT_TOKENS`（`none`）、錯的值報錯；總管也一樣，用自己的門檻（`dispatcher.compactAtTokens`，預設 60000）和自己的摘要指示，ledger 記 `dispatcher-compact` |
@@ -894,7 +898,7 @@ npm run lint:sh    # 需要 shellcheck
 | `review-policy`（`node --test test/review-policy.test.mjs`） | 小變更不用 reviewer 的判斷：行數（binary 檔當成很大）、敏感路徑、測試被放寬、讀不到大小或沒有變更時都照樣 review；`review.smallChangeLines` 預設 `null`、設定檔和環境變數、錯的值報錯；REVIEW.md 的結論和「必須修」「建議」各幾條（寫「無」不算）。`reviewer_start` 真的略過、`force=true` 照樣啟動、敏感路徑照樣啟動在 `worktree-only`；reviewer 回報完成時 ledger 記 `review` 在 `owner-report` |
 | `pr-limit`（`node --test test/pr-limit.test.mjs`） | PR 大小：測試檔預設不算行數也不算檔案數、`countTests` 照算、排除檔照舊、改名的路徑；全域預設（`atrium.json` 的 `prLimit` 和環境變數）補上專案沒寫的項目，專案自己寫的優先；錯的值報錯 |
 | `lifecycle`（`node --test test/lifecycle.test.mjs`） | 戳記沒變不動、變了而且閒著才重新載入一次（忙碌、有排隊訊息、被中斷的一輪、沒有戳記都不動）；`/handover` 用角色的摘要指示、寫完才寫交接檔和通知啟動腳本、結束 pi；摘要失敗不換並說明，對話太短照樣換；`/handover all` 和指定終端由各 agent 閒下來時自己接、請求之後才啟動的不算、不是終端編號的拒絕；啟動腳本（假的 pi）：沒有換人時結束碼和參數跟以前一樣，換人時原地再啟動、只帶交接訊息、重新讀 `atrium.env`，fast worker 維持 fast，`PI_ATRIUM_NO_HANDOVER` 照舊 |
-| `worktree-only` | 開發一定在需求的 worktree：負責人沒有 bash，`worker_start`、`reviewer_start` 的 cwd 取自看板；worker、reviewer 在主 checkout 或不對的分支上拒絕啟動；write、edit、bash 寫主 checkout 被擋（大小寫、symlink、`git -C`、`cd`），繞過 hook 的寫法被擋，舊規則照樣命中；pre-commit hook 擋 main 上的 commit、`PI_ATRIUM_ALLOW_MAIN_COMMIT=1` 可以過、既有的 hook 保留並照樣執行、`core.hooksPath` 不裝；端到端：變更只在需求的分支，main 的 HEAD 和工作目錄不變；引擎模式記下沙箱外建好的 worktree |
+| `worktree-only` | 開發一定在需求的 worktree：負責人的工具剛好是白名單、白名單外的工具被擋下並記 ledger，沒有 bash，`worker_start`、`reviewer_start` 的 cwd 取自看板；worker、reviewer 在主 checkout 或不對的分支上拒絕啟動；write、edit、bash 寫主 checkout 被擋（大小寫、symlink、`git -C`、`cd`），繞過 hook 的寫法被擋，舊規則照樣命中；pre-commit hook 擋主 checkout 上任何分支的 commit、`PI_ATRIUM_ALLOW_MAIN_COMMIT=1` 可以過、既有的 hook 保留並照樣執行、`core.hooksPath` 不裝；端到端：變更只在需求的分支，main 的 HEAD 和工作目錄不變；引擎模式記下沙箱外建好的 worktree |
 | `routine` | worktree 裡的日常動作不問：`rm -r` 在 worktree 裡、`RAILS_ENV=test` 的 `db:` 任務、`curl` 打本機或 compose 服務、docker 的 `--env-file .env` 直接放行（ledger 記 `auto-allowed`、`by: "context"`）；超出的寫法（`rm -rf .`、`..`、指向外面的連結、`cd`、沒寫環境、`DATABASE_URL`、SQL、外部網址、`--resolve`、proxy、`cat .env`…）照舊問；主 checkout 沒有這個放行；`allowCommands` 的比對（`*` 蓋不到接在後面的指令）、要先核准整份清單、改了再問、蓋不掉 `git push`；全域的 `allowCommands`（`atrium.json`）：蓋不掉機密檔和專案清單蓋不掉的、預設清單每條都有理由、都會被問、沒有 `*`，沒核准時照舊擋、核准後放行並記 `by: "global-allow"`、清單改了再問；`req_worktree` 依 `worktreeFiles` 複製 `.env`、連結 `node_modules`，不放追蹤中的檔案、連到主 checkout 外的檔案、已經有的檔案 |
 | `bypass-fix` | 讓規則看錯指令的寫法照問或擋下：`rm -r` 目標的 brace expansion（`.pi-task/tmp/{..,a}/{..,a}/y`）和以 `.` 開頭的萬用字元、註解裡的引號（`grep foo f #'⏎rm -rf ~⏎#'`）、here-document、`$'…'`、反斜線換行、extglob 都不再被當成 worktree 裡的日常動作；`"rm" -rf`、`{rm,-rf,~}`、`rm ~ -rf`、`$'\x72m' -rf` 會問；`\r`、NBSP 直接擋（`odd-blank`）而不是無限遞迴；`allowCommands` 的 `*` 蓋不到 `#`、引號、反斜線、大括號；跟 `git archive origin/main` 的舊版逐條比較，沒有任何指令變成少問 |
 | `ask-relax` | 使用者核准的誤判不再問：檔名或只當文字的參數裡的 ssh（`hc-remote`）；反例照問（`ssh host`、`env ssh`、`xargs ssh`、`bash -c 'ssh …'`、`ssh $H`、`rg --pre ssh`、`git grep -O`、`man -P`、`./grep`、`git log --output=x.sh`、註解引號、`$[ ]`、大括號、萬用字元）；`ls ~/.ssh/…`、`test -e .env` 跟 main 一樣問；跟 `git archive origin/main` 的舊版逐條比較，只有 B4 少問，沒有指令多問 |

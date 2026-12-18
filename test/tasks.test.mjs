@@ -1,4 +1,5 @@
 // Tasks that belong to no project: dispatcher starts them, an assistant delivers, the person accepts.
+import { execSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -27,7 +28,9 @@ Object.assign(process.env, {
 	PI_ATRIUM_PROJECTS_ROOT: ROOT,
 	PATH: `${T}/bin:${process.env.PATH}`,
 });
-writeFileSync(`${T}/bin/hc`, `#!/bin/sh\necho "hc $*" >> ${HCLOG}\nexit 0\n`);
+// HCFAIL makes hc run fail, as when herdr cannot start the assistant
+const HCFAIL = `${T}/hc-fail`;
+writeFileSync(`${T}/bin/hc`, `#!/bin/sh\necho "hc $*" >> ${HCLOG}\nif [ "$1" = run ] && [ -e ${HCFAIL} ]; then echo "pi-assistant: command not found" >&2; exit 1; fi\nexit 0\n`);
 chmodSync(`${T}/bin/hc`, 0o755);
 await execReady(`${T}/bin/hc`);
 
@@ -103,7 +106,7 @@ check("task_start: folder, TASK.md and board entry", existsSync(`${DIR}/TASK.md`
 const taskMd = readFileSync(`${DIR}/TASK.md`, "utf8");
 check("TASK.md: brief, ops guardrail, delivery rules", taskMd.includes("SMART") && taskMd.includes("先唯讀檢查") && taskMd.includes("RESULT.md"), taskMd);
 check("task_start: assistant started in herdr, outliving the dispatcher", log().includes(`hc run --bg --outlive-parent --name a-${ID} --cwd ${DIR} pi-assistant`), log());
-check("task_start: duplicate id refused", d1.results[1].text.includes("已經存在"), d1.results[1].text);
+check("task_start: duplicate id refused, as an error", d1.results[1].isError === true && d1.results[1].text.includes("已經存在"), d1.results[1].text);
 const autoId = JSON.parse(d1.results[2].text)[0].text.match(/任務 (\S+)「/)?.[1] ?? "";
 check("task_start: id generated for a Chinese title", /^\d{8}-task-\d{6}$/.test(autoId), d1.results[2].text);
 check("task_accept refused before delivery", d1.results[3].text.includes("還沒交付"), d1.results[3].text);
@@ -168,8 +171,92 @@ const a3 = await run("assistant", `${TASKS}/${W2}`, [call("task_update", { statu
 check("task_update: decision reads as before; leaving blocked clears the reason", a3.results[0].text.includes("→ 卡住，需要你決定。") && !("blocked" in task(W2)), a3.results[0].text);
 
 // 4. outside herdr ----------------------------------------------------------------------------------
+// 4. outside herdr: an error before anything is made (no folder, no TASK.md, no board entry) ---------------------
 const d4 = await run("dispatcher", ROOT, [call("task_start", { title: "local", brief: "b", id: "20261207-local-only" })]);
-check("outside herdr: task created, tells how to start the assistant", existsSync(`${TASKS}/20261207-local-only/TASK.md`) && d4.results[0].text.includes("pi-assistant"), d4.results[0].text);
+check(
+	"outside herdr: an error (not_in_herdr), no folder, TASK.md or board entry left behind",
+	d4.results[0].isError === true && d4.results[0].text.includes("not_in_herdr") && !existsSync(`${TASKS}/20261207-local-only`) && !existsSync(`${HOME}/.pi/board/_tasks/20261207-local-only.json`),
+	d4.results[0].text,
+);
+
+// 4b. every other way task_start fails is an error too ------------------------------------------------
+mkdirSync(`${TASKS}/20261207-folder-taken`, { recursive: true });
+writeFileSync(HCFAIL, "");
+const d4b = await run(
+	"dispatcher",
+	ROOT,
+	[
+		call("task_start", { title: "bad", brief: "b", id: "Bad ID!" }),
+		call("task_start", { title: "taken", brief: "b", id: "20261207-folder-taken" }),
+		call("task_start", { title: "herdr fails", brief: "b", id: "20261207-hc-fails" }),
+	],
+	{ terminal: "t1" },
+);
+rmSync(HCFAIL);
+check("task_start: an invalid id is an error", d4b.results[0].isError === true && d4b.results[0].text.includes("任務 id 格式不對"), d4b.results[0].text);
+check("task_start: a folder already there is an error, the folder left as it was", d4b.results[1].isError === true && d4b.results[1].text.includes("已經存在") && !existsSync(`${TASKS}/20261207-folder-taken/TASK.md`), d4b.results[1].text);
+check("task_start: hc run failing is an error (start_failed) with herdr's message", d4b.results[2].isError === true && d4b.results[2].text.includes("start_failed") && d4b.results[2].text.includes("pi-assistant: command not found"), d4b.results[2].text);
+const d4c = await run("owner", ROOT, [call("task_start", { title: "x", brief: "b" })], { terminal: "t1" });
+check("task_start: anyone but the dispatcher gets an error", d4c.results[0].isError === true, d4c.results[0].text);
+
+// 5. the assistant never changes a project's main checkout: refused, pointed to the owner; reading still works --
+const sh = (c, cwd) => execSync(c, { cwd, stdio: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).toString();
+const SHOP = `${ROOT}/shop`;
+const DEEP = `${ROOT}/clients/acme`;
+for (const dir of [SHOP, DEEP]) {
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(`${dir}/app.rb`, "puts 1\n");
+	sh("git init -q -b main && git add . && git commit -qm init", dir);
+}
+const shopState = () => sh("git rev-parse HEAD; git status --porcelain --untracked-files=all", SHOP);
+const before = shopState();
+const a5 = await run(
+	"assistant",
+	DIR,
+	[
+		call("write", { path: `${SHOP}/new.rb`, content: "x" }),
+		call("edit", { path: `${SHOP}/app.rb`, edits: [{ oldText: "puts 1", newText: "puts 2" }] }),
+		call("bash", { command: `printf x >> ${SHOP}/app.rb` }),
+		call("bash", { command: `cd ${SHOP} && printf x >> app.rb` }),
+		call("bash", { command: `pushd ${SHOP} && touch y.rb` }),
+		call("write", { path: `${DEEP}/new.rb`, content: "x" }),
+		call("bash", { command: `git -C ${SHOP} commit --no-verify -qam x` }),
+		call("bash", { command: "git commit -n -qm x" }),
+		call("bash", { command: "git -c core.hooksPath=/dev/null commit -qm x" }),
+		call("bash", { command: "PI_ATRIUM_ALLOW_MAIN_COMMIT=1 git commit -qm x" }),
+		call("read", { path: `${SHOP}/app.rb` }),
+		call("bash", { command: `cat ${SHOP}/app.rb` }),
+	],
+	{ terminal: "t5" },
+);
+check(
+	"assistant: write / edit / bash into a project's main checkout (also via cd, pushd, a deeper repo) refused, pointed to the owner through task_update",
+	a5.results.slice(0, 6).every((r) => r.isError && r.text.includes("主 checkout") && r.text.includes("task_update") && r.text.includes("負責人")) &&
+		shopState() === before &&
+		!existsSync(`${DEEP}/new.rb`),
+	JSON.stringify(a5.results.slice(0, 6)),
+);
+check(
+	"assistant: ways past the pre-commit hook refused (--no-verify, -n, core.hooksPath, PI_ATRIUM_ALLOW_MAIN_COMMIT)",
+	a5.results.slice(6, 10).every((r) => r.isError && r.text.includes("pre-commit hook")),
+	JSON.stringify(a5.results.slice(6, 10)),
+);
+check(
+	"assistant: reading a project's main checkout still works (read, cat)",
+	!a5.results[10]?.isError && a5.results[10].text.includes("puts 1") && !a5.results[11]?.isError && a5.results[11].text.includes("puts 1"),
+	JSON.stringify(a5.results.slice(10)),
+);
+
+// its own task folder stays its own, even when it made it a git repo
+const OWN = `${TASKS}/20261214-script`;
+mkdirSync(OWN, { recursive: true });
+sh("git init -q -b main", OWN);
+const a6 = await run("assistant", OWN, [call("write", { path: "run.sh", content: "echo hi\n" }), call("bash", { command: "printf x >> notes.md && git add run.sh" })], { terminal: "t5" });
+check(
+	"assistant: its own task folder is writable even as a git repo",
+	a6.results.every((r) => !r.isError) && existsSync(`${OWN}/run.sh`) && existsSync(`${OWN}/notes.md`),
+	JSON.stringify(a6.results),
+);
 
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
 process.exit(failures ? 1 : 0);

@@ -262,6 +262,18 @@ export function stageText(r: Requirement): string {
 	return t;
 }
 
+/** Where a requirement's work is, for the person: its worktree and branch, or the branch until it has one. */
+export function whereText(r: Requirement): string {
+	if (r.type === "task") return "";
+	if (r.worktree) return `worktree：${r.worktree}（${r.branch}）`;
+	return r.branch ? `分支：${r.branch}` : "";
+}
+
+/** The worktree line for a report to the dispatcher: only once the requirement has one. */
+export function worktreeNote(r: Requirement): string {
+	return r.type !== "task" && r.worktree ? `\n${whereText(r)}` : "";
+}
+
 export function renderBoard(reqs: Requirement[]): string {
 	if (!reqs.length) return "看板上沒有需求。";
 	return reqs
@@ -277,7 +289,8 @@ export function renderBoard(reqs: Requirement[]): string {
 						r.evidence.reqChecks ? `，需求檢查 ${r.evidence.reqChecks.passed}/${r.evidence.reqChecks.total}` : ""
 					} @ ${r.evidence.commit.slice(0, 8)}`
 				: "";
-			return `• [${r.type === "task" ? "任務" : r.project}] ${r.id}　${r.title}\n  ${stageText(r)}　（${r.updated.slice(0, 16).replace("T", " ")}）${prs ? `\n  ${prs}` : ""}${ev}`;
+			const where = whereText(r);
+			return `• [${r.type === "task" ? "任務" : r.project}] ${r.id}　${r.title}\n  ${stageText(r)}　（${r.updated.slice(0, 16).replace("T", " ")}）${where ? `\n  ${where}` : ""}${prs ? `\n  ${prs}` : ""}${ev}`;
 		})
 		.join("\n");
 }

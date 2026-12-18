@@ -14,7 +14,8 @@
  * Starting it asks the person first.
  *
  * Tools
- *   task_start   (dispatcher)  create the folder and brief, start an assistant (or the admin) in herdr
+ *   task_start   (dispatcher)  create the folder and brief, start an assistant (or the admin) in herdr. Every failure is
+ *                              an error (isError); outside herdr it fails before anything is made (not_in_herdr)
  *   task_update  (assistant)   progress, blocked (with the reason: lib/blocked.ts), delivered (needs RESULT.md); reports to the dispatcher
  *   task_accept  (dispatcher)  the person accepted the delivery: done. In engine mode (PI_ATRIUM_ENGINE=1) the
  *                              person says so through the front end: an accept confirm (lib/ask-bridge.ts) it answers
@@ -53,26 +54,30 @@ export default function tasks(pi: ExtensionAPI) {
 			id: Type.Optional(Type.String({ description: "Optional id, lowercase, e.g. 20261207-nas-disk-report" })),
 		}),
 		async execute(_id, p, _signal, _onUpdate, ctx) {
-			if (role !== "dispatcher" && role !== "solo") return text("只有總管能開新任務。");
+			if (role !== "dispatcher" && role !== "solo") throw new Error("只有總管能開新任務。");
+			// before anything is made: outside herdr nothing would start, and the folder and board entry would be left behind
+			if (!process.env.HC_TERMINAL_ID) {
+				throw new Error("not_in_herdr：總管不在 herdr 裡（沒有 HC_TERMINAL_ID），沒辦法啟動助理，沒有建立任務。請使用者在 Herdr App 開分頁執行 pi-dispatcher 再來。");
+			}
 			const kind = (KINDS as readonly string[]).includes(p.kind ?? "") ? (p.kind as (typeof KINDS)[number]) : "other";
 			const id = p.id ?? newId(p.title);
-			if (!ID_RE.test(id)) return text(`任務 id 格式不對：${id}（小寫英數與 -，3 到 64 字）`);
+			if (!ID_RE.test(id)) throw new Error(`任務 id 格式不對：${id}（小寫英數與 -，3 到 64 字）`);
 			// a task that exists: started again only when herdr says its assistant (or admin) finished
 			const existing = readReq(TASKS_PROJECT, id);
 			const isAdmin = existing ? existing.owner === agentName(`admin-${id}`) : kind === "admin";
-			const resume = existing?.type === "task" && isOpen(existing) && !!existing.worktree && !!process.env.HC_TERMINAL_ID;
-			if (existing && !resume) return text(`任務 ${id} 已經存在。`);
+			const resume = existing?.type === "task" && isOpen(existing) && !!existing.worktree;
+			if (existing && !resume) throw new Error(`任務 ${id} 已經存在。`);
 			const who = isAdmin ? "管理員" : "助理";
 			const hc = (args: string[], timeout = 60_000) => pi.exec("hc", args, { timeout });
 			if (existing) {
 				// looked at before anything is asked: only one herdr says finished goes on
 				const t = await look(hc, existing.owner!).catch((e: Error) => e);
-				if (t instanceof Error) return text(`任務 ${id} 已經存在；看不到它的${who}：${t.message}`);
-				if (!finished(t)) return text(`任務 ${id} 已經存在，${who} ${existing.owner} ${t ? `還在（${t.state ?? "狀態不明"}${t.reason ? `，${t.reason}` : ""}）：要傳話用 agent_send` : "不在 herdr 裡"}。`);
+				if (t instanceof Error) throw new Error(`任務 ${id} 已經存在；看不到它的${who}：${t.message}`);
+				if (!finished(t)) throw new Error(`任務 ${id} 已經存在，${who} ${existing.owner} ${t ? `還在（${t.state ?? "狀態不明"}${t.reason ? `，${t.reason}` : ""}）：要傳話用 agent_send` : "不在 herdr 裡"}。`);
 			}
 			if (isAdmin) {
-				if (!adminEnabled()) return text("這個 office 關閉了管理員（引擎模式或 PI_ATRIUM_ADMIN=0），不能開管理員任務。");
-				if (!ctx.hasUI) return text("要請管理員處理全域設定，需要使用者在互動模式確認。");
+				if (!adminEnabled()) throw new Error("這個 office 關閉了管理員（引擎模式或 PI_ATRIUM_ADMIN=0），不能開管理員任務。");
+				if (!ctx.hasUI) throw new Error("要請管理員處理全域設定，需要使用者在互動模式確認。");
 				const [title, brief] = existing ? [existing.title, existing.spec?.goal ?? ""] : [p.title, p.brief];
 				const ok = await ctx.ui.confirm(
 					existing ? "管理員已經結束，要重新開它嗎？" : "要請管理員改全域設定嗎？",
@@ -80,13 +85,13 @@ export default function tasks(pi: ExtensionAPI) {
 					{ blockedKind: "permission" },
 				);
 				appendLedger({ type: "admin-start", title, decision: ok ? "approved" : "denied" });
-				if (!ok) return text("使用者沒有同意啟動管理員。");
+				if (!ok) throw new Error("使用者沒有同意啟動管理員。");
 			}
 			const dir = existing?.worktree ?? join(TASKS_ROOT, id);
 			let r: Requirement;
 			if (existing) r = existing;
 			else {
-				if (existsSync(dir)) return text(`${dir} 已經存在，換一個 id。`);
+				if (existsSync(dir)) throw new Error(`${dir} 已經存在，換一個 id。`);
 				mkdirSync(dir, { recursive: true });
 				r = taskRequirement({ id, dir, title: p.title, brief: p.brief, kind, done: p.done ?? [], by: role });
 				writeFileSync(join(dir, "TASK.md"), renderTaskMd(r, kind));
@@ -95,11 +100,6 @@ export default function tasks(pi: ExtensionAPI) {
 			}
 
 			const launcher = isAdmin ? "pi-admin" : "pi-assistant";
-			if (!process.env.HC_TERMINAL_ID) {
-				return text(
-					`已建立任務 ${id}：${dir}\n不在 herdr 裡，沒辦法自動啟動${who}。請在 Herdr App 開分頁，到這個資料夾執行 ${launcher}，或：hc run --bg --outlive-parent --name ${r.owner} --cwd ${dir} ${launcher} "照 TASK.md 做"`,
-				);
-			}
 			const name = r.owner!;
 			const message = existing ? `任務說明在 ${dir}/TASK.md，接著做。\n\n${p.brief}` : `任務說明在 ${dir}/TASK.md，現在開始。`;
 			let got: Reached;
@@ -108,10 +108,10 @@ export default function tasks(pi: ExtensionAPI) {
 				got = await sendOrStart(hc, { name, cwd: dir, message, run: (m) => ["run", "--bg", "--outlive-parent", "--name", name, "--cwd", dir, launcher, m], handoff: taskHandoff(name, dir, isAdmin), first: existing ? "look" : "run" });
 			} catch (e) {
 				if (!(e instanceof StartError)) throw e;
-				if (existing || !e.result) return text(`啟動${who}失敗（${e.kind}）：${e.message}`);
-				return text(`已建立任務 ${id}（${dir}），但啟動${who}失敗：${e.result.stdout}`);
+				if (existing || !e.result) throw new Error(`啟動${who}失敗（${e.kind}）：${e.message}`);
+				throw new Error(`start_failed：已建立任務 ${id}（${dir}），但啟動${who}失敗：${(e.result.stderr || e.result.stdout).trim()}。請使用者看 herdr 是否正常，或在 Herdr App 開分頁，到這個資料夾執行 ${launcher}。`);
 			}
-			if (got.action === "left") return text(`任務 ${id} 已經存在，${who} ${name} 還在（${got.prev?.state ?? "狀態不明"}）：要傳話用 agent_send。`);
+			if (got.action === "left") throw new Error(`任務 ${id} 已經存在，${who} ${name} 還在（${got.prev?.state ?? "狀態不明"}）：要傳話用 agent_send。`);
 			if (got.action === "restarted") return text(`任務 ${id} 的${who} ${name} 之前已經結束（${endedText(got.prev!)}）：已清掉舊的，在 ${dir} 重新啟動，提醒它先讀 TASK.md 和已有的成果。`);
 			return text(`已開始任務 ${id}「${r.title}」：${who} ${r.owner} 在 ${dir} 工作${isAdmin ? "，每個變更都會請使用者核准" : ""}，交付時會回報。`);
 		},

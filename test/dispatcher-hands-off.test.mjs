@@ -1,11 +1,13 @@
 // The dispatcher only reads and hands on (extensions/dispatch.ts, extensions/roles.ts): no bash, edit or write;
 // a project's request goes to its owner, one that belongs to no project to an assistant; when that cannot be
 // done the tool says why, and nothing in the project changes.
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 import { execReady } from "./exec-ready.mjs";
+import { hcSent } from "./hc-sent.mjs";
+import { INTRUDERS, intruderCalls, intruders } from "./intruders.mjs";
 
 const HOME = process.env.PIKIT_TEST_HOME;
 const TMP = process.env.PIKIT_TEST_TMP;
@@ -73,21 +75,21 @@ const ledger = () =>
 const git = (repo) => execSync("git rev-parse HEAD; git status --porcelain --untracked-files=all", { cwd: repo, encoding: "utf8" });
 const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args));
 
-async function run(steps, { terminal = "t1", path = `${T}/bin` } = {}) {
-	process.env.PI_ATRIUM_ROLE = "dispatcher";
+async function run(steps, { terminal = "t1", path = `${T}/bin`, extensions = [], role = "dispatcher", cwd = ROOT, ui } = {}) {
+	process.env.PI_ATRIUM_ROLE = role;
 	process.env.PATH = `${path}:${BASE_PATH}`;
 	if (terminal) process.env.HC_TERMINAL_ID = terminal;
 	else delete process.env.HC_TERMINAL_ID;
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 	faux.setResponses([...steps, fauxAssistantMessage("done")]);
-	const loader = new DefaultResourceLoader({ cwd: ROOT, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider)] });
+	const loader = new DefaultResourceLoader({ cwd, agentDir: `${HOME}/.pi/agent`, extensionFactories: [(pi) => pi.registerProvider(faux.provider), ...extensions] });
 	await loader.reload();
-	const { session } = await createAgentSession({ cwd: ROOT, agentDir: `${HOME}/.pi/agent`, resourceLoader: loader, sessionManager: SessionManager.inMemory(), model: faux.getModel() });
-	await session.bindExtensions({});
+	const { session } = await createAgentSession({ cwd, agentDir: `${HOME}/.pi/agent`, resourceLoader: loader, sessionManager: SessionManager.inMemory(), model: faux.getModel() });
+	await session.bindExtensions(ui ? { uiContext: ui, mode: "interactive" } : {});
 	const active = session.agent.state.tools.map((t) => t.name);
 	const results = [];
 	session.subscribe((e) => {
-		if (e.type === "tool_execution_end") results.push({ isError: e.isError, text: show(e.result?.content ?? e.result) });
+		if (e.type === "tool_execution_end") results.push({ name: e.toolName, isError: e.isError, text: show(e.result?.content ?? e.result) });
 	});
 	await session.prompt("go");
 	session.dispose();
@@ -110,6 +112,25 @@ check(
 	t.active.join(","),
 );
 check("dispatcher: bash, write and edit calls all fail", t.results.length === 3 && t.results.every((r) => r.isError), show(t.results));
+
+// 1b. an allowlist: exactly its tools, and anything else that gets in is blocked and written down -----------------
+const DISPATCHER_TOOLS = ["read", "grep", "find", "ls", "projects_list", "board", "req_verify", "stage_approve", "req_kill", "metrics", "impossible", "task_start", "task_accept", "owner_dispatch", "agent_send", "terminals"];
+const same = (a, b) => show([...a].sort()) === show([...b].sort());
+const ix = intruders();
+const ti = await run([intruderCalls(fauxAssistantMessage, fauxToolCall)], { extensions: [ix.extension] });
+check("dispatcher: active tools at session start are exactly the allowlist (other extensions' tools left out)", same(ti.active, DISPATCHER_TOOLS), ti.active.join(","));
+check("dispatcher: active tools when the run starts are exactly the allowlist", same(ix.seen.atStart ?? [], DISPATCHER_TOOLS), show(ix.seen.atStart));
+const blockedD = INTRUDERS.map((n) => ti.results.find((r) => r.name === n));
+check(
+	"dispatcher: mcp__*, codemode, tool_search, another extension's tool and a late tool are all blocked, none ran",
+	blockedD.every((r) => r?.isError && r.text.includes("總管只能用自己的工具")) && !ti.results.some((r) => r.text.includes("RAN")),
+	show(ti.results),
+);
+check(
+	"dispatcher: each blocked call is in the ledger (rule tool-allowlist)",
+	INTRUDERS.every((n) => ledger().some((e) => e.rule === "tool-allowlist" && e.decision === "blocked" && e.detail === `dispatcher ${n}`)),
+	show(ledger().filter((e) => e.rule === "tool-allowlist")),
+);
 
 // 2. a project's request goes to its owner ----------------------------------------------------------
 const REQ = "購物車加上優惠券：結帳頁可以輸入代碼";
@@ -153,6 +174,11 @@ check(
 writeFileSync(HCLOG, "");
 const f1 = await run([call("owner_dispatch", { project: "nope", request: "x" })]);
 check("failure unknown_project: no such project, nothing asked of herdr", f1.results[0]?.isError && f1.results[0].text.includes("unknown_project") && f1.results[0].text.includes("找不到專案") && log() === "", show(f1.results));
+check(
+	"failure unknown_project: check the name with projects_list and ask the person; not pointed to task_start",
+	f1.results[0].text.includes("projects_list") && f1.results[0].text.includes("向使用者確認") && f1.results[0].text.includes("不要改用 task_start") && !/用 task_start/.test(f1.results[0].text.replace("不要改用 task_start", "")),
+	show(f1.results),
+);
 
 const f2 = await run([call("owner_dispatch", { project: "web", request: "x" })], { terminal: null });
 writeFileSync(DOWN, "");
@@ -190,5 +216,47 @@ check(
 
 // 5. after all of it the projects' main checkouts are as they were ----------------------------------
 check("main checkout unchanged: HEAD and git status of both projects as before", git(SHOP) === shopBefore && git(`${ROOT}/web`) === webBefore, `${git(SHOP)}\n${git(`${ROOT}/web`)}`);
+
+// 7. the dispatcher outside herdr: the status bar says so for as long as it runs, and a warning once ----------------
+const statuses = [];
+const notes = [];
+// a plain object: pi copies the UI context's own properties (a Proxy would lose them)
+const ui = { setStatus: (key, v) => statuses.push([key, v]), notify: (m, level) => notes.push([m, level]), confirm: async () => false };
+await run([], { terminal: null, ui });
+check(
+	"outside herdr: status bar 總管 · 不在 herdr（無法派工）, and a warning",
+	statuses.some(([k, v]) => k === "pi-atrium-role" && v === "總管 · 不在 herdr（無法派工）") && notes.some(([m, level]) => level === "warning" && m.includes("不在 herdr")),
+	show([statuses, notes]),
+);
+statuses.length = 0;
+notes.length = 0;
+await run([], { terminal: "t1", ui });
+check("in herdr: the status bar names the dispatcher and its terminal (t1), no warning", statuses.some(([k, v]) => k === "pi-atrium-role" && v.includes("t1") && !v.includes("不在 herdr")) && !notes.some(([m]) => m.includes("不在 herdr")), show([statuses, notes]));
+
+// 8. bin/pi-dispatcher refuses to start outside herdr, unless only looking or asking pi about itself ----------------
+const REPO = new URL("..", import.meta.url).pathname;
+const FAKE_PI = `${T}/fake-pi`;
+writeFileSync(FAKE_PI, `#!/bin/sh\necho "$PI_ATRIUM_ROLE $*" >> ${T}/fake-pi.args\n`);
+chmodSync(FAKE_PI, 0o755);
+await execReady(FAKE_PI);
+writeFileSync(`${T}/atrium.env`, "export PI_ATRIUM_PROVIDER=''\n");
+const launch = (args, env = {}) => {
+	rmSync(`${T}/fake-pi.args`, { force: true });
+	const base = { ...process.env, PATH: BASE_PATH, PI_ATRIUM_ENV: `${T}/atrium.env`, PI_ATRIUM_PI_BIN: FAKE_PI };
+	delete base.HC_TERMINAL_ID;
+	delete base.PI_ATRIUM_ALLOW_NO_HERDR;
+	delete base.PI_ATRIUM_ENGINE;
+	delete base.PI_ATRIUM_DATA;
+	const r = spawnSync(`${REPO}bin/pi-dispatcher`, args, { encoding: "utf8", env: { ...base, ...env } });
+	return { ...r, pi: existsSync(`${T}/fake-pi.args`) ? readFileSync(`${T}/fake-pi.args`, "utf8") : "" };
+};
+const l1 = launch(["hi"]);
+check("pi-dispatcher without HC_TERMINAL_ID: exit 1, says to start it in Herdr, pi never runs", l1.status === 1 && l1.stderr.includes("Herdr App") && l1.stderr.includes("PI_ATRIUM_ALLOW_NO_HERDR=1") && l1.pi === "", `${l1.status} ${l1.stderr}`);
+const l2 = launch(["hi"], { PI_ATRIUM_ALLOW_NO_HERDR: "1" });
+check("pi-dispatcher with PI_ATRIUM_ALLOW_NO_HERDR=1: starts (to look at the board)", l2.status === 0 && l2.pi === "dispatcher hi\n", `${l2.status} ${l2.stderr} ${l2.pi}`);
+const l3 = ["--version", "--help", "-h", "--list-models"].map((a) => launch([a]));
+check("pi-dispatcher --version, --help, -h, --list-models: run outside herdr too", l3.every((r, i) => r.status === 0 && r.pi === `dispatcher ${["--version", "--help", "-h", "--list-models"][i]}\n`), show(l3.map((r) => [r.status, r.stderr, r.pi])));
+const l4 = launch(["hi"], { HC_TERMINAL_ID: "t1" });
+check("pi-dispatcher in herdr (HC_TERMINAL_ID): starts as before", l4.status === 0 && l4.pi === "dispatcher hi\n" && l4.stderr === "", `${l4.status} ${l4.stderr} ${l4.pi}`);
 
 process.exit(failures ? 1 : 0);

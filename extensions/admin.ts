@@ -18,7 +18,11 @@
  *
  * Shell: read-only commands run freely; anything else shows the command (with warnings from the
  * permission rules) and waits for approval. Without a UI everything that needs approval is blocked.
- * Rules with severity "deny" (the engine's write commands and tokens) block first, read-only or not.
+ * Rules with severity "deny" (the engine's write commands and tokens) block first, read-only or not, and so do
+ * ways past the pre-commit hook (HOOK_BYPASS: --no-verify, -n, core.hooksPath, PI_ATRIUM_ALLOW_MAIN_COMMIT).
+ *
+ * A project's main checkout (lib/main-checkout.ts): a write, an edit or a command that is not read-only and names
+ * one shows "⚠ 這是專案主 checkout" first in the dialog's title and text. The approval works as before.
  *
  * Off in engine mode (PI_ATRIUM_ENGINE=1) and with PI_ATRIUM_ADMIN=0: every tool call is blocked.
  */
@@ -28,6 +32,7 @@ import { dirname, join, relative } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, expandHome, getRole, IMPOSSIBLE_FILE, isWithin, LEDGER_DIR, MEMORY_ROOT, PLUGINS_DIR, STATE_DIR, TASKS_ROOT } from "./lib/common.ts";
 import { adminEnabled, config, configFile, engineAuthDir } from "./lib/config.ts";
+import { bashTouchesMain, HOOK_BYPASS, inMainCheckout, mainScope } from "./lib/main-checkout.ts";
 import { BASH_RULES, flowStoreDir, isSecretPath } from "./lib/rules.ts";
 
 export const BACKUP_DIR = join(STATE_DIR, "backups");
@@ -130,6 +135,9 @@ export function isReadOnly(command: string): boolean {
 	});
 }
 
+/** The line that opens the dialog when an action reaches a project's main checkout. */
+const mainMark = (main: string | undefined) => (main ? `⚠ 這是專案主 checkout（${main}）` : "");
+
 async function approve(ctx: ExtensionContext, title: string, body: string, kind: string, detail: string): Promise<boolean> {
 	if (!ctx.hasUI) {
 		appendLedger({ type: "admin", kind, decision: "blocked-no-ui", detail: detail.slice(0, 300) });
@@ -181,10 +189,11 @@ export default function admin(pi: ExtensionAPI) {
 				preview = edits.map((e) => diff(e.oldText ?? "", e.newText ?? "")).join("\n⋯\n");
 			}
 			const warn = impact(target);
+			const main = mainMark(inMainCheckout(target, ctx.cwd, mainScope(ctx.cwd, [TASKS_ROOT])));
 			const ok = await approve(
 				ctx,
-				`${old ? "修改" : "新增"}全域檔案：${target.replace(homedir(), "~")}`,
-				`${warn ? `${warn}\n\n` : ""}${preview}`,
+				`${main ? `${main}：` : ""}${old ? "修改" : "新增"}全域檔案：${target.replace(homedir(), "~")}`,
+				`${main ? `${main}\n\n` : ""}${warn ? `${warn}\n\n` : ""}${preview}`,
 				event.toolName,
 				target,
 			);
@@ -201,9 +210,20 @@ export default function admin(pi: ExtensionAPI) {
 				appendLedger({ type: "admin", kind: denied.id, decision: "blocked", detail: command.slice(0, 300) });
 				return { block: true, reason: `不允許：${denied.label}。這類動作只能由使用者或引擎執行，不能核准。` };
 			}
+			if (HOOK_BYPASS.test(command)) {
+				appendLedger({ type: "admin", kind: "hook-bypass", decision: "blocked", detail: command.slice(0, 300) });
+				return { block: true, reason: "不能繞過 pre-commit hook（--no-verify、-n、core.hooksPath、PI_ATRIUM_ALLOW_MAIN_COMMIT），也不能核准。真的要在主 checkout commit，請使用者自己執行。" };
+			}
 			if (isReadOnly(command)) return undefined;
 			const hits = BASH_RULES.filter((r) => r.pattern.test(command)).map((r) => `⚠ ${r.label}`);
-			const ok = await approve(ctx, "管理員要執行指令", `${hits.length ? `${hits.join("\n")}\n\n` : ""}$ ${command}`, "bash", command);
+			const main = mainMark(bashTouchesMain(command, ctx.cwd, mainScope(ctx.cwd, [TASKS_ROOT])));
+			const ok = await approve(
+				ctx,
+				`${main ? `${main}：` : ""}管理員要執行指令`,
+				`${main ? `${main}\n\n` : ""}${hits.length ? `${hits.join("\n")}\n\n` : ""}$ ${command}`,
+				"bash",
+				command,
+			);
 			return ok ? undefined : { block: true, reason: "使用者沒有核准這個指令。請問使用者要怎麼調整，不要換個方式再試。" };
 		}
 

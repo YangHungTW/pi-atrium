@@ -122,7 +122,7 @@ const launch = (bin, env = {}, envFile = "export PI_ATRIUM_PROVIDER=''\n") => {
 	writeFileSync(`${T}/atrium.env`, envFile);
 	const r = spawnSync(join(REPO, "bin", bin), ["hi"], {
 		encoding: "utf8",
-		env: { PATH: process.env.PATH, HOME: `${T}/home`, PI_ATRIUM_ENV: `${T}/atrium.env`, PI_ATRIUM_PI_BIN: FAKE_PI, PI_ATRIUM_CONFIG: `${T}/no-atrium.json`, ...env },
+		env: { PATH: process.env.PATH, HOME: `${T}/home`, PI_ATRIUM_ENV: `${T}/atrium.env`, PI_ATRIUM_PI_BIN: FAKE_PI, PI_ATRIUM_CONFIG: `${T}/no-atrium.json`, HC_TERMINAL_ID: "t1", ...env }, // in herdr: pi-dispatcher refuses to start outside it
 	});
 	return { ...r, retention: r.stdout.match(/^RETENTION (.*)$/m)?.[1], mark: r.stdout.match(/^MARK (.*)$/m)?.[1] };
 };
