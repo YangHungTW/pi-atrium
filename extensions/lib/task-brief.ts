@@ -1,7 +1,6 @@
 /**
- * A task (work that belongs to no project, tasks.ts) as the board and its folder hold it: shared by task_start
- * and the engine interface's `dispatch --task` (lib/dispatch.ts), so both make the same task.
- * No pi imports: bin/pi-atrium runs it.
+ * A task (work that belongs to no project, tasks.ts) as the board and its folder hold it (task_start).
+ * No pi imports.
  */
 import type { Requirement } from "./board-store.ts";
 import { agentName, clock, type Role, TASKS_PROJECT } from "./common.ts";

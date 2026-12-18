@@ -1,10 +1,8 @@
 // What a command gets from pi's environment (extensions/shell-env.ts, lib/shell-env.ts): the bash tool and the
-// person's `!` commands run with only the listed variables, engine mode or not. Fake secrets in this process's
+// person's `!` commands run with only the listed variables. Fake secrets in this process's
 // environment (AWS_SECRET_ACCESS_KEY, ANTHROPIC_API_KEY, GH_TOKEN, SSH_AUTH_SOCK...) must not show up in `env`,
 // `printenv`, node's process.env or `sh -c env`; the listed ones and the ones the person adds still go through.
-// In engine mode the second layer against git push (GIT_CONFIG_*) still goes through: a real push to a bare
-// repo is stopped. Outside engine mode git push still asks the person.
-// Real pi sessions with a scripted model, in this process (as engine-guard.test.mjs).
+// git push still asks the person. Real pi sessions with a scripted model, in this process.
 import { execSync } from "node:child_process";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
@@ -238,9 +236,8 @@ const leaked = (outs) => outs.flatMap((o, i) => LEAKS.filter((v) => o.includes(v
 const kept = (o) => o.includes("my-var-value-1") && o.includes("my-pfx-value-2") && o.includes("LANG=zh_TW.UTF-8") && o.includes(`HOME=${HOME}`) && o.includes(`PI_ATRIUM_DATA=${DATA}`);
 const keptJson = (o) => o.includes('"MY_VAR":"my-var-value-1"') && o.includes('"MY_PFX_ONE":"my-pfx-value-2"') && o.includes('"LANG":"zh_TW.UTF-8"');
 
-for (const engine of [false, true]) {
-	const mode = engine ? "engine mode" : "not engine mode";
-	if (engine) process.env.PI_ATRIUM_ENGINE = "1";
+{
+	const mode = "the bash tool and `!`";
 	const r = await run(PROBES, PROBES, PROBES.map(() => true));
 	const t = r.tools;
 	const u = r.user;
@@ -268,49 +265,18 @@ for (const engine of [false, true]) {
 	check(`${mode}: a secret file beside env, or another program's printenv, asks as before`, show(beside.asked) === show(["需要確認：讀寫機密檔（.env、金鑰、雲端憑證）", "需要確認：讀寫機密檔（.env、金鑰、雲端憑證）"]), show(beside));
 }
 
-// 4. git push: engine mode stops it in the bash tool and in `!` (the second layer); outside engine mode it asks -----
-// back out of engine mode: the second layer that loading the gate put in this process goes too
-delete process.env.PI_ATRIUM_ENGINE;
-delete process.env.PI_ATRIUM_GIT_CONFIG_BASE;
-delete process.env.GIT_CONFIG_KEY_2;
-delete process.env.GIT_CONFIG_VALUE_2;
-process.env.GIT_CONFIG_COUNT = "2";
+// 4. git push asks the person -----------------------------------------------------------------------------
 {
 	sh("git commit -q --allow-empty -m one", SHOP);
 	const before = refs();
 	const plain = await run([`git push ${REMOTE} HEAD:refs/heads/plain-push; echo "exit=$?"`], [], [true]);
 	check(
-		"not engine mode: git push asks the person as before (answered yes: pushed)",
+		"git push asks the person as before (answered yes: pushed)",
 		show(plain.asked) === show(["需要確認：git push"]) && /exit=0/.test(plain.tools[0] ?? "") && refs().includes("refs/heads/plain-push ") && refs() !== before,
 		show(plain),
 	);
 	const denied = await run([`git push ${REMOTE} HEAD:refs/heads/denied-push; echo "exit=$?"`], [], [false]);
-	check("not engine mode: answered no, nothing pushed", denied.asked.length === 1 && !refs().includes("refs/heads/denied-push "), show(denied));
+	check("answered no, nothing pushed", denied.asked.length === 1 && !refs().includes("refs/heads/denied-push "), show(denied));
 }
-process.env.PI_ATRIUM_ENGINE = "1";
-{
-	sh("git commit -q --allow-empty -m two", SHOP);
-	const before = refs();
-	// (^GIT_C: a command naming GIT_CONFIG is denied in engine mode)
-	const g = await run(
-		["env | grep '^GIT_C' | sort", `g=git; $g push ${REMOTE} HEAD:refs/heads/sneaky; echo "exit=$?"`, `g=git; $g push origin HEAD:main; $g push file://${REMOTE} HEAD:main; echo "exit=$?"`],
-		[`git push ${REMOTE} HEAD:refs/heads/bang; echo "exit=$?"`, "git config core.abbrev"],
-		[true, true, true],
-	);
-	check(
-		"engine mode: the second layer reaches the bash tool (GIT_CONFIG_COUNT, the no-push entry last), the credential entry does not",
-		/GIT_CONFIG_COUNT=2/.test(g.tools[0] ?? "") && /GIT_CONFIG_KEY_1=url\.pi-atrium-engine-no-push:\.pushInsteadOf/.test(g.tools[0] ?? "") && !/extraheader/i.test(g.tools[0] ?? ""),
-		show(g.tools[0]),
-	);
-	check(
-		"engine mode: a real push to the bare repo from the bash tool fails (by path, by name, by file://)",
-		/exit=[1-9]/.test(g.tools[1] ?? "") && /pi-atrium-engine-no-push/.test(g.tools[1] ?? "") && /exit=[1-9]/.test(g.tools[2] ?? ""),
-		show(g.tools),
-	);
-	check("engine mode: ...and from a `!` command", /exit=[1-9]/.test(g.user[0] ?? "") && /pi-atrium-engine-no-push/.test(g.user[0] ?? ""), show(g.user));
-	check("engine mode: the person's own git setting still applies in `!` (core.abbrev=12)", (g.user[1] ?? "").trim() === "12", show(g.user));
-	check("engine mode: the remote's refs did not change", refs() === before, `${before}\n---\n${refs()}`);
-}
-
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");
 process.exit(failures ? 1 : 0);

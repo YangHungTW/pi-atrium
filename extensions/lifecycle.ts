@@ -90,7 +90,7 @@ export default function lifecycle(pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const target = String(args ?? "").trim();
 			if (!target) {
-				if (!go) return ctx.ui.notify("這個 agent 不是用支援換人的啟動腳本開的（pi-dispatcher、pi-owner…，引擎模式除外），沒辦法原地換人。", "error");
+				if (!go) return ctx.ui.notify("這個 agent 不是用支援換人的啟動腳本開的（pi-dispatcher、pi-owner…），沒辦法原地換人。", "error");
 				if (busy) return ctx.ui.notify("已經在換人或重新載入了。", "info");
 				ctx.ui.notify("換人：先寫交接摘要，寫完會在這個終端開新的 session。", "info");
 				return handOver(ctx);

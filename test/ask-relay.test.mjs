@@ -208,7 +208,7 @@ const ROLES = ["dispatcher", "owner", "worker", "reviewer", "verifier", "researc
 const by = Object.fromEntries(ROLES.map((r) => [r, registered({ PI_ATRIUM_ROLE: r })]));
 check("/asks is a command of the dispatcher", by.dispatcher.commands.includes("asks"), show(by.dispatcher.commands));
 check("no other role has it", ROLES.slice(1).every((r) => !by[r].commands.includes("asks") && by[r].commands.includes("status")), show(by));
-check("manager off (PI_ATRIUM_MANAGER=0), engine mode: the dispatcher has no /asks either", !registered({ PI_ATRIUM_MANAGER: "0" }).commands.includes("asks") && !registered({ PI_ATRIUM_ENGINE: "1" }).commands.includes("asks"));
+check("manager off (PI_ATRIUM_MANAGER=0): the dispatcher has no /asks either", !registered({ PI_ATRIUM_MANAGER: "0" }).commands.includes("asks"));
 check("no tool came with it, for any role: the registered tools are the ones there were, none named for asks, keys or relaying", ROLES.every((r) => show([...by[r].tools].sort()) === show([...TOOLS].sort())) && !TOOLS.some((t) => /(^|_)asks?(_|$)|relay|keys|answer|permission/.test(t)), show(by.dispatcher.tools));
 const src = (dir) => readdirSync(`${REPO}/${dir}`).filter((f) => f.endsWith(".ts")).map((f) => [`${dir}/${f}`, readFileSync(`${REPO}/${dir}/${f}`, "utf8")]);
 const all = [...src("extensions"), ...src("extensions/lib")];

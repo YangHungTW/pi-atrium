@@ -16,8 +16,7 @@
  * Tools
  *   task_start   (dispatcher)  create the folder and brief, start an assistant (or the admin) in herdr
  *   task_update  (assistant)   progress, blocked (with the reason: lib/blocked.ts), delivered (needs RESULT.md); reports to the dispatcher
- *   task_accept  (dispatcher)  the person accepted the delivery: done. In engine mode (PI_ATRIUM_ENGINE=1) the
- *                              person says so through the front end: an accept confirm (lib/ask-bridge.ts) it answers
+ *   task_accept  (dispatcher)  the person accepted the delivery (their word to the dispatcher): done
  * Killing a task uses req_kill with project "_tasks".
  */
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -28,8 +27,7 @@ import { ID_RE, isOpen, readReq, type Requirement, STATUS_LABEL, type Status, st
 import { blockFor, REASON_HELP, releaseWaiters } from "./lib/blocked.ts";
 import { agentName, appendLedger, clock, getRole, isWithin, TASKS_PROJECT, TASKS_ROOT } from "./lib/common.ts";
 import { endedText, finished, look, type Reached, sendOrStart, StartError, taskHandoff } from "./lib/restart.ts";
-import { confirmVia } from "./lib/ask-bridge.ts";
-import { adminEnabled, engineMode } from "./lib/config.ts";
+import { adminEnabled } from "./lib/config.ts";
 import { hcSend, reportToDispatcher } from "./lib/herdr.ts";
 import { progressOnly } from "./lib/progress.ts";
 import { KIND_LABEL, KINDS, newId, renderTaskMd, taskRequirement } from "./lib/task-brief.ts";
@@ -71,7 +69,7 @@ export default function tasks(pi: ExtensionAPI) {
 				if (!finished(t)) return text(`任務 ${id} 已經存在，${who} ${existing.owner} ${t ? `還在（${t.state ?? "狀態不明"}${t.reason ? `，${t.reason}` : ""}）：要傳話用 agent_send` : "不在 herdr 裡"}。`);
 			}
 			if (isAdmin) {
-				if (!adminEnabled()) return text("這個 office 關閉了管理員（引擎模式或 PI_ATRIUM_ADMIN=0），不能開管理員任務。");
+				if (!adminEnabled()) return text("這個 office 關閉了管理員（PI_ATRIUM_ADMIN=0），不能開管理員任務。");
 				if (!ctx.hasUI) return text("要請管理員處理全域設定，需要使用者在互動模式確認。");
 				const [title, brief] = existing ? [existing.title, existing.spec?.goal ?? ""] : [p.title, p.brief];
 				const ok = await ctx.ui.confirm(
@@ -164,20 +162,11 @@ export default function tasks(pi: ExtensionAPI) {
 		label: "Accept task",
 		description: "The person accepted a task's delivery: mark it done. Only on the person's word. If they want changes instead, send them to the assistant (hc send a-<id>).",
 		parameters: Type.Object({ id: Type.String({ description: "Task id" }) }),
-		async execute(_id, p, _signal, _onUpdate, ctx) {
+		async execute(_id, p, _signal, _onUpdate, _ctx) {
 			if (role !== "dispatcher" && role !== "solo") return text("只有總管能收下任務。");
 			const r = readReq(TASKS_PROJECT, p.id);
 			if (!r || r.type !== "task") return text(`找不到任務 ${p.id}。`);
 			if (r.status !== "delivered") return text(`任務還沒交付（${STATUS_LABEL[r.status]}），不能收下。`);
-			// engine mode: the person accepts in the front end (pi-atrium decide accept); without it, their word to the dispatcher
-			if (engineMode()) {
-				const { ok, ended } = await confirmVia(ctx, `收下任務 ${r.id}？`, r.title, { kind: "accept", subject: { project: TASKS_PROJECT, req: r.id }, dialog: { blockedKind: "permission" } });
-				if (!ok) return text(ended === "cancelled" ? "已取消，沒有收下。" : "使用者沒有確認收下。");
-				// the task may have changed while the person decided
-				const now = readReq(TASKS_PROJECT, p.id);
-				if (now?.status !== "delivered") return text(`任務已經不是已交付（${now ? STATUS_LABEL[now.status] : "不見了"}），沒有收下。`);
-				Object.assign(r, now);
-			}
 			const now = clock().toISOString();
 			r.status = "done";
 			r.updated = now;

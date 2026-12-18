@@ -25,17 +25,14 @@ import { awaitingPrs, type AwaitingPr, daysUntil, isOpen, type Requirement, read
 import { clock, QUICK_CMD_MS } from "./common.ts";
 import { config, managerEnabled } from "./config.ts";
 import { lastSeq, type StoredEvent } from "./events.ts";
-import { paired, storedFingerprint } from "./engine-auth.ts";
 import { STAGE_TYPES, stageName } from "./flow.ts";
 import { say } from "./flow-text.ts";
 import { projectFlowSync } from "./project.ts";
 
 export const PROTOCOL = 1;
 export const PROTOCOLS = [PROTOCOL] as const;
-/** Subcommands this engine implements and anyone may run (report is not implemented: unsupported). */
+/** Subcommands this engine implements: all of them read only (answer, decide, dispatch and report: unsupported). */
 export const CAPABILITIES = ["status", "board", "req", "events"] as const;
-/** The write subcommands (lib/engine-write.ts): listed only once the office is paired (engine pair). */
-export const WRITE_CAPABILITIES = ["answer", "decide", "dispatch"] as const;
 
 // --- output shapes (docs/engine.schema.json) --------------------------------------------
 // A requirement as the protocol shows it, and what waits for the person, come from the shared core
@@ -67,20 +64,13 @@ export interface EngineStatus {
 // --- queries --------------------------------------------------------------------------
 
 export function engineInfo() {
-	const stored = storedFingerprint();
 	return {
 		protocol: PROTOCOL,
 		engine: "pi-atrium",
 		version: packageVersion(),
 		commit: commit(),
 		protocols: [...PROTOCOLS],
-		capabilities: [...CAPABILITIES, ...(paired() ? WRITE_CAPABILITIES : [])],
-		/** Whether atrium's token is paired (engine pair). */
-		paired: paired(),
-		/** The hash file's first 8 hex (= sha256(token)'s): atrium compares it with its own token's. null: none to give. */
-		fingerprint: stored.fingerprint,
-		/** Why there is no fingerprint although there is a hash file (symlink, nlink, mode, owner...); null otherwise. */
-		fingerprintProblem: stored.problem,
+		capabilities: [...CAPABILITIES],
 		stageKinds: [...STAGE_TYPES],
 		pi: { version: piVersion() },
 	};

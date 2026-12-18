@@ -1,6 +1,6 @@
 /**
  * shell-env: the bash tool and the person's `!` / `!!` commands run with only the environment variables
- * on a list (lib/shell-env.ts), engine mode or not. pi hands them its whole environment otherwise.
+ * on a list (lib/shell-env.ts). pi hands them its whole environment otherwise.
  *
  * - The bash tool: pi's own, rebuilt with a spawnHook that swaps the environment for the allowed part,
  *   registered under the same name (it replaces the built-in one; the permission gate still sees "bash").

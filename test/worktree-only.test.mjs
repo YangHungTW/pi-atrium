@@ -419,24 +419,4 @@ check("… one that was already under way (blocked, back to planning) is never h
 const unlimited = await run("owner", WEB, [call("req_update", { id: "max-4", status: "planning", title: "四", note: "n" })], { env: { PI_ATRIUM_MAX_ACTIVE: "none" } });
 check("… none: no limit", !unlimited.results[0]?.text.includes("上限是") && webReq("max-4") === "planning", show(unlimited.results));
 
-// 6. engine mode: the worktree made outside the sandbox is taken, not made again ---------------------------
-const EID = "20261211-engine";
-const EWT = `${WTS}/shop/feat-${EID}`;
-sh(`git worktree add -q --no-track -b feat/${EID} ${EWT} main`, SHOP);
-const e = await run(
-	"owner",
-	SHOP,
-	[
-		call("req_update", { id: EID, status: "planning", title: "e", note: "n" }),
-		call("req_define", { id: EID, goal: "g", guardrails: [], done: ["d"], checks: [], constraints: [] }),
-		call("req_worktree", { id: EID }),
-	],
-	{ env: { PI_ATRIUM_ENGINE: "1", PI_ATRIUM_MANAGER: "0" } },
-);
-check(
-	"engine mode: req_worktree records the worktree made outside the sandbox",
-	e.results[2]?.text.includes("沙箱外建好") && JSON.parse(readFileSync(`${HOME}/.pi/board/shop/${EID}.json`, "utf8")).worktree === EWT,
-	show(e.results),
-);
-
 process.exit(failures ? 1 : 0);

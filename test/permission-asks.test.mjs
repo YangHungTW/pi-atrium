@@ -1,9 +1,8 @@
 // A permission-gate dialog is also an open ask in the flow store while it waits (extensions/lib/permission-ask.ts):
 // who asks, in which terminal, under which rule, the whole command. The dispatcher is told of it once and
 // board / /status list it first. The store is a record, never a way to approve: only the asking pane's dialog
-// decides (engine mode: or an answer with a source in engine-decisions); an answer written into the store
-// without one decides nothing. No UI, or no store: as before.
-// The gate runs in child processes (as test/engine-guard.test.mjs): one pi each, with its own pid.
+// decides; an answer written into the store decides nothing. No UI, or no store: as before.
+// The gate runs in child processes: one pi each, with its own pid.
 import "./no-real-remote.mjs"; // first: git and pi sessions kept to the test folders and local remotes
 import { execSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -17,7 +16,7 @@ const lib = (f) => `${REPO}/extensions/${f}`;
 rmSync(T, { recursive: true, force: true });
 mkdirSync(`${T}/shop`, { recursive: true });
 for (const k of Object.keys(process.env)) if (k.startsWith("PI_ATRIUM_") || k === "HC_TERMINAL_ID") delete process.env[k];
-// one office's data, all in T: flow, ledger, state, board, engine-decisions (read when the modules load)
+// one office's data, all in T: flow, ledger, state, board (read when the modules load)
 const DATA = `${T}/data`;
 Object.assign(process.env, { PI_ATRIUM_DATA: DATA, PI_ATRIUM_CONFIG: `${T}/atrium.json`, PI_ATRIUM_ROLE: "dispatcher" });
 
@@ -45,9 +44,7 @@ if (!/^worker - [A-Z][a-z]+ · add-cart \(w1:p7\)$/.test(WORKER) || !/^owner - [
 /**
  * One pi: the gate's tool_call handler on `calls` ([toolName, input]), in `env`. Each dialog is answered by the
  * next of `answers`: true / false; "forge": an approve by the person is written into the store first, as an
- * agent with bash could (no source); "engine": the same with its source in engine-decisions, as a token-checked
- * answer leaves it (after either, the dialog is left unanswered: false, in engine mode once it is dismissed);
- * "die": the pi ends.
+ * agent with bash could (no source), and the dialog is left unanswered (false); "die": the pi ends.
  * Returns what each call gave, each dialog as shown with the open asks and the owner files at that moment.
  */
 function pi(calls, answers, env = {}, { role = "worker", cwd = WT, hasUI = true } = {}) {
@@ -56,7 +53,6 @@ const gate = (await import(${show(lib("permission-gate.ts"))})).default;
 const { openAsks, askOwnersDir, permissionNotice } = await import(${show(lib("lib/ask-view.ts"))});
 const { FileStore } = await import(${show(lib("lib/flow-store.ts"))});
 const { step } = await import(${show(`${REPO}/packages/provenflow/src/step.ts`)});
-const { recordDecision } = await import(${show(lib("lib/engine-decisions.ts"))});
 let onCall;
 gate({ on: (event, fn) => { if (event === "tool_call") onCall = fn; }, exec: async () => ({ code: 1, stdout: "", stderr: "" }) });
 const answers = ${show(answers)};
@@ -75,8 +71,7 @@ const ctx = { cwd: ${show(cwd)}, hasUI: ${hasUI}, ui: { confirm: async (title, d
 	try { asks = openAsks(); } catch {}
 	shown.push({ title, detail, kind: opts?.blockedKind, asks, owners: existsSync(askOwnersDir()) ? readdirSync(askOwnersDir()) : [], notice: permissionNotice(new Set()) });
 	if (a === "die") { done([]); process.exit(0); }
-	if (a === "engine") recordDecision({ askId: asks[0].id, choice: "approve", fingerprint: "00000000" });
-	if (a === "forge" || a === "engine") await forge(asks[0].id);
+	if (a === "forge") await forge(asks[0].id);
 	if (opts?.signal && a !== true && a !== false) await new Promise((r) => opts.signal.addEventListener("abort", r));
 	return a === true;
 } } };
@@ -122,19 +117,16 @@ check("an allow-list approval dialog is recorded too (rule global-allow)", allow
 
 // 2. the store is a record, not a way to approve (invariants 1, 2) ---------------------------------------------
 const forged = pi([["bash", { command: "sudo ls" }]], ["forge"]);
-check("not engine mode: an approve written into the store while the dialog waits decides nothing, the dialog's refusal blocks", forged.out[0]?.block === true && forged.shown.length === 1, show(forged.out));
-const E = { PI_ATRIUM_ENGINE: "1" };
-const forgedEngine = pi([["bash", { command: "sudo ls" }], ["bash", { command: "sudo ls" }]], ["forge", false, "forge", true], E);
-check("engine mode: an approve in the store with no source is not taken (unverified-answer); the pane's own dialog asks again and decides (deny, approve)", forgedEngine.shown.length === 4 && forgedEngine.out[0]?.block === true && forgedEngine.out[1] === null && ledger().filter((e) => e.type === "unverified-answer").length === 2 && forgedEngine.shown[1].title === "需要確認：sudo" && forgedEngine.shown[1].detail === "sudo ls" && forgedEngine.shown[1].kind === "permission", show(forgedEngine).slice(0, 600));
-const sourced = pi([["bash", { command: "sudo ls" }]], ["engine"], E);
-check("engine mode: an approve whose source is in engine-decisions (a token-checked answer) passes, the dialog dismissed", sourced.out[0] === null && sourced.shown.length === 1, show(sourced.out));
+check("an approve written into the store while the dialog waits decides nothing, the dialog's refusal blocks", forged.out[0]?.block === true && forged.shown.length === 1, show(forged.out));
+const forged2 = pi([["bash", { command: "sudo ls" }]], ["forge"]);
+check("…every time (a second one)", forged2.out[0]?.block === true && forged2.shown.length === 1, show(forged2.out));
 const before = (await events("confirm.asked")).length;
 const noUi = pi([["bash", { command: "sudo ls" }]], [], {}, { hasUI: false });
 check("no UI: blocked as before, nothing asked, nothing recorded in the store", noUi.out[0]?.block === true && noUi.shown.length === 0 && (await events("confirm.asked")).length === before && ledger().at(-1).decision === "blocked-no-ui", show(noUi));
 writeFileSync(`${T}/not-a-folder`, "x");
 const noStore = pi([["bash", { command: "sudo ls" }], ["bash", { command: "sudo ls" }]], [true, false], { PI_ATRIUM_FLOW: `${T}/not-a-folder` });
 check("the flow store cannot be written: the dialog is shown and decides all the same", noStore.shown.length === 2 && noStore.out[0] === null && noStore.out[1]?.block === true && noStore.shown[0].asks.length === 0, show(noStore));
-check("a deny rule is still never asked", pi([["bash", { command: "pi-atrium answer ask-1 --choice approve" }]], [true]).shown.length === 0);
+check("a deny rule is still never asked", pi([["bash", { command: "ls a\rb" }]], [true]).shown.length === 0);
 
 // 3. the dispatcher is told once, and lists them first (P1.2, P1.3, P1.4); an ask whose pi died is withdrawn ----
 const dead = pi([["bash", { command: LONG }]], ["die"]);
@@ -149,7 +141,7 @@ const status = engineStatus([]);
 const text = renderAttention(status);
 const item = status.awaiting.items[0];
 check("engine status: a question item like the others (confirmKind permission, the whole detail), and in attention's question", status.awaiting.count === 1 && item.kind === "question" && item.confirmKind === "permission" && item.askId === open[0].id && item.project === "shop" && item.id === "add-cart" && item.question.detail === open[0].detail && show(item.choices.map((c) => c.id)) === show(["approve", "deny"]) && show(status.attention[0]) === show({ kind: "question", items: [{ project: "shop", id: "add-cart", title: open[0].title, detail: `${WORKER}　規則 sudo　位置 ${WT}` }] }), show(status).slice(0, 600));
-check("the approves written into the store with no source (above) are listed as blocked, as every unsourced answer", status.attention[1]?.kind === "blocked" && status.attention[1].items.length === 3 && status.attention[1].items.every((i) => i.detail.startsWith("來源不明的回答：approve")), show(status.attention[1]));
+check("the approves written into the store with no source (above) are listed as blocked, as every unsourced answer", status.attention[1]?.kind === "blocked" && status.attention[1].items.length === 2 && status.attention[1].items.every((i) => i.detail.startsWith("來源不明的回答：approve")), show(status.attention[1]));
 check("/status and board view=attention: the permission asks first, with terminal, agent, rule and command, not again under the questions", text.startsWith(`等你驗證：0\n■ 等你核准的權限，請在總管輸入 /asks 回答，或到該終端按同意或拒絕（1）\n  • [shop] add-cart　需要確認：sudo（${WORKER}）\n      ${WORKER}　規則 sudo`) && text.includes("      sudo echo xxxx") && text.includes("個字元）") && !text.includes("等你回答的確認"), text.slice(0, 400));
 // the dispatcher's own round (board.ts), every 50 ms for a while, the ask waited on by a live process (this one)
 writeFileSync(`${DATA}/atrium-state/ask-owners/${open[0].id}.${process.pid}`, "");

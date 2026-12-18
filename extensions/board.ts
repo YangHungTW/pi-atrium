@@ -40,7 +40,6 @@ import {
 	ownerOf,
 	projectRoots,
 	QUICK_CMD_MS,
-	realPath,
 	type Role,
 	STATE_DIR,
 	slug,
@@ -63,14 +62,13 @@ import {
 	writeReq,
 } from "./lib/board-store.ts";
 import { blockFor, REASON_HELP, releaseWaiters } from "./lib/blocked.ts";
-import { config, engineMode } from "./lib/config.ts";
+import { config } from "./lib/config.ts";
 import { checkoutOf, installMainGuard } from "./lib/main-checkout.ts";
 import type { ConfirmKind } from "../packages/provenflow/src/types.ts";
 import { confirmVia, markSourcesSince, withdrawOrphanAsks } from "./lib/ask-bridge.ts";
 import { permissionNotice } from "./lib/ask-view.ts";
 import { autoApproved, isPlanStage, isProdPr, POLICY, type PolicyName, planWanted, SITE_POLICIES, secondConfirm } from "./lib/confirm-policy.ts";
 import { engineStatus, renderAttention as renderEngineAttention } from "./lib/engine.ts";
-import { hostGit } from "./lib/engine-git.ts";
 import { defaultBranch, newBranchProblem, renameProblem } from "./lib/branch-name.ts";
 import { planHashes, rememberPlanCommands, runFullGate, runGate } from "./lib/gate-core.ts";
 import { DISPATCHER_FILE, hcSend, reportToDispatcher } from "./lib/herdr.ts";
@@ -193,14 +191,12 @@ export default function board(pi: ExtensionAPI) {
 			if (!asked.ok) {
 				appendLedger({ ...forceLog, decision });
 				if (asked.shown) return "使用者沒有同意改寫已推的歷史，沒有推。可以改用 merge 更新分支。";
-				return asked.ended ? "改寫歷史的確認被撤回或取消，沒有推。" : "沒有互動介面，無法請使用者同意改寫已推的歷史，沒有推。";
+				return "沒有互動介面，無法請使用者同意改寫已推的歷史，沒有推。";
 			}
 		}
 		const moved = await movedSince(r.worktree!, commit);
 		if (moved) return (forceLog && appendLedger({ ...forceLog, decision: "approved", pushed: false, moved: true }), moved);
-		// the host's push: in engine mode the agents' git cannot push (lib/engine-git.ts), this one can
-		const cmd = hostGit(pushArgs(r.worktree!, r.branch, commit, force?.remote));
-		const push = await exec(cmd.command, cmd.args, { timeout: 120_000 });
+		const push = await exec("git", pushArgs(r.worktree!, r.branch, commit, force?.remote), { timeout: 120_000 });
 		if (forceLog) appendLedger({ ...forceLog, decision: "approved", pushed: push.code === 0 });
 		if (push.code !== 0) return `${force ? "push 被拒：遠端在確認後被改過（lease 不符），沒有覆蓋。重新看過遠端再說。\n" : "push 失敗："}${push.stderr || push.stdout}`;
 		const now = clock().toISOString();
@@ -715,20 +711,6 @@ export default function board(pi: ExtensionAPI) {
 			if (wait) return text(`還不能開始實作：${wait}`);
 			const from = project.config.branchFrom;
 			const path = join(herdrWorktreesRoot(), basename(proj.path), herdrBranchSlug(r.branch));
-			// Engine mode: pi runs in the sandbox, where `git worktree add` cannot write .git/worktrees/<name>
-			// (commondir, gitdir) nor the worktrees folder, and the hook cannot go in .git/hooks: the worktree is
-			// made outside first (atrium, or the person), and taken here once it is there on the right branch.
-			const there = engineMode() && existsSync(path) ? checkoutOf(path) : undefined;
-			if (there && !there.main && there.branch === r.branch && realPath(there.mainTop ?? "") === realPath(proj.path)) {
-				const now = clock().toISOString();
-				r.worktree = path;
-				r.updated = now;
-				r.history.push({ ts: now, status: r.status, note: `worktree：${path}（${r.branch}，沙箱外建好）`, by: role });
-				claimOwner(r, false);
-				writeReq(r);
-				appendLedger({ type: "worktree", project: r.project, id: r.id, path, from: "outside" });
-				return text(`已記下沙箱外建好的 worktree：${path}\n分支：${r.branch}`);
-			}
 			if (existsSync(path)) return text(`${path} 已經存在但不是這個需求記錄的 worktree，請使用者確認後再處理。`);
 
 			const fetched = await exec("git", ["-C", proj.path, "fetch", "origin", from], { timeout: 120_000 });
@@ -739,15 +721,7 @@ export default function board(pi: ExtensionAPI) {
 				? ["-C", proj.path, "worktree", "add", path, r.branch]
 				: ["-C", proj.path, "worktree", "add", "--no-track", "-b", r.branch, path, start];
 			const res = await exec("git", add, { timeout: 600_000 });
-			if (res.code !== 0) {
-				if (engineMode()) {
-					return text(
-						`引擎模式：沙箱裡建不了 worktree（git 要寫 .git/worktrees/ 和沙箱外的 worktree 資料夾）。請 atrium 或使用者在沙箱外先建好：\n` +
-							`git -C ${proj.path} worktree add --no-track -b ${r.branch} ${path} ${start}\n建好後再呼叫 req_worktree，會記到看板。\n（git 的訊息：${(res.stderr || res.stdout).trim()}）`,
-					);
-				}
-				return text(`git worktree add 失敗：${res.stdout}`);
-			}
+			if (res.code !== 0) return text(`git worktree add 失敗：${res.stdout}`);
 
 			await excludeTaskDir(proj.path);
 			// the second line behind permission-gate: no commits on the main checkout's default branch
@@ -810,10 +784,7 @@ export default function board(pi: ExtensionAPI) {
 			if (await has(`refs/heads/${old}`)) {
 				// the worktree on it follows: git moves its HEAD with the branch
 				const res = await exec("git", ["-C", proj.path, "branch", "-m", old, wanted]);
-				if (res.code !== 0) {
-					const outside = engineMode() ? `\n引擎模式：沙箱裡改不了 .git。請 atrium 或使用者在沙箱外執行：git -C ${proj.path} branch -m ${old} ${wanted}，再呼叫一次 req_branch。` : "";
-					return text(`git branch -m 失敗，看板沒有改：${(res.stderr || res.stdout).trim()}${outside}`);
-				}
+				if (res.code !== 0) return text(`git branch -m 失敗，看板沒有改：${(res.stderr || res.stdout).trim()}`);
 				renamed = true;
 			}
 			const pushed = await has(`refs/remotes/origin/${old}`);
@@ -961,9 +932,7 @@ export default function board(pi: ExtensionAPI) {
 
 			const moved = await movedSince(wt, gate.commit);
 			if (moved) return text(moved);
-			// the host's push: in engine mode the agents' git cannot push (lib/engine-git.ts), this one can
-			const pushCmd = hostGit(pushArgs(wt, r.branch, gate.commit));
-			const push = await exec(pushCmd.command, pushCmd.args, { timeout: 120_000 });
+			const push = await exec("git", pushArgs(wt, r.branch, gate.commit), { timeout: 120_000 });
 			if (push.code !== 0) return text(`push 失敗：${push.stdout}`);
 			const created = await callProvider<{ url?: unknown }>(
 				provider,
@@ -1070,9 +1039,8 @@ export default function board(pi: ExtensionAPI) {
 			if (!r) return text(`找不到需求 ${params.project}/${params.id}`);
 			if (!isOpen(r)) return text(`這個需求已經${STATUS_LABEL[r.status]}。`);
 			const { title, detail } = killConfirm(r, params.reason);
-			const { ok, shown, ended } = await confirmReq(ctx, "kill", r, title, detail);
-			if (!shown && !ended) return text("沒有互動介面，無法請使用者確認。");
-			if (ended) return text(ended === "cancelled" ? "已取消，沒有殺掉。" : "這個確認已經撤回或回答來源不明，沒有殺掉。");
+			const { ok, shown } = await confirmReq(ctx, "kill", r, title, detail);
+			if (!shown) return text("沒有互動介面，無法請使用者確認。");
 			recordKillDecision(r, params.reason, ok);
 			if (!ok) return text("使用者沒有確認殺掉。");
 			const sent = applyKill(r, params.reason, role, (to, msg) => hcSend(pi, to, msg));

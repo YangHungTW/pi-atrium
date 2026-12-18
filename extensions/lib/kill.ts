@@ -1,8 +1,6 @@
 /**
- * Killing a requirement once the person said so, shared by board.ts's req_kill (the dialog, or the front end's
- * answer it waits for) and the engine interface's `decide kill` (a kill ask the front end opened itself, with
- * no tool waiting on it): the same confirm, the same board, ledger and message (docs/engine-protocol.md).
- * No pi imports: bin/pi-atrium runs it.
+ * Killing a requirement once the person said so (board.ts's req_kill): the confirm's words, the board, the ledger
+ * and the message. No pi imports.
  */
 import { type Requirement, writeReq } from "./board-store.ts";
 import { appendLedger, clock, ownerOf, type Role } from "./common.ts";

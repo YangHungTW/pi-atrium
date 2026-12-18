@@ -138,8 +138,8 @@ export function isWithin(child: string, parent: string): boolean {
 
 /**
  * Where a path really is: symlinks followed (realpath). A path that does not exist yet is the realpath of
- * its nearest existing parent with the rest put back, so `dd/engine-auth/new` through `ln -s <DATA> dd`
- * is <DATA>/engine-auth/new.
+ * its nearest existing parent with the rest put back, so `dd/board/new` through `ln -s <DATA> dd`
+ * is <DATA>/board/new.
  */
 export function realPath(p: string): string {
 	const abs = resolve(p);
@@ -156,7 +156,7 @@ export function realPath(p: string): string {
 
 /**
  * isWithin for what agents must never touch: both paths through realPath, and letter case ignored (macOS
- * and Windows file systems ignore it, so ENGINE-AUTH is engine-auth; elsewhere this only denies more).
+ * and Windows file systems ignore it, so BOARD is board; elsewhere this only denies more).
  */
 export function isReallyWithin(child: string, parent: string): boolean {
 	if (isWithin(child, parent)) return true;

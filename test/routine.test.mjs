@@ -221,7 +221,7 @@ check(
 	!checkAllowCommands(["a"]) && !!checkAllowCommands("a") && !!checkAllowCommands([""]) && !!checkAllowCommands([1]) && !!checkAllowCommands({}),
 	"",
 );
-check("allowCommands never waives git push, production, sudo, the engine's or protected config", ["git-push", "production", "sudo", "engine-write", "engine-auth", "protected-config", "protected-data", "hc-keys"].every((id) => NEVER_ALLOWED.has(id)), "");
+check("allowCommands never waives git push, production, sudo or protected config", ["git-push", "production", "sudo", "protected-config", "protected-data", "hc-keys"].every((id) => NEVER_ALLOWED.has(id)), "");
 
 // 3. worktreeFiles: the setting -------------------------------------------------------------------------
 const { checkWorktreeFiles, shareIgnoredFiles } = await import("../extensions/lib/worktree-files.ts");

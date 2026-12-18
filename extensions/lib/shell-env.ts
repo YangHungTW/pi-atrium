@@ -9,8 +9,8 @@
  * SSH_AUTH_SOCK`; reading files (~/.aws, ~/.config/gh, auth.json). README, "子程序的環境變數".
  *
  * A name with a secret word in it (SECRET_WORDS) never goes through, listed or added: the only exception is
- * GIT_CONFIG_KEY_<n>, git's own name for a config key (KEY), which carries engine mode's second layer
- * against git push (lib/engine-git.ts). Its entries are checked one by one instead (gitConfig).
+ * GIT_CONFIG_KEY_<n>, git's own name for a config key (KEY): git settings given in pi's environment. Its
+ * entries are checked one by one instead (gitConfig).
  * AWS_* never goes through either, whatever its name.
  */
 
@@ -24,7 +24,7 @@ export const DEFAULT_NAMES = [
 	"PI_SESSION_ID", "PI_SESSION_FILE", "PI_PROVIDER", "PI_MODEL", "PI_REASONING_LEVEL",
 	// pi's settings folder: a pi or pi-atrium started from a command reads the same settings
 	"PI_CODING_AGENT_DIR",
-	// engine mode's second layer against git push (lib/engine-git.ts); the keys and values are checked in gitConfig
+	// git settings given in the environment; the keys and values are checked in gitConfig
 	"GIT_CONFIG_COUNT",
 ] as const;
 
@@ -34,13 +34,12 @@ export const DEFAULT_PREFIXES = [
 	"LC_",
 	// where programs keep settings and caches (herdr-app finds its settings by XDG_CONFIG_HOME)
 	"XDG_",
-	// pi-atrium's own: folders, role, office, engine mode, the stage a hook runs for. None holds a secret;
-	// PI_ATRIUM_ENGINE_TOKEN (a token put in the environment by mistake) and PI_ATRIUM_CREDENTIALS are left out
-	// by their names (SECRET_WORDS)
+	// pi-atrium's own: folders, role, office, the stage a hook runs for. None holds a secret;
+	// PI_ATRIUM_CREDENTIALS and the like are left out by their names (SECRET_WORDS)
 	"PI_ATRIUM_",
 	// herdr's: the terminal and its socket, which `hc send` (the worker's and reviewer's report) needs
 	"HC_", "HERDR_",
-	// engine mode's second layer: GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>, checked in gitConfig
+	// GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>, checked in gitConfig
 	"GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_",
 ] as const;
 
@@ -81,7 +80,7 @@ function listed(name: string, extra: readonly string[]): boolean {
 
 /**
  * The GIT_CONFIG_* entries as they are, minus any that holds or leads to a credential (renumbered, with
- * PI_ATRIUM_GIT_CONFIG_BASE moved to match), so engine mode's no-push entry always goes through.
+ * PI_ATRIUM_GIT_CONFIG_BASE moved to match).
  */
 function gitConfig(env: Env, out: Record<string, string>): void {
 	const count = Number.parseInt(env.GIT_CONFIG_COUNT ?? "0", 10) || 0;

@@ -34,9 +34,6 @@ import { STATE_DIR } from "./common.ts";
 
 /** Rules no allowlist entry can waive: each is asked (or blocked) every time. */
 export const NEVER_ALLOWED = new Set([
-	"engine-write",
-	"engine-auth",
-	"engine-git-config",
 	"git-push",
 	"production",
 	"sudo",
