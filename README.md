@@ -333,6 +333,19 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 紀錄在 ledger：`away`（開、關）、`away-deferred`（每個擋下的確認）、`away-back`（通知 agent）。狀態在 `<資料夾>/atrium-state/away.json`，擋下的確認在同一個資料夾的 `away-deferred.jsonl`。
 
 
+### agent 留下的背景程序
+
+worker、reviewer、驗收員、研究員和助理用 bash 放到背景的程序（dev server、watcher，用 `&` 或 `nohup` 啟動的），會跟著那個 agent 一起結束，不會一直佔著 port 和 CPU：
+
+- 這些角色的每個 bash 指令，環境變數裡都帶著那個 pi 的標記（`PI_ATRIUM_PROC_TAG`），子程序會繼承。
+- agent 正常結束時，帶標記的程序收到 SIGTERM。
+- agent 被結束（`hc kill`）或當掉時：總管每分鐘那一輪，以及任何 agent 啟動時，會找出「pi 已經不在、標記還在」的程序，先送 SIGTERM，10 秒後還在的送 SIGKILL。
+- 總管、負責人、管理員和你自己開的 pi 不帶標記：你或負責人啟動的東西不會被清掉。你在 agent 的 pane 用 `!` 執行的指令也不帶。
+- 每次清理記在 ledger（`proc-reap`：角色、資料夾、pid、訊號）。`PI_ATRIUM_REAP=0` 關閉。
+
+限制：macOS 的 `ps` 不顯示系統內建程式（`/bin/sh`、`/usr/bin/python3`、`sleep`）的環境變數，這類程序留在背景時找不到；常見的情況（node，或你自己安裝的 python、ruby）找得到。Linux 讀 `/proc`，沒有這個限制。
+
+
 ### 不屬於任何專案的事
 
 查資料寫報告、整理檔案或資料、一次性腳本、處理 homelab 或服務，直接跟總管說就好：
@@ -926,6 +939,7 @@ npm run lint:sh    # 需要 shellcheck
 | `bypass-fix` | 讓規則看錯指令的寫法照問或擋下：`rm -r` 目標的 brace expansion（`.pi-task/tmp/{..,a}/{..,a}/y`）和以 `.` 開頭的萬用字元、註解裡的引號（`grep foo f #'⏎rm -rf ~⏎#'`）、here-document、`$'…'`、反斜線換行、extglob 都不再被當成 worktree 裡的日常動作；`"rm" -rf`、`{rm,-rf,~}`、`rm ~ -rf`、`$'\x72m' -rf` 會問；`\r`、NBSP 直接擋（`odd-blank`）而不是無限遞迴；`allowCommands` 的 `*` 蓋不到 `#`、引號、反斜線、大括號；跟 `git archive origin/main` 的舊版逐條比較，沒有任何指令變成少問 |
 | `ask-relax` | 使用者核准的誤判不再問：檔名或只當文字的參數裡的 ssh（`hc-remote`）；反例照問（`ssh host`、`env ssh`、`xargs ssh`、`bash -c 'ssh …'`、`ssh $H`、`rg --pre ssh`、`git grep -O`、`man -P`、`./grep`、`git log --output=x.sh`、註解引號、`$[ ]`、大括號、萬用字元）；`ls ~/.ssh/…`、`test -e .env` 跟 main 一樣問；跟 `git archive origin/main` 的舊版逐條比較，只有 B4 少問，沒有指令多問 |
 | `away` | 離開模式：開著時權限確認不跳視窗、全部擋下（就算原本會被同意）並留下是誰、哪個終端、哪條規則、哪個需求和完整指令，不在 `flow/` 開確認；訊息說明不是拒絕、各角色該怎麼回報；deny 規則照舊；流程的確認留著不執行、依政策通過的照常；總管自己的 pane、solo 和引擎模式不受影響；要給使用者的回報存進 outbox、總管那一輪不取走，給負責人的照常；`/away off` 把擋下的確認和回報合成一則訊息交給總管、通知每個被擋下的 agent 一次、給負責人的回報留給下一輪；清單最多列 20 筆；`/away` 只有總管有、總管關閉時沒有 |
+| `procs` | agent 留下的背景程序：哪些角色帶標記（總管、負責人、管理員、solo 不帶）；只認環境變數裡標記完全相符的程序，不動自己和父程序；agent 結束時送 SIGTERM、reload 不送；pi 不在了的（含 pid 已經被別的程式拿去用）先 SIGTERM、10 秒後 SIGKILL，都清完才移除紀錄；別的 agent 的程序不動；查不到程序清單時不丟例外。用假的程序清單，再用真的背景程序（一個會忽略 SIGTERM）驗一次 |
 | `permission-asks` | 權限確認也記進 `flow/`：視窗等著時是一筆開著的 `permission` 確認（規則、agent、終端、位置、完整指令、所屬需求、ask-owners），視窗本身和 ledger 照舊；回答後結束、發問的 pi 不在了就撤回；總管那一輪每筆只通知一次，`/status`、`board` 列在最前面，長指令註明還有幾個字元；直接寫進 `flow/` 的同意不算數（非引擎模式不讀、引擎模式改回自己的視窗決定），有 `engine-decisions/` 來源的才放行；沒有互動介面、`flow/` 寫不進去、deny 規則都照舊 |
 | `ask-relay` | 總管的 `/asks`：用假的 `hc` 和假的視窗，同意只在發問的終端按一次 `enter`、拒絕先按 `j` 看到箭頭在 No 才按 `enter`、略過和 esc 什麼都不按；兩筆以上先列出全部（每筆附指令），選一筆就只處理那一筆、esc 一筆都不處理；每一項檢查不成立（`ask-open`、`terminal`、`blocked-permission`、`owner-pid`、`owner-alive`、`ambiguous`、`pane`、`selection`、`hc`、`remote`、`admin`、`too-fast`）都不按 `enter`、說出是哪一項並記進 ledger；按了之後紀錄不相符或等不到都明確警告、不再按；沒有在等的確認時照實說；其他角色、總管關閉、引擎模式都沒有這個指令；任何角色註冊的工具都沒有多出來，`hc keys` 只有這一處會執行 |
 | `orphans` | 測試不留下孤兒程序：跑一個只有假 lane 的縮小版 `test/run.sh`（`PIKIT_RUN_LANES`，不安裝；兩條 lane 各留下子程序、不理 TERM 的 shell 和 sleep），送 TERM 後 3 秒內 lane 的程序都不在，接著它自己的 process group 也全部結束（每 100 ms 看一次，等事件、不等固定秒數）、exit 143、暫存資料夾刪掉；啟動它的程序被殺掉時（像 alarm 殺掉 npm）也一樣。只看、只送訊號給測試自己開的 group |

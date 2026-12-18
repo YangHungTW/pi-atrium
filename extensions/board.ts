@@ -63,6 +63,7 @@ import {
 	writeReq,
 } from "./lib/board-store.ts";
 import { awayState, noAskWhy } from "./lib/away.ts";
+import { reapDead } from "./lib/procs.ts";
 import { blockFor, REASON_HELP, releaseWaiters } from "./lib/blocked.ts";
 import { config, engineMode } from "./lib/config.ts";
 import { checkoutOf, discoverProjects, installMainGuard, projectKeyOf } from "./lib/main-checkout.ts";
@@ -326,6 +327,8 @@ export default function board(pi: ExtensionAPI) {
 			giveKept(outboxMessage(taken.filter((e) => !ownerOnes(e))));
 			giveKept(outboxMessage(await redeliverToOwners(taken.filter(ownerOnes), exec)));
 			// PRs merged on the platform finish their merge wait (lib/merge-watch.ts) before the board is looked at
+			// what an agent that is no longer running left behind (a dev server, a watcher) is ended (lib/procs.ts)
+			if (process.env.PI_ATRIUM_REAP !== "0") reapDead();
 			const merged = await watchMerges(listReqs(), { exec, flowOf: mergeFlowOf, prState: (dir, provider, url) => prState(dir, provider as ProviderSetting | undefined, url, undefined) });
 			if (merged) pi.sendMessage({ customType: "atrium-merge", content: merged, display: true }, { triggerTurn: true, deliverAs: "followUp" });
 			const found = await watchOnce(listReqs(), exec, config().watchdog);
