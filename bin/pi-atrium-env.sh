@@ -13,11 +13,6 @@ atrium_env_missing() {
 if [ -n "${PI_ATRIUM_ENV:-}" ] && [ ! -f "$PI_ATRIUM_ENV" ]; then
   atrium_env_missing
 fi
-# Engine mode (PI_ATRIUM_ENGINE=1) is whatever started this process said, never atrium.env: an agent
-# could edit that file. Keep the value from before reading it.
-engine_mode="${PI_ATRIUM_ENGINE-}"
-# The same for the sandbox-exec engine mode runs pi under (tests point it elsewhere to see the refusal).
-sandbox_exec="${PI_ATRIUM_SANDBOX_EXEC:-/usr/bin/sandbox-exec}"
 # A PI_CACHE_RETENTION set by the launcher of the agent that started this one was that role's (cache_retention):
 # drop it, so this role gets its own. One set in the shell or in atrium.env stays.
 if [ -n "${PI_ATRIUM_CACHE_RETENTION_SET:-}" ]; then
@@ -31,44 +26,7 @@ else
   echo "pi-atrium: 找不到 ${PI_ATRIUM_ENV}，請先執行 install.sh" >&2
   exit 1
 fi
-if [ -n "$engine_mode" ]; then
-  export PI_ATRIUM_ENGINE="$engine_mode"
-else
-  unset PI_ATRIUM_ENGINE
-fi
 PI_ATRIUM_PROVIDER="${PI_ATRIUM_PROVIDER:-}"
-
-atrium_bin="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-# sandbox_refused WHY: engine mode without the sandbox. Never run pi unsandboxed: say so as JSON on stderr
-# (like config_missing) and stop.
-sandbox_refused() {
-  esc="$(printf '%s' "$1" | tr '\n\t\r' '   ' | sed 's/\\/\\\\/g; s/"/\\"/g')"
-  printf '{"protocol":1,"error":{"kind":"sandbox_unavailable","message":"引擎模式要在 macOS 沙箱（sandbox-exec）裡執行 pi，沒有啟動：%s"}}\n' "$esc" >&2
-  exit 10
-}
-
-# run_sandboxed PI [pi args...]: engine mode. pi runs under sandbox-exec with the profile extensions/lib/sandbox.ts
-# writes for this folder, with a TMPDIR of its own. Before that, a canary folder the profile denies must stay
-# unwritable from inside: sandbox-exec missing, refusing the profile, or no longer enforcing it all stop here.
-run_sandboxed() {
-  [ -x "$sandbox_exec" ] || sandbox_refused "找不到 ${sandbox_exec}（只支援 macOS）"
-  tmp_root="${TMPDIR:-/tmp}"
-  engine_tmp="$(mktemp -d "${tmp_root%/}/pi-atrium-engine.XXXXXX")" || sandbox_refused "無法建立暫存資料夾"
-  canary="$(mktemp -d "${tmp_root%/}/pi-atrium-canary.XXXXXX")" || sandbox_refused "無法建立檢查用的資料夾"
-  if ! profile="$(node --experimental-strip-types --no-warnings "$atrium_bin/../extensions/lib/sandbox-cli.ts" --tmp "$engine_tmp" --canary "$canary" 2>&1)"; then
-    rmdir "$canary"
-    sandbox_refused "$profile"
-  fi
-  if ! out="$("$sandbox_exec" -p "$profile" /bin/sh -c 'if /bin/mkdir "$1/probe" 2>/dev/null; then echo "沙箱沒有擋下寫入"; exit 1; fi' sh "$canary" 2>&1)"; then
-    rmdir "$canary/probe" 2>/dev/null || true
-    rmdir "$canary"
-    sandbox_refused "${sandbox_exec} 套不上沙箱：${out}"
-  fi
-  rmdir "$canary"
-  export TMPDIR="$engine_tmp"
-  exec "$sandbox_exec" -p "$profile" "$@"
-}
 
 # cache_retention: how long the provider keeps this role's prompt cache, as PI_CACHE_RETENTION (pi reads it for
 # Anthropic, Bedrock, OpenRouter and OpenAI): "short" (Anthropic's 5 minutes, pi's default) or "long" (1 hour on
@@ -100,8 +58,7 @@ cache_retention() {
 
 # run_pi MODEL [pi args...]: empty provider or model means pi's own default (/login, /model).
 # PI_ATRIUM_PI_BIN picks the pi to run. With PI_ATRIUM_DATA, sessions go to <PI_ATRIUM_DATA>/sessions,
-# not ~/.pi. Engine mode (PI_ATRIUM_ENGINE=1) runs pi inside the sandbox, or not at all; otherwise pi gets
-# exactly the arguments it always had. No arrays on purpose: macOS bash 3.2 treats an empty "${arr[@]}" as
+# not ~/.pi. No arrays on purpose: macOS bash 3.2 treats an empty "${arr[@]}" as
 # unbound under set -u.
 run_pi() {
   model="$1"
@@ -116,10 +73,6 @@ run_pi() {
     set -- --provider "$PI_ATRIUM_PROVIDER" --model "$model" "$@"
   elif [ -n "$model" ]; then
     set -- --model "$model" "$@"
-  fi
-  if [ "${PI_ATRIUM_ENGINE:-}" = "1" ]; then
-    unset PI_ATRIUM_HANDOVER_GO PI_ATRIUM_HANDOVER_FROM
-    run_sandboxed "$pi_bin" "$@"
   fi
   # Without the launcher's own path (a script that sources this file some other way): pi as always.
   if [ -z "${self:-}" ] || [ -n "${PI_ATRIUM_NO_HANDOVER:-}" ]; then

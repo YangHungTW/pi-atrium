@@ -2,8 +2,8 @@
 // A permission dialog is not shown: the action is refused, the agent is told it is not a denial, and the ask is
 // kept. A confirm of the flow stays open as with no UI. A report for the person is kept in the outbox and the
 // dispatcher's round leaves it there. Nothing is ever approved in the person's place. Back (/away off): one list
-// for the dispatcher, and each agent that was refused is told to try again. The dispatcher, a solo pi and
-// engine mode are never away. The gate runs in child processes (as test/permission-asks.test.mjs).
+// for the dispatcher, and each agent that was refused is told to try again. The dispatcher and a solo pi are
+// never away. The gate runs in child processes (as test/permission-asks.test.mjs).
 import "./no-real-remote.mjs"; // first: git and pi sessions kept to the test folders and local remotes
 import { execSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -76,9 +76,6 @@ check("startAway: the state is on file with when it began, and in the ledger", a
 check("startAway again: the first beginning stays", startAway().since === started.since);
 check("the agents are away: worker, owner, reviewer, verifier, researcher, assistant, admin", ["worker", "owner", "reviewer", "verifier", "researcher", "assistant", "admin"].every((r) => awayNow(r)));
 check("never away: the dispatcher (the person's own pane) and a solo pi", !awayNow("dispatcher") && !awayNow("solo"));
-process.env.PI_ATRIUM_ENGINE = "1";
-check("never away in engine mode (its front end answers)", !awayNow("worker"));
-delete process.env.PI_ATRIUM_ENGINE;
 
 // 3. on: a permission ask is refused, not shown, kept; nothing is approved ----------------------------------------
 const a = pi([["bash", { command: "sudo ls" }], ["bash", { command: "sudo ls" }], ["write", { path: OUTSIDE, content: "x" }], ["read", { path: `${WT}/.env` }], ["bash", { command: "ls" }]], [true, true, true, true]);
@@ -104,7 +101,7 @@ const assistant = pi([["write", { path: OUTSIDE, content: "x" }]], [true], {}, {
 check("away: an assistant is told task_update", assistant.out[0]?.block === true && assistant.out[0].reason.includes("task_update（status=blocked，reason=permission）"), show(assistant.out));
 const solo = pi([["bash", { command: "sudo ls" }]], [true], {}, { role: "solo" });
 check("away: the person's own pi (solo) is asked as always and decides", solo.shown.length === 1 && solo.out[0] === null, show(solo));
-const hard = pi([["bash", { command: "pi-atrium answer ask-1 --choice approve" }]], [true]);
+const hard = pi([["bash", { command: "ls\u00a0-la" }]], [true]); // odd-blank: a NBSP bash does not take as a blank
 check("away: a deny rule is blocked as always, with its own message", hard.out[0]?.block === true && !hard.out[0].reason.includes("離開模式"), show(hard.out));
 
 // 4. on: a confirm of the flow stays open, as with no UI; a policy's answer still passes -------------------------

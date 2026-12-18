@@ -5,12 +5,9 @@
  * who asks, in which terminal, under which rule, and the whole command or path.
  *
  * The store is a record, never a way to approve:
- * - Without engine mode nothing is read back from it: only this pane's dialog decides. Every agent runs as the
- *   person, with no sandbox, and can write the flow store, the ledger and <STATE>: no answer found there could
- *   be told from one the asking agent wrote itself.
- * - Engine mode: as every confirmVia, the dialog and the store at once; a store answer counts only with a
- *   source in engine-decisions (a token-checked command, which the sandbox cannot write). One without it, or
- *   the ask withdrawn by someone else, decides nothing: this pane's dialog asks, as before.
+ * - Nothing is read back from it: only this pane's dialog decides. Every agent runs as the person, with no
+ *   sandbox, and can write the flow store, the ledger and <STATE>: no answer found there could be told from
+ *   one the asking agent wrote itself.
  * - The store cannot be written: the dialog is shown and decides all the same.
  * The ask is this process's while it waits (ask-owners): when the process dies, withdrawOrphanAsks withdraws it.
  * The person can also answer from the dispatcher's pane (/asks, lib/ask-relay.ts): that presses the keys in this
@@ -83,7 +80,6 @@ export async function askPermission(ctx: ExtensionContext, title: string, detail
 			detail: `${label}　規則 ${rule}　位置 ${ctx.cwd}\n${detail}`,
 		},
 	});
-	if (res.ended === "unverified" || res.ended === "withdrawn") return ctx.ui.confirm(title, detail, dialog);
 	return res.ok;
 }
 

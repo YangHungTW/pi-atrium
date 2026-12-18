@@ -12,7 +12,7 @@
  * - a report for the person (lib/herdr.ts reportToDispatcherWith) is kept in the outbox instead of waking the
  *   dispatcher, which does not take the outbox while away.
  * Nothing is approved in the person's place: away mode only refuses and keeps. The dispatcher (the person's
- * own pane), a solo pi and engine mode are never away.
+ * own pane) and a solo pi are never away.
  *
  * Off (/away off): the kept asks and reports are given to the dispatcher as one list (awayReport), and each
  * agent that had an ask refused is told it may try again.
@@ -22,7 +22,6 @@
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { appendLedger, clock, getRole, STATE_DIR } from "./common.ts";
-import { engineMode } from "./config.ts";
 
 export const AWAY_FILE = join(STATE_DIR, "away.json");
 export const AWAY_DEFERRED_FILE = join(STATE_DIR, "away-deferred.jsonl");
@@ -61,10 +60,10 @@ export function awayState(file = AWAY_FILE): AwayState | undefined {
 
 /**
  * Whether this session must not wait for the person now. Never the dispatcher (the person's own pane: whoever
- * types there is there), a solo pi (the person's own) or engine mode (its front end answers).
+ * types there is there) or a solo pi (the person's own).
  */
 export function awayNow(role: string = getRole()): boolean {
-	if (role === "dispatcher" || role === "solo" || engineMode()) return false;
+	if (role === "dispatcher" || role === "solo") return false;
 	return awayState() !== undefined;
 }
 

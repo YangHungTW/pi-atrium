@@ -6,14 +6,12 @@
  *   is notified and the person can approve from the herdr pane or phone.
  *   While the dialog waits it is also an open ask in the flow store (lib/permission-ask.ts): who asks, in which
  *   terminal, under which rule, the whole command. The dispatcher is told of it and lists it (board, /status),
- *   so the person knows what is asked and where. Only this pane's dialog answers it (engine mode: or a
- *   token-checked answer of the engine interface); the store is a record, never a way to approve. The person
+ *   so the person knows what is asked and where. Only this pane's dialog answers it; the store is a record,
+ *   never a way to approve. The person
  *   can have the keys pressed in this dialog from the dispatcher's pane (/asks, lib/ask-relay.ts).
  * - No UI (print/json mode): the action is blocked.
- * - Rules with severity "deny" (the engine's write commands and tokens; git push in engine mode) block
- *   outright, with no dialog: not even the person's approval lets them through.
- * - Engine mode (PI_ATRIUM_ENGINE=1): the manager (dispatcher) does not run, and the agents' git cannot
- *   push (lib/engine-git.ts).
+ * - Rules with severity "deny" block outright, with no dialog: not even the person's approval lets them through.
+ * - PI_ATRIUM_MANAGER=0: the manager (dispatcher) does not run.
  * - Dispatcher, owner, worker, reviewer, verifier and assistant never write a project's main checkout
  *   (lib/main-checkout.ts): write / edit there are refused (the owner's own .pi-task/ excepted), and so is a
  *   bash command whose text names a path there (realpath, any letter case) and writes or cds there, or tries a
@@ -44,8 +42,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { absPath, appendLedger, ATRIUM_HOME, BOARD_DIR, getRole, IMPOSSIBLE_FILE, isReallyWithin, isWithin, MEMORY_ROOT, PLUGINS_DIR, realPath, STATE_DIR, TASK_DIR, TASKS_ROOT } from "./lib/common.ts";
-import { engineAuthDir, loadConfig, managerEnabled } from "./lib/config.ts";
-import { blockAgentPush } from "./lib/engine-git.ts";
+import { loadConfig, managerEnabled } from "./lib/config.ts";
 import { allowApproved, allowMatches, GLOBAL_NEVER_ALLOWED, globalAllowKey, NEVER_ALLOWED, recordAllowApproval } from "./lib/allowlist.ts";
 import { bashWritesMain, HOOK_BYPASS, inMainCheckout, mainScope } from "./lib/main-checkout.ts";
 import { askPermission } from "./lib/permission-ask.ts";
@@ -218,17 +215,14 @@ async function writeAllowed(ctx: ExtensionContext, target: string): Promise<bool
 }
 
 export default function permissionGate(pi: ExtensionAPI) {
-	// engine mode: every command the bash tool runs gets a git that cannot push
-	blockAgentPush();
-
 	pi.on("tool_call", async (event, ctx) => {
 		// The admin has its own, stricter gate (admin.ts): every change waits for approval.
 		if (getRole() === "admin") return undefined;
 
-		// engine mode (or PI_ATRIUM_MANAGER=0): no manager; atrium's engine routes the requests instead
+		// PI_ATRIUM_MANAGER=0: no manager in this office
 		if (getRole() === "dispatcher" && !managerEnabled()) {
 			appendLedger({ type: "gate", rule: "manager-off", decision: "blocked", detail: event.toolName });
-			return { block: true, reason: "這個 office 關閉了總管（引擎模式或 PI_ATRIUM_MANAGER=0），需求由引擎分派。" };
+			return { block: true, reason: "這個 office 關閉了總管（PI_ATRIUM_MANAGER=0）。" };
 		}
 
 		// bash
@@ -238,7 +232,7 @@ export default function permissionGate(pi: ExtensionAPI) {
 			if (denied) {
 				appendLedger({ type: "gate", rule: denied.id, decision: "blocked", ...matched(denied.pattern, command), detail: command.slice(0, 300) });
 				if (denied.id === "odd-blank") return { block: true, reason: `不允許：${denied.label}。把 \\r、NBSP、全形空白換成一般空白再試。` };
-				return { block: true, reason: `不允許：${denied.label}。這類動作只能由使用者或引擎執行，不能由 agent 執行，也不能核准。` };
+				return { block: true, reason: `不允許：${denied.label}。這類動作只能由使用者執行，不能由 agent 執行，也不能核准。` };
 			}
 			if (WORKTREE_ROLES.has(getRole())) {
 				if (HOOK_BYPASS.test(command)) {
@@ -264,11 +258,6 @@ export default function permissionGate(pi: ExtensionAPI) {
 			const raw = String((event.input as { path?: unknown }).path ?? "");
 			if (!raw) return undefined;
 			const target = absPath(ctx.cwd, raw);
-			// through symlinks and in any letter case (isReallyWithin): ln -s <DATA> dd, then dd/engine-auth
-			if (isReallyWithin(target, engineAuthDir())) {
-				appendLedger({ type: "gate", rule: "engine-auth", decision: "blocked", detail: target });
-				return { block: true, reason: "引擎的 token 雜湊檔（engine-auth）不能由 agent 讀取。" };
-			}
 			if (isSecretPath(target)) {
 				const ok = await ask(ctx, "讀取機密檔", target, "secrets-read");
 				return ok ? undefined : { block: true, reason: `使用者未核准讀取機密檔：${target}。需要的值請向使用者詢問，不要自己讀。${awayHint()}` };
@@ -289,11 +278,10 @@ export default function permissionGate(pi: ExtensionAPI) {
 				isWithin(target, PLUGINS_DIR) ||
 				isReallyWithin(target, BOARD_DIR) ||
 				isReallyWithin(target, flowStoreDir()) ||
-				isReallyWithin(target, engineAuthDir()) ||
 				isReallyWithin(target, IMPOSSIBLE_FILE)
 			) {
 				appendLedger({ type: "gate", rule: "self-protect", decision: "blocked", detail: target });
-				return { block: true, reason: "pi-atrium 本身、外掛、核准紀錄、需求看板、確認紀錄（flow/）和引擎的 token（engine-auth）不能由 agent 直接修改（看板請用 req_update）。" };
+				return { block: true, reason: "pi-atrium 本身、外掛、核准紀錄、需求看板、和確認紀錄（flow/）不能由 agent 直接修改（看板請用 req_update）。" };
 			}
 			if (WORKTREE_ROLES.has(getRole())) {
 				const main = inMainCheckout(target, ctx.cwd, scopeFor(ctx.cwd));

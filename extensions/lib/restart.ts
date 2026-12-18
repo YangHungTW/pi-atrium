@@ -1,6 +1,6 @@
 /**
  * sendOrStart: the one way every place that starts an agent reaches it in herdr (owner_dispatch, task_start for
- * assistants and the admin, worker_start, reviewer_start, verifier_start, and the engine's dispatch). Each keeps
+ * assistants and the admin, worker_start, reviewer_start, verifier_start). Each keeps
  * the order of hc calls it always had (`first`): hc get first, hc send first, or hc run only.
  *
  * A terminal herdr reports finished (`hc get`: `"state": "finished"`, with `reason`, `exit_code`, `signal`; checked
@@ -87,7 +87,7 @@ export interface Agent {
 	/** What a restarted agent reads first (before message), given the finished terminal. */
 	handoff: (prev: Terminal) => string | Promise<string>;
 	/**
-	 * look (default): hc get, then send, run or restart. send (the engine): hc send, and when that fails for any
+	 * look (default): hc get, then send, run or restart. send: hc send, and when that fails for any
 	 * reason hc run; when the run fails too, a finished one is restarted. run (a new task): hc run only, never restarted.
 	 */
 	first?: "look" | "send" | "run";

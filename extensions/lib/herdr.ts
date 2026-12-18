@@ -7,7 +7,6 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { appendLedger, getRole, ownerOf, STATE_DIR } from "./common.ts";
 import { awayNow } from "./away.ts";
-import { engineMode } from "./config.ts";
 import { queueReport } from "./outbox.ts";
 import { noteProgress } from "./progress.ts";
 
@@ -27,7 +26,7 @@ export function hcSend(pi: ExtensionAPI, to: string | undefined, text: string): 
 	return hcSendWith((cmd, args, opts) => pi.exec(cmd, args, opts), to, text);
 }
 
-/** How hcSend runs `hc`: pi.exec in a session, a child process in bin/pi-atrium (lib/engine-write.ts). */
+/** How hcSend runs `hc`: pi.exec in a session, a child process elsewhere. */
 export type Exec = (cmd: string, args: string[], opts: { timeout: number }) => Promise<{ code: number }>;
 
 export function hcSendWith(exec: Exec, to: string | undefined, text: string): string {
@@ -45,7 +44,7 @@ export function hcSendWith(exec: Exec, to: string | undefined, text: string): st
  * kept in the outbox, so the dispatcher learns of it within a minute and can hand the work over again.
  */
 export function sendOrKeepWith(exec: Exec, to: string | undefined, text: string, forOwner?: { project: string; req: string }): string {
-	const keep = !engineMode() && getRole() !== "solo";
+	const keep = getRole() !== "solo";
 	const failed = () => {
 		if (keep) queueReport({ ...(to ? { to } : {}), text: `（沒送到${to ? ` ${to}` : "負責人"}，它的終端可能不在了）${text}`, why: "send-failed", ...forOwner });
 	};
@@ -73,7 +72,7 @@ export function sendOrKeepWith(exec: Exec, to: string | undefined, text: string,
  * the dispatcher gets it (lib/outbox.ts redeliverToOwners). Returns what to tell the caller.
  */
 export function reportToOwnerWith(exec: Exec, r: { project: string; id: string; owner?: string }, text: string): string {
-	const keep = !engineMode() && getRole() !== "solo";
+	const keep = getRole() !== "solo";
 	const me = process.env.HC_TERMINAL_ID;
 	if (r.owner && r.owner === me) return "";
 	const name = ownerOf(r.project);
@@ -111,8 +110,8 @@ export const QUIET_NOTE = "（只是進度：已記在看板，沒有另外通�
  * for it, and reads it the next time a turn starts.
  */
 export function reportToDispatcherWith(exec: Exec, text: string, to = dispatcherAddress(), o: { quiet?: boolean } = {}): string {
-	// engine mode reports through events.jsonl (atrium reads it), and a solo pi has no office: nothing to keep
-	const keep = !engineMode() && getRole() !== "solo";
+	// a solo pi has no office: nothing to keep
+	const keep = getRole() !== "solo";
 	if (o.quiet) {
 		if (!keep) return "";
 		appendLedger({ type: "report", quiet: true, text: text.slice(0, 200) });

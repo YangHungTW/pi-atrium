@@ -1,8 +1,7 @@
 /**
  * /asks: the person answers the agents' permission dialogs from the dispatcher's pane (lib/ask-relay.ts).
  *
- * A slash command only, and only in the dispatcher's session with the manager on (not engine mode, not
- * PI_ATRIUM_MANAGER=0): there is no tool for it, so no model, the dispatcher's included, can start it or
+ * A slash command only, and only in the dispatcher's session with the manager on (not PI_ATRIUM_MANAGER=0): there is no tool for it, so no model, the dispatcher's included, can start it or
  * choose the answer. Without a UI it does nothing. `hc` runs through pi.exec, like every extension's.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";

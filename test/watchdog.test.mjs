@@ -80,12 +80,6 @@ check("report: hc did not run, kept", show(takeOutbox().map((e) => e.text)) === 
 process.env.HC_TERMINAL_ID = "w1:p9";
 check("report: to itself, nothing sent or kept", reportToDispatcherWith(execWith({ code: 0 }), "自己", "w1:p9") === "" && takeOutbox().length === 0);
 delete process.env.HC_TERMINAL_ID;
-process.env.PI_ATRIUM_ENGINE = "1";
-said = reportToDispatcherWith(execWith({ code: 1 }), "引擎模式", undefined);
-reportToDispatcherWith(execWith({ code: 1 }), "引擎模式失敗", "w1:p9");
-await tick();
-check("report: engine mode keeps nothing (events.jsonl reports)", said.includes("沒有可回報的對象") && takeOutbox().length === 0, said);
-delete process.env.PI_ATRIUM_ENGINE;
 delete process.env.PI_ATRIUM_ROLE;
 said = reportToDispatcherWith(execWith({ code: 1 }), "solo", undefined);
 check("report: a solo pi keeps nothing", said.includes("沒有可回報的對象") && takeOutbox().length === 0, said);

@@ -429,8 +429,8 @@ elif [[ "${PIKIT_RUN_LANES}" != *fixtures/* ]]; then
   install_home
 fi
 
-# The tests run in lanes side by side (one after another took over 8 minutes), the slowest (sandbox,
-# sandbox-rules, confirm-policy, baseline, engine) each in its own lane. Not many more lanes: the runs mostly
+# The tests run in lanes side by side (one after another took over 8 minutes), the slowest (security,
+# confirm-policy, baseline, engine) each in its own lane. Not many more lanes: the runs mostly
 # wait on macOS checking each program they start, and more at once only makes that queue longer.
 # Each lane has its own copy of the test HOME, so lanes share nothing (each test keeps to its own folder
 # under PIKIT_TEST_TMP). Within a lane, one after another as before (approvals uses the repo security makes).
@@ -438,14 +438,14 @@ fi
 # `bash test/run.sh slow` (npm run test:slow) runs only the slow test left out of npm test (the gate):
 # install-elsewhere, a fresh clone installed from scratch (the install, not a security boundary). Every
 # plan's checker runs it.
-ORDER="env-isolation research no-real-remote pr-update rules ask-stats config watchdog merge-watch blocked away procs load board-write owner-handover owner-report skills-install acceptance test-changes gate-reuse engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off agent-restart worker-tier owner-context prompt-cache sweep owner-widget role-views screens tool-views branch-name progress review-policy pr-limit gate-full simple-fix lifecycle worktree-only routine ask-relax scratch-rules bypass-fix orphans permission-asks ask-relay confirm-policy confirm-sites engine-guard shell-env sandbox sandbox-rest sandbox-rules baseline herdr-layout herdr-mod agent-names allow-write"
+ORDER="env-isolation research no-real-remote pr-update rules ask-stats config watchdog merge-watch blocked away procs load board-write owner-handover owner-report skills-install acceptance test-changes gate-reuse engine security approvals multi-project verification tasks admin flow providers system-prompt flow-store dispatcher-hands-off agent-restart worker-tier owner-context prompt-cache sweep owner-widget role-views screens tool-views branch-name progress review-policy pr-limit gate-full simple-fix lifecycle worktree-only routine ask-relax scratch-rules bypass-fix orphans permission-asks ask-relay confirm-policy confirm-sites shell-env baseline herdr-layout herdr-mod agent-names allow-write"
 LANES=(
-  "sandbox security approvals"
-  "sandbox-rules no-real-remote pr-update rules ask-stats config watchdog merge-watch blocked away procs load skills-install acceptance test-changes gate-reuse system-prompt shell-env orphans"
+  "security approvals"
+  "no-real-remote pr-update rules ask-stats config watchdog merge-watch blocked away procs load skills-install acceptance test-changes gate-reuse system-prompt shell-env orphans"
   "confirm-policy tasks worktree-only research routine ask-relax scratch-rules bypass-fix env-isolation"
-  "baseline sandbox-rest"
+  "baseline"
   "engine flow"
-  "engine-guard confirm-sites admin flow-store dispatcher-hands-off board-write owner-handover owner-report agent-restart worker-tier owner-context prompt-cache sweep owner-widget role-views screens tool-views branch-name progress review-policy pr-limit gate-full simple-fix lifecycle"
+  "confirm-sites admin flow-store dispatcher-hands-off board-write owner-handover owner-report agent-restart worker-tier owner-context prompt-cache sweep owner-widget role-views screens tool-views branch-name progress review-policy pr-limit gate-full simple-fix lifecycle"
   "verification providers multi-project permission-asks ask-relay herdr-layout herdr-mod agent-names allow-write"
 )
 if [ "${1:-}" = slow ]; then
@@ -490,7 +490,7 @@ for t in $ORDER; do
     n="$(grep -c -E '^(PASS|✔ )' <<<"$out" || true)"
     total=$((total + n))
     echo "$n passed (${secs}s)"
-    # a test that cannot run here says why (sandbox: not macOS)
+    # a test that cannot run here says why
     grep '^SKIP' <<<"$out" >&2 || true
   else
     echo "FAILED (${secs}s)"

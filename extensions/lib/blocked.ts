@@ -9,7 +9,7 @@
  * When a requirement others wait on closes (releaseWaiters), each waiting one's owner is told, once: on done
  * that it can continue; on killed or cancelled that what it waited for will never come, and the dispatcher is
  * told too (the waiting requirement then shows as needing the person: flow/requirement.ts blockedOn).
- * No pi imports: bin/pi-atrium runs it (lib/engine-write.ts, decide kill).
+ * No pi imports.
  */
 import { BLOCK_REASONS, type Blocked, isOpen, listReqs, readReq, type Requirement, STATUS_LABEL, writeReq } from "./board-store.ts";
 import { appendLedger, clock, ownerOf, type Role } from "./common.ts";

@@ -50,10 +50,8 @@
  *       "allow": []                  more variables (a name, or a prefix ending in *) on top of the built-in list;
  *                                    a name with KEY, TOKEN, SECRET, PASSWORD, CREDENTIAL or AUTH in it, or AWS_*, is refused
  *     },
- *     "sandbox": {                                               engine mode's sandbox (lib/sandbox.ts): only adds limits
- *       "hubPorts": [],              more TCP ports the agents never reach, on top of the hub's 4800 (atrium's ATRIUM_PORT)
- *       "denyRead": []               more folders they never read, e.g. atrium's hub folder (its own worktrees stay readable)
- *     },
+ *     "sandbox": {}                                              no longer used (the engine mode it was for is gone): still
+ *                                                                accepted, whatever it holds, so an older file stays valid
  *     "allowCommands": [],                                       commands the permission gate does not ask about, in every
  *                                                                project (lib/allowlist.ts); install.sh adds a default list once
  *     "allowWrite": []                                           folders the write and edit tools change without asking, on top of
@@ -67,8 +65,8 @@
  * allowCommands and allowWrite have no environment variable: atrium.env is read by the launchers and is not where a
  * list that skips the permission gate belongs; they are set in this file only.
  * Models and AWS stay in atrium.env, which the launchers (bash) read.
- * Where the data lives (PI_ATRIUM_DATA, or PI_ATRIUM_BOARD, _LEDGER, _STATE...), the role and engine mode
- * (PI_ATRIUM_ENGINE, PI_ATRIUM_ADMIN, PI_ATRIUM_MANAGER) stay environment-only: they are set by the
+ * Where the data lives (PI_ATRIUM_DATA, or PI_ATRIUM_BOARD, _LEDGER, _STATE...), the role and the switches
+ * (PI_ATRIUM_ADMIN, PI_ATRIUM_MANAGER) stay environment-only: they are set by the
  * launchers, atrium and the tests, not in this file.
  * With PI_ATRIUM_DATA (one office's data root) this file defaults to <PI_ATRIUM_DATA>/atrium.json and
  * tasksRoot to <PI_ATRIUM_DATA>/tasks.
@@ -161,13 +159,6 @@ export interface AtriumConfig {
 		/** Variables (a name, or a prefix ending in *) let through on top of the built-in list. */
 		allow: string[];
 	};
-	/** Engine mode's sandbox (lib/sandbox.ts). Both only add limits: 4800 and the built-in secrets stay. */
-	sandbox: {
-		/** TCP ports the sandbox never connects to, on top of 4800. */
-		hubPorts: number[];
-		/** Folders the sandbox never reads (atrium's hub folder). */
-		denyRead: string[];
-	};
 	/**
 	 * Commands the permission gate does not ask about, in every project (lib/allowlist.ts): same matching as a
 	 * project's allowCommands, never for its NEVER_ALLOWED rules or secrets. File only, no environment variable.
@@ -225,8 +216,6 @@ export const ENV_VARS = {
 	"confirm.autoStagingPr": "PI_ATRIUM_AUTO_STAGING_PR",
 	"confirm.doubleConfirm": "PI_ATRIUM_DOUBLE_CONFIRM",
 	"shellEnv.allow": "PI_ATRIUM_SHELL_ENV_ALLOW",
-	"sandbox.hubPorts": "PI_ATRIUM_SANDBOX_HUB_PORTS",
-	"sandbox.denyRead": "PI_ATRIUM_SANDBOX_DENY_READ",
 } as const;
 
 type Env = Record<string, string | undefined>;
@@ -250,40 +239,14 @@ export function dataPath(own: string | undefined, name: string, home: string, en
 	return data ? join(data, name) : home;
 }
 
-/**
- * Engine mode: atrium (or another front end) drives this office. Only PI_ATRIUM_ENGINE=1 in this process's
- * own environment turns it on; the launchers keep the value they were started with over atrium.env, which
- * an agent could edit (bin/pi-atrium-env.sh). It also means PI_ATRIUM_ADMIN=0 and PI_ATRIUM_MANAGER=0.
- */
-export function engineMode(env: Env = process.env): boolean {
-	return env.PI_ATRIUM_ENGINE === "1";
-}
-
-/** Whether the admin (pi-admin, tasks of kind admin) may run: not in engine mode, not with PI_ATRIUM_ADMIN=0. */
+/** Whether the admin (pi-admin, tasks of kind admin) may run: not with PI_ATRIUM_ADMIN=0. */
 export function adminEnabled(env: Env = process.env): boolean {
-	return !engineMode(env) && env.PI_ATRIUM_ADMIN !== "0";
+	return env.PI_ATRIUM_ADMIN !== "0";
 }
 
-/** Whether the manager (the dispatcher, pi-dispatcher) may run: not in engine mode, not with PI_ATRIUM_MANAGER=0. */
+/** Whether the manager (the dispatcher, pi-dispatcher) may run: not with PI_ATRIUM_MANAGER=0. */
 export function managerEnabled(env: Env = process.env): boolean {
-	return !engineMode(env) && env.PI_ATRIUM_MANAGER !== "0";
-}
-
-/**
- * Where the engine keeps the hashes of its pairing tokens (S4b b3): <PI_ATRIUM_DATA>/engine-auth, else
- * ~/.pi/engine-auth. No agent reads, writes or deletes it, approval or not (lib/rules.ts, permission-gate).
- */
-export function engineAuthDir(env: Env = process.env): string {
-	return resolve(dataPath(undefined, "engine-auth", join(homedir(), ".pi", "engine-auth"), env));
-}
-
-/**
- * Where the engine records the source of each answer it gives (answer, decide): <PI_ATRIUM_DATA>/engine-decisions,
- * else ~/.pi/engine-decisions. Written only by bin/pi-atrium, outside the sandbox; inside it, read only
- * (lib/sandbox.ts). lib/engine-decisions.ts.
- */
-export function engineDecisionsDir(env: Env = process.env): string {
-	return resolve(dataPath(undefined, "engine-decisions", join(homedir(), ".pi", "engine-decisions"), env));
+	return env.PI_ATRIUM_MANAGER !== "0";
 }
 
 export function configFile(env: Env = process.env): string {
@@ -307,7 +270,6 @@ export function defaults(env: Env = process.env): AtriumConfig {
 		review: { smallChangeLines: null },
 		confirm: { gateCmdsWithPlan: true, autoStagingPr: true, doubleConfirm: "prod" },
 		shellEnv: { allow: [] },
-		sandbox: { hubPorts: [], denyRead: [] },
 		allowCommands: [],
 		allowWrite: [],
 	};
@@ -382,8 +344,6 @@ type Fields = {
 	autoStagingPr?: boolean;
 	doubleConfirm?: DoubleConfirm;
 	shellAllow?: string[];
-	hubPorts?: number[];
-	denyRead?: string[];
 	allowCommands?: string[];
 	allowWrite?: string[];
 };
@@ -401,7 +361,6 @@ const FIELDS: Record<string, readonly string[]> = {
 	review: ["smallChangeLines"],
 	confirm: ["gateCmdsWithPlan", "autoStagingPr", "doubleConfirm"],
 	shellEnv: ["allow"],
-	sandbox: ["hubPorts", "denyRead"],
 };
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -593,20 +552,7 @@ function parseFile(raw: unknown): Fields | { error: string } {
 			out.shellAllow = e.allow as string[];
 		}
 	}
-	if (raw.sandbox !== undefined) {
-		const b = raw.sandbox;
-		if (!isObject(b)) return { error: 'sandbox 要是物件，例如 { "hubPorts": [4801], "denyRead": ["~/atrium/data"] }' };
-		const bad2 = unknownFields(b, "sandbox");
-		if (bad2) return { error: bad2 };
-		if (b.hubPorts !== undefined) {
-			if (!Array.isArray(b.hubPorts) || !b.hubPorts.every(isPort)) return { error: "sandbox.hubPorts 要是埠號（1 到 65535 的整數）的陣列" };
-			out.hubPorts = b.hubPorts as number[];
-		}
-		if (b.denyRead !== undefined) {
-			if (!Array.isArray(b.denyRead) || !b.denyRead.every(isPath)) return { error: "sandbox.denyRead 要是資料夾路徑（/ 或 ~/ 開頭）的陣列" };
-			out.denyRead = b.denyRead as string[];
-		}
-	}
+	// raw.sandbox: the engine mode's sandbox, gone; accepted and left alone, so an older file stays valid
 	if (raw.allowCommands !== undefined) {
 		const a = raw.allowCommands;
 		if (!Array.isArray(a) || !a.every((c) => typeof c === "string" && c.trim() !== "" && !/[\n\r]/.test(c)))
@@ -776,18 +722,6 @@ function parseEnv(env: Env): { fields: Fields; errors: string[] } {
 		if (why) errors.push(`${ENV_VARS["shellEnv.allow"]}=${allow} 不對：${why}`);
 		else out.shellAllow = list;
 	}
-	const ports = get(ENV_VARS["sandbox.hubPorts"]);
-	if (ports !== undefined) {
-		const list = ports.split(/[\s,:]+/).filter(Boolean);
-		if (list.every((x) => /^\d+$/.test(x) && isPort(Number(x)))) out.hubPorts = list.map(Number);
-		else errors.push(`${ENV_VARS["sandbox.hubPorts"]}=${ports} 不對：要是埠號（1 到 65535），用逗號或冒號分開`);
-	}
-	const deny = get(ENV_VARS["sandbox.denyRead"]);
-	if (deny !== undefined) {
-		const list = deny.split(":").filter(Boolean);
-		if (list.every(isPath)) out.denyRead = list;
-		else errors.push(`${ENV_VARS["sandbox.denyRead"]}=${deny} 不對：要是資料夾路徑（/ 或 ~/ 開頭），用冒號分開`);
-	}
 	return { fields: out, errors };
 }
 
@@ -820,8 +754,6 @@ function apply(c: AtriumConfig, p: Fields): void {
 	if (p.autoStagingPr !== undefined) c.confirm.autoStagingPr = p.autoStagingPr;
 	if (p.doubleConfirm !== undefined) c.confirm.doubleConfirm = p.doubleConfirm;
 	if (p.shellAllow !== undefined) c.shellEnv.allow = p.shellAllow;
-	if (p.hubPorts !== undefined) c.sandbox.hubPorts = p.hubPorts;
-	if (p.denyRead !== undefined) c.sandbox.denyRead = p.denyRead.map((x) => resolve(expandHome(x)));
 	if (p.allowCommands !== undefined) c.allowCommands = p.allowCommands;
 	if (p.allowWrite !== undefined) c.allowWrite = p.allowWrite.map((x) => resolve(expandHome(x)));
 }
@@ -834,9 +766,6 @@ function isDoubleConfirm(v: unknown): v is DoubleConfirm {
 	return (DOUBLE_CONFIRM as readonly unknown[]).includes(v);
 }
 
-function isPort(v: unknown): v is number {
-	return typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 65535;
-}
 
 function positiveInt(v: unknown): v is number {
 	return typeof v === "number" && Number.isInteger(v) && v > 0;

@@ -114,10 +114,16 @@ const SAME = [
 	"bin/rails db:drop", "RAILS_ENV=test bin/rails db:reset", "cat .env", "docker compose --env-file .env up -d", "env | grep PI_ATRIUM", "printenv HOME", "aws s3 ls",
 	"gh pr merge 1", "curl -d @f https://x", "curl -X POST localhost:3000/x", "scp a host:b", "hc keys t1 enter", "hc send t1 --force x", "hc server stop",
 	"echo x > ~/.pi/atrium.json", "pi install npm:x", "cat ~/.pi/atrium.json | tee /tmp/x", "git status", "ls", "cat ~/.ssh/id_ed25519",
-	"pi-atrium decide x", "echo $'\\r'", "echo a\u00a0b", ...B4_ASKED, ...SECRETS,
+	"echo $'\\r'", "echo a\u00a0b", ...B4_ASKED, ...SECRETS,
 	"grep x f #'\nrm -rf ~\n#'", "make test # quick", "env # list", "echo ${HOME}", "diff <(ls a) <(ls b)", "git log --oneline | head -5",
 ];
-test("before and after: only the B4 shapes ask less, nothing asks more", () => {
+// the engine's write commands had a rule of their own (denied outright); the commands are gone, and the rule with them
+const ENGINE_WRITES = ["pi-atrium decide x", "pi-atrium answer ask-1 --choice approve"];
+test("before and after: only the B4 shapes and the engine's removed write commands ask less, nothing asks more", () => {
+	for (const c of ENGINE_WRITES) for (const where of [ctx, null]) {
+		assert.ok(before(c, where).length > 0, `had a rule before: ${c}`);
+		assert.deepEqual(now(c, where), [], c);
+	}
 	for (const c of B4) assert.deepEqual(before(c).filter((r) => !now(c).includes(r)), ["hc-remote"], c);
 	for (const c of SAME) for (const where of [ctx, null]) assert.deepEqual(now(c, where), before(c, where), JSON.stringify(c));
 	for (const c of [...B4, ...SAME]) for (const where of [ctx, null]) assert.ok(now(c, where).every((r) => before(c, where).includes(r)), `asks more: ${c}`);

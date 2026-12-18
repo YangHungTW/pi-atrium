@@ -516,26 +516,6 @@ check("owner.preflight false: nothing is run", !pf5.results[2]?.text.includes("�
 if (webBefore === undefined) rmSync(webSettings, { force: true });
 else writeFileSync(webSettings, webBefore);
 
-// 6. engine mode: the worktree made outside the sandbox is taken, not made again ---------------------------
-const EID = "20261211-engine";
-const EWT = `${WTS}/shop/feat-${EID}`;
-sh(`git worktree add -q --no-track -b feat/${EID} ${EWT} main`, SHOP);
-const e = await run(
-	"owner",
-	SHOP,
-	[
-		call("req_update", { id: EID, status: "planning", title: "e", note: "n" }),
-		call("req_define", { id: EID, goal: "g", guardrails: [], done: ["d"], checks: [], constraints: [] }),
-		call("req_worktree", { id: EID }),
-	],
-	{ env: { PI_ATRIUM_ENGINE: "1", PI_ATRIUM_MANAGER: "0" } },
-);
-check(
-	"engine mode: req_worktree records the worktree made outside the sandbox",
-	e.results[2]?.text.includes("沙箱外建好") && JSON.parse(readFileSync(`${HOME}/.pi/board/shop/${EID}.json`, "utf8")).worktree === EWT,
-	show(e.results),
-);
-
 // 7. the hook refuses a commit in the main checkout on any branch, or none --------------------------------
 const commitIn = (dir, env = {}) => spawnSync("git", ["-C", dir, "commit", "-q", "--allow-empty", "-m", "x"], { encoding: "utf8", env: { ...process.env, ...env } });
 sh("git checkout -q -b topic", SHOP);
@@ -579,7 +559,7 @@ check(
 	`${show(upgraded)} ${legacyTopic.stderr} ${show(webAgain)}`,
 );
 
-// 8. owner_dispatch installs the hook as soon as the owner is reached (and the engine's dispatch too) --------
+// 8. owner_dispatch installs the hook as soon as the owner is reached ------------------------------------
 const BLOG = `${ROOT}/blog`;
 sh(`git init -q -b main ${BLOG}`, T);
 const d = await run("dispatcher", ROOT, [call("owner_dispatch", { project: "blog", request: "加上 RSS" }), call("owner_dispatch", { project: "blog", request: "再加上標籤" })]);
@@ -594,16 +574,6 @@ check(
 		blogTopic.status !== 0 &&
 		ledger().some((e) => e.type === "main-guard" && e.project === "blog" && e.ok && e.by === "owner_dispatch"),
 	show(d.results),
-);
-
-const ENG = `${ROOT}/eng`;
-sh(`git init -q -b main ${ENG}`, T);
-const { dispatch } = await import("../extensions/lib/dispatch.ts");
-const engine = await dispatch({ project: "eng", task: false, key: "wt-only-engine-1", text: "加上 API" }, "test");
-check(
-	"the engine's dispatch installs the hook once the owner is told",
-	engine.owner !== null && existsSync(`${ENG}/.git/hooks/pre-commit`) && readFileSync(`${ENG}/.git/hooks/pre-commit`, "utf8").includes(HOOK_MARK),
-	show(engine),
 );
 
 // 9. deeper repos and submodules are main checkouts too; the scan has limits -------------------------------
