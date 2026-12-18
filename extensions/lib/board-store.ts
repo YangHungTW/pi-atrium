@@ -6,7 +6,7 @@
  * Every write also records what changed (status, stage, PRs, the waiting count) as events in
  * <STATE>/events.jsonl (lib/events.ts), which `pi-atrium events` streams (docs/engine-protocol.md).
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	awaitingChanged,
@@ -56,6 +56,31 @@ export interface Requirement extends CoreRequirement {
 	verifyStarted?: string;
 	/** The model tier worker_start last started the worker on (lib/worker-tier.ts). */
 	workerTier?: WorkerTier;
+	/**
+	 * How many times this file was written (writeReq). Read with the requirement and checked when it is written
+	 * back: a write over a newer copy than the one read is refused (BoardConflict), not lost. Files from before
+	 * it count as 0.
+	 */
+	rev?: number;
+}
+
+/**
+ * writeReq refused: the file changed since `r` was read (another pi process, or another tool call of this one,
+ * wrote it in between). Nothing was written; read the requirement again and redo the change.
+ */
+export class BoardConflict extends Error {
+	readonly project: string;
+	readonly id: string;
+	readonly read: number;
+	readonly now: number;
+	constructor(project: string, id: string, read: number, now: number) {
+		super(`看板上的 ${project}/${id} 在你讀取之後被改過了（讀到第 ${read} 版，現在是第 ${now} 版），這次沒有寫入。請重新讀取需求，再做一次這個動作。`);
+		this.name = "BoardConflict";
+		this.project = project;
+		this.id = id;
+		this.read = read;
+		this.now = now;
+	}
 }
 
 function reqFile(project: string, id: string): string {
@@ -89,14 +114,62 @@ export function claimOwner(r: Requirement, save = true): boolean {
 	return true;
 }
 
+/**
+ * Writes `r` over its file, under `<file>.lock`, as a whole (a temporary file renamed into place, so a reader
+ * never sees half of it). Refused with BoardConflict when the file is newer than the copy `r` was read from
+ * (its `rev`): several pi processes (the owner, the dispatcher, the watchers) write the same requirement, and
+ * a write from a stale copy used to drop what the other one wrote. On success r.rev is the new revision, so
+ * the same object can be written again.
+ */
 export function writeReq(r: Requirement): void {
-	const before = readReq(r.project, r.id);
-	// the reason belongs to the blocked status: whatever moves the requirement on clears it
-	if (r.status !== "blocked") delete r.blocked;
+	const file = reqFile(r.project, r.id);
 	mkdirSync(join(BOARD_DIR, r.project), { recursive: true, mode: 0o700 });
-	writeFileSync(reqFile(r.project, r.id), JSON.stringify(r, null, 2), { mode: 0o600 });
-	appendEvents(reqEvents(before, r, awaitingChanged(before, r) ? awaitingNow().count : undefined));
+	withFileLock(file, () => {
+		const before = readReq(r.project, r.id);
+		const base = r.rev ?? 0;
+		const now = before?.rev ?? 0;
+		if (before && now !== base) throw new BoardConflict(r.project, r.id, base, now);
+		// the reason belongs to the blocked status: whatever moves the requirement on clears it
+		if (r.status !== "blocked") delete r.blocked;
+		const next = { ...r, rev: now + 1 };
+		const tmp = `${file}.tmp-${process.pid}`;
+		writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
+		renameSync(tmp, file);
+		r.rev = next.rev;
+		appendEvents(reqEvents(before, r, awaitingChanged(before, r) ? awaitingNow().count : undefined));
+	});
 }
+
+/**
+ * Runs `fn` holding `<file>.lock` (made with O_EXCL; one left over 10 s ago by a process that died is taken
+ * over). fn is synchronous, so the lock is never held across an await. Throws when it cannot be had in ~2 s.
+ */
+function withFileLock<T>(file: string, fn: () => T): T {
+	const lock = `${file}.lock`;
+	for (let i = 0; i < 100; i++) {
+		try {
+			closeSync(openSync(lock, "wx", 0o600));
+		} catch (e) {
+			if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+			try {
+				if (clockFree() - statSync(lock).mtimeMs > 10_000) unlinkSync(lock);
+			} catch {}
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+			continue;
+		}
+		try {
+			return fn();
+		} finally {
+			try {
+				unlinkSync(lock);
+			} catch {}
+		}
+	}
+	throw new Error(`拿不到看板檔案的鎖（${lock}），這次沒有寫入。稍後再試。`);
+}
+
+/** The real time, for a lock's age (clock() can be set by tests to a fixed day). */
+const clockFree = (): number => Date.now();
 
 /**
  * What awaiting.changed and status.awaiting count: the PRs waiting for verification and the open asks
