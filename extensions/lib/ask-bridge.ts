@@ -128,16 +128,12 @@ export async function confirmVia(ctx: ConfirmCtx, title: string, detail: string,
 	return { ok, shown: true, ...(askId ? { askId } : {}) };
 }
 
-/** Asks this process's own dialog answered: a source for the person's answer (see the top). */
-const answeredHere = new Set<string>();
-
 /**
  * The person answered in this session's dialog: its source goes to the ledger (ASK_DIALOG) before the
  * answer goes to the store, so that a reader never sees the answer without it (lib/ask-view.ts).
  */
 async function answerFromDialog(store: FlowStore, askId: string, ok: boolean) {
 	const choice = ok ? APPROVE : DENY;
-	answeredHere.add(askId);
 	appendLedger({ type: ASK_DIALOG, askId, choice });
 	await record(store, "ask.answer", PERSON, { id: askId, choice });
 }
