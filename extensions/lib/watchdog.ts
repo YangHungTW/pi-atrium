@@ -15,6 +15,16 @@
  *                is closed, and nothing moved for watchdog.stallMinutes since. While that one is open the
  *                wait is expected and nothing is reported; blocked for a decision or a permission never is
  *                (it waits on the person)
+ *   idle         it is being worked on, the owner and every agent of it that runs (worker, reviewer, verifier)
+ *                wait for input (herdr's status idle or done; none works, none is at a permission dialog), and
+ *                have for watchdog.idleMinutes: nobody is doing anything and nobody said so. The usual cause is
+ *                a report that never arrived, or an owner that ended its turn without the next step. This one
+ *                goes to the owner first (hc send: look and go on, or mark it blocked); only when that cannot be
+ *                sent is the dispatcher told instead
+ *   idle-still   the same, twice as long: telling the owner did not help, so the dispatcher is told
+ * A requirement whose agent is working is not idle however long its board stays the same; when it is reported as
+ * stalled, the message says that someone is still working on it.
+ * Since when a requirement's agents all wait is kept in <STATE>/watchdog-idle.json.
  * A gone terminal counts only watchdog.goneMinutes after the last board change, so a worker that is
  * just being started is not reported. Nothing on the board changes: the dispatcher tells the person
  * and suggests the next step (owner_dispatch, or asking the owner to run worker_start again).
@@ -34,7 +44,7 @@ export const WATCHDOG_FILE = process.env.PI_ATRIUM_WATCHDOG ?? join(STATE_DIR, "
 /** Statuses in which someone of the office is expected to be working (not the person, not a queue). */
 export const WORKING = ["planning", "implementing", "verifying"] as const;
 
-export type FindingKind = "owner-gone" | "worker-gone" | "verifier-gone" | "stalled";
+export type FindingKind = "owner-gone" | "worker-gone" | "verifier-gone" | "stalled" | "idle" | "idle-still";
 
 export interface Finding {
 	key: string;
@@ -44,18 +54,29 @@ export interface Finding {
 	/** The board's `updated` when it was found. */
 	updated: string;
 	text: string;
+	/** idle: the owner's terminal, told first (watchOnce). */
+	to?: string;
 }
 
-/** A terminal as `hc ls` lists it. */
+/** A terminal as `hc ls` lists it. status: idle, done (both wait for input), working, blocked. */
 export interface Terminal {
 	name?: string;
 	address?: string;
+	status?: string | null;
 }
 
 export interface WatchOptions {
 	stallMinutes: number | null;
 	goneMinutes: number;
+	/** undefined or null: idle agents are not looked for. */
+	idleMinutes?: number | null;
 }
+
+/** project/id → since when (ISO) its owner and agents all wait for input. */
+export type IdleState = Record<string, string>;
+export const IDLE_FILE = process.env.PI_ATRIUM_WATCHDOG_IDLE ?? join(STATE_DIR, "watchdog-idle.json");
+/** herdr's statuses of an agent that waits for input. */
+const WAITING = new Set(["idle", "done"]);
 
 /** kind:project/id → the board's `updated` when it was reported. */
 export type WatchState = Record<string, string>;
@@ -106,12 +127,17 @@ export function findProblems(
 	now: Date,
 	opts: WatchOptions,
 	finished: (r: Requirement) => boolean = workerFinished,
+	/** Kept between rounds (watchOnce): changed in place. Left out: idle agents are not looked for. */
+	idle?: IdleState,
 ): Finding[] {
 	const names = new Set((terminals ?? []).map((t) => t.name).filter(Boolean));
 	const addresses = new Set((terminals ?? []).map((t) => t.address).filter(Boolean));
 	const out: Finding[] = [];
 	/** "worker - Mina · add-login（w-add-login）": its display name, then the herdr name to send to. */
 	const who = (base: string) => `${displayName(base)}（${agentName(base)}）`;
+	const byName = new Map((terminals ?? []).filter((t) => t.name).map((t) => [t.name as string, t]));
+	const byAddress = new Map((terminals ?? []).filter((t) => t.address).map((t) => [t.address as string, t]));
+	const seen = new Set<string>();
 	for (const r of reqs) {
 		const held = dependencyStall(r, reqs, now, opts);
 		if (held) out.push(held);
@@ -154,10 +180,53 @@ export function findProblems(
 				});
 			}
 		}
+		// who of this requirement runs: its owner, and its worker, reviewer and verifier
+		const ownerT = byName.get(ownerOf(r.project)) ?? (r.owner ? byAddress.get(r.owner) : undefined);
+		const agents = [`w-${r.id}`, `r-${r.id}`, `v-${r.id}`].map((b) => ({ base: b, t: byName.get(agentName(b)) })).filter((a): a is { base: string; t: Terminal } => !!a.t);
+		const all = [...(ownerT ? [ownerT] : []), ...agents.map((a) => a.t)];
+		const working = all.some((t) => t.status === "working");
+		if (idle && !gone && ownerT && opts.idleMinutes != null) {
+			const key = `${r.project}/${r.id}`;
+			if (all.every((t) => WAITING.has(t.status ?? ""))) {
+				seen.add(key);
+				// counted from when they were first seen waiting, never from before the board last changed
+				const from = Math.max(Date.parse(idle[key] ?? "") || now.getTime(), Date.parse(r.updated));
+				idle[key] = new Date(from).toISOString();
+				const idleFor = (now.getTime() - from) / 60_000;
+				const whoWaits = ["負責人", ...agents.map((a) => displayName(a.base))].join("、");
+				if (idleFor >= opts.idleMinutes * 2) {
+					out.push({
+						key: keyOf("idle-still", r),
+						kind: "idle-still",
+						project: r.project,
+						id: r.id,
+						updated: idle[key],
+						text: `${head}：狀態是${STATUS_LABEL[r.status]}，但${whoWaits}都閒著 ${duration(idleFor)}了，沒有人在做，提醒過負責人也沒有動。可以用 owner_dispatch 請負責人接著做，或問他卡在哪裡。`,
+					});
+				} else if (idleFor >= opts.idleMinutes) {
+					out.push({
+						key: keyOf("idle", r),
+						kind: "idle",
+						project: r.project,
+						id: r.id,
+						updated: idle[key],
+						to: ownerT.address ?? ownerT.name,
+						text: `${head}：狀態是${STATUS_LABEL[r.status]}，但${whoWaits}都閒著 ${duration(idleFor)}了，沒有人在做。`,
+					});
+				}
+			}
+		}
 		if (!gone && opts.stallMinutes !== null && since >= opts.stallMinutes) {
-			add("stalled", `${head}：已經 ${duration(since)}沒有進度（狀態：${STATUS_LABEL[r.status]}），負責人沒有回報。可能卡住了，可以問問負責人。`);
+			add(
+				"stalled",
+				working
+					? `${head}：已經 ${duration(since)}沒有進度回報（狀態：${STATUS_LABEL[r.status]}），不過它的 agent 還在工作中，可能只是做得久。可以用 /agents 看它的畫面，或問問負責人。`
+					: `${head}：已經 ${duration(since)}沒有進度（狀態：${STATUS_LABEL[r.status]}），負責人沒有回報。可能卡住了，可以問問負責人。`,
+			);
 		}
 	}
+	// no longer all waiting (or closed); an hc ls that failed proves nothing, so then everything is kept
+	if (idle && terminals) for (const k of Object.keys(idle)) if (!seen.has(k)) delete idle[k];
 	return out;
 }
 
@@ -220,8 +289,13 @@ export function writeWatchState(state: WatchState, file = WATCHDOG_FILE): void {
 	}
 }
 
+/** What the owner is told when a requirement's agents all wait (kind idle). */
+export function idleNudge(f: Finding): string {
+	return `[看門狗] ${f.text}請現在看一下：worker 或驗收員已經交出成果（SUMMARY.md、VERIFY.md、REVIEW.md）就接著做下一步；它停在半路就傳訊息請它繼續，或重新開一個；在等使用者或別的需求，就用 req_update 標成 blocked 並寫清楚在等什麼。不用回覆這則訊息。`;
+}
+
 /**
- * One round: look, keep the state, log each new finding. Returns the message for the dispatcher ("" when
+ * One round: look, keep the state, log each new finding. An idle finding goes to the owner (hc send). Returns the message for the dispatcher ("" when
  * nothing is new).
  */
 export async function watchOnce(
@@ -230,11 +304,23 @@ export async function watchOnce(
 	opts: WatchOptions,
 	now = clock(),
 	file = WATCHDOG_FILE,
+	idleFile = IDLE_FILE,
 ): Promise<string> {
 	const terminals = await listTerminals(exec);
-	const found = findProblems(reqs, terminals, now, opts);
+	const idle = readWatchState(idleFile);
+	const found = findProblems(reqs, terminals, now, opts, workerFinished, idle);
+	writeWatchState(idle, idleFile);
 	const { report, state } = newFindings(found, readWatchState(file), terminals !== undefined);
 	writeWatchState(state, file);
-	for (const f of report) appendLedger({ type: "watchdog", kind: f.kind, project: f.project, id: f.id, updated: f.updated });
-	return watchdogMessage(report);
+	const forDispatcher: Finding[] = [];
+	for (const f of report) {
+		// idle: the owner first; the dispatcher (and so the person) only when the owner cannot be told
+		let told = false;
+		if (f.kind === "idle" && f.to) {
+			told = await exec("hc", ["send", f.to, idleNudge(f)], { timeout: 30_000 }).then((r) => r.code === 0, () => false);
+		}
+		appendLedger({ type: "watchdog", kind: f.kind, project: f.project, id: f.id, updated: f.updated, ...(f.kind === "idle" ? { toldOwner: told } : {}) });
+		if (!told) forDispatcher.push(f);
+	}
+	return watchdogMessage(forDispatcher);
 }

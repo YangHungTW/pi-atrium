@@ -17,6 +17,7 @@
  * Requests that belong to no project go to an assistant with task_start (extensions/tasks.ts); a project that is not
  * found is never one of them: the dispatcher checks the name with projects_list and asks the person.
  */
+import { loadNote, waitForLoad } from "./lib/load.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -242,6 +243,10 @@ export default function dispatchTools(pi: ExtensionAPI) {
 			// another tier than the running worker's: end that one, so reach restarts it on the new model with the handoff
 			const replaced = choice?.changed ? await endWorker(name, at, r.workerTier!, choice.tier) : false;
 			const launcher = choice ? workerLauncher(choice.tier) : [`pi-${kind}`];
+			// the machine is busy (other agents' tests and builds): wait a while before adding to it (lib/load.ts)
+			const held = await waitForLoad(config().load, { signal: run?.signal });
+			if (held.waitedMs) appendLedger({ type: "load-wait", project, id, to: name, waitedMs: held.waitedMs, load: held.load ?? null, stillBusy: held.stillBusy });
+			const busy = loadNote(held);
 			const got = await reach({ name, cwd: at, message: task, send: brief?.trim() || task, run: (m) => ["run", "--bg", "--name", name, "--cwd", at, ...launcher, m], handoff: worktreeHandoff(name, who, reqMd, at) });
 			record(true, { action: got.action, cwd: r.worktree });
 			if (kind === "verifier") markVerifyStarted(project, id);
@@ -249,9 +254,9 @@ export default function dispatchTools(pi: ExtensionAPI) {
 			const model = choice ? `（${choice.tier === "fast" ? "fast 模型" : "一般模型"}）` : "";
 			const why = choice?.escalated ? `驗收已經連續 ${r.acceptanceFails} 輪沒過（${FAST_MAX_FAILS} 輪以上），不再用 fast，改用一般模型。` : "";
 			const swap = replaced ? `原本的 ${name} 用的是${r.workerTier === "fast" ? " fast 模型" : "一般模型"}，已經結束它、換模型重開；worktree 裡的檔案和 commit 都還在。` : "";
-			if (got.action === "sent") return text(`${name} 已經在 ${r.worktree} 跑，已把訊息送給它。`);
-			if (got.action === "restarted") return text(`${why}${swap}${replaced ? "" : `${name} 之前已經結束（${endedText(got.prev!)}）：已清掉舊的，`}在 ${r.worktree}（${r.branch}）重新啟動${model}，交接已附在任務前面。它會經由 <hc from="…"> 回報。`);
-			return text(`${why}已在需求的 worktree ${r.worktree}（${r.branch}）啟動 ${name}${model}。它會經由 <hc from="…"> 回報。`);
+			if (got.action === "sent") return text(`${name} 已經在 ${r.worktree} 跑，已把訊息送給它。${busy}`);
+			if (got.action === "restarted") return text(`${why}${swap}${replaced ? "" : `${name} 之前已經結束（${endedText(got.prev!)}）：已清掉舊的，`}在 ${r.worktree}（${r.branch}）重新啟動${model}，交接已附在任務前面。它會經由 <hc from="…"> 回報。${busy}`);
+			return text(`${why}已在需求的 worktree ${r.worktree}（${r.branch}）啟動 ${name}${model}。它會經由 <hc from="…"> 回報。${busy}`);
 		} catch (e) {
 			if (e instanceof Failed) record(false, { error: e.message.split("\n")[0] });
 			throw e;

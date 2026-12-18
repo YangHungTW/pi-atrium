@@ -180,6 +180,77 @@ check("round: nothing new, no message", out === "", out);
 out = await watchOnce([req()], async () => ({ code: 1, stdout: "" }), OPTS, NOW, stateFile);
 check("round: not in herdr, no gone report and no error", out === "", out);
 
+// 5b. everyone waits: idle ------------------------------------------------------------------------
+const { idleNudge } = await import("../extensions/lib/watchdog.ts");
+const IOPTS = { stallMinutes: 120, goneMinutes: 10, idleMinutes: 15 };
+const later = (min) => new Date(NOW.getTime() + min * 60_000);
+const team = (owner, worker, extra = []) => [{ name: "owner-shop", address: "t2", status: owner }, ...(worker ? [{ name: "w-add-login", address: "t3", status: worker }] : []), ...extra];
+const implNow = req({ status: "implementing", worktree: "/wt/add-login", updated: ago(1) });
+let idle = {};
+const look = (terms, min, opts = IOPTS, r = implNow) => findProblems([r], terms, later(min), opts, () => true, idle);
+check("idle: owner and worker both wait, first seen: remembered, nothing reported yet", kinds(look(team("idle", "done"), 0)) === "" && idle["shop/add-login"] === NOW.toISOString(), show(idle));
+check("idle: still waiting but not long enough: nothing", kinds(look(team("idle", "done"), 14)) === "");
+const found15 = look(team("idle", "done"), 15);
+check("idle: waiting for idleMinutes: reported as idle, for the owner's terminal", kinds(found15) === "idle:shop/add-login" && found15[0].to === "t2" && found15[0].updated === NOW.toISOString(), show(found15));
+check("idle: the text says who waits and for how long", found15[0].text.includes("負責人、worker - ") && found15[0].text.includes("都閒著 15 分鐘") && found15[0].text.includes("實作中"), found15[0].text);
+check("idle: what the owner is told: look, go on or mark it blocked, no reply needed", idleNudge(found15[0]).startsWith("[看門狗] [shop] add-login") && idleNudge(found15[0]).includes("req_update") && idleNudge(found15[0]).includes("不用回覆"));
+const found30 = look(team("idle", "done"), 30);
+check("idle: twice as long: idle-still, for the dispatcher (no owner address)", kinds(found30) === "idle-still:shop/add-login" && found30[0].to === undefined && found30[0].text.includes("owner_dispatch"), show(found30));
+check("idle: someone works again: forgotten", kinds(look(team("idle", "working"), 31)) === "" && show(idle) === "{}", show(idle));
+check("idle: and counted anew when they all wait again", kinds(look(team("done", "idle"), 40)) === "" && kinds(look(team("done", "idle"), 54)) === "" && kinds(look(team("done", "idle"), 55)) === "idle:shop/add-login");
+idle = {};
+look(team("idle", "blocked"), 0);
+check("idle: an agent at a permission dialog (blocked) is not idle: the person is told of that another way", kinds(look(team("idle", "blocked"), 60)) === "" && show(idle) === "{}");
+check("idle: the owner works, the worker waits: not idle", kinds(look(team("working", "idle"), 60)) === "");
+check("idle: a status herdr does not say (unknown) never counts as waiting", kinds(look(team("idle", undefined).concat([{ name: "w-add-login" }]), 60)) === "" && show(idle) === "{}");
+look(team("idle", null), 0);
+check("idle: only the owner runs and it waits: idle too (it ended its turn with nothing started)", kinds(look(team("idle", null), 15)) === "idle:shop/add-login" && !look(team("idle", null), 15)[0].text.includes("worker"));
+idle = {};
+look(team("idle", "idle", [{ name: "r-add-login", status: "working" }]), 0);
+check("idle: its reviewer or verifier working counts as work", kinds(look(team("idle", "idle", [{ name: "r-add-login", status: "working" }]), 60)) === "" && kinds(look(team("idle", "idle", [{ name: "v-add-login", status: "working" }]), 60)) === "");
+check("idle: another requirement's worker working does not", (look(team("idle", "idle", [{ name: "w-other", status: "working" }]), 0), kinds(look(team("idle", "idle", [{ name: "w-other", status: "working" }]), 15)) === "idle:shop/add-login"));
+idle = {};
+look(team("idle", "idle"), 0);
+check("idle: idleMinutes null or left out: not looked for", kinds(look(team("idle", "idle"), 60, { ...IOPTS, idleMinutes: null })) === "" && kinds(findProblems([implNow], team("idle", "idle"), later(60), OPTS, () => true, {})) === "");
+check("idle: without a place to remember (no idle state given): not looked for", kinds(findProblems([implNow], team("idle", "idle"), later(60), IOPTS, () => true)) === "");
+idle = { "shop/add-login": ago(30) };
+check("idle: an hc ls that failed keeps what was remembered", (findProblems([implNow], undefined, later(0), IOPTS, () => true, idle), idle["shop/add-login"] === ago(30)));
+idle = { "shop/add-login": ago(300) };
+check("idle: never counted from before the board last changed", kinds(look(team("idle", "idle"), 0)) === "" && idle["shop/add-login"] === implNow.updated, show(idle));
+idle = {};
+for (const status of ["plan_review", "blocked", "awaiting_prod", "done"]) look(team("idle", "idle"), 0, IOPTS, req({ status, worktree: "/wt/add-login" }));
+check("idle: only requirements someone of the office should be working on (not one waiting for the person, blocked or closed)", show(idle) === "{}", show(idle));
+idle = {};
+check("idle: a task is not looked at", kinds(look(team("idle", "idle"), 0, IOPTS, req({ type: "task", status: "implementing" }))) === "" && show(idle) === "{}");
+// stalled: the text knows whether someone still works
+const old = req({ status: "implementing", worktree: "/wt/add-login", updated: ago(200) });
+const stillWorking = findProblems([old], team("idle", "working"), NOW, IOPTS, never, {});
+const nobody = findProblems([old], team("working", undefined).slice(0, 1).map((t) => ({ ...t, status: "blocked" })).concat([{ name: "w-add-login", status: "blocked" }]), NOW, IOPTS, never, {});
+check("stalled: an agent still working: said so (it may just take long)", kinds(stillWorking) === "stalled:shop/add-login" && stillWorking[0].text.includes("還在工作中") && stillWorking[0].text.includes("/agents"), show(stillWorking));
+check("stalled: nobody working: as before", kinds(nobody) === "stalled:shop/add-login" && nobody[0].text.includes("可能卡住了"), show(nobody));
+// one round: the owner is told, not the dispatcher
+const idleFile = `${T}/state/watchdog-idle-round.json`;
+const stateFile2 = `${T}/state/watchdog-round2.json`;
+const hcSent = [];
+const hcWith = (terminals, sendCode = 0) => async (cmd, args) => {
+	if (cmd === "hc" && args[0] === "ls") return { code: 0, stdout: show({ terminals }) };
+	if (cmd === "hc" && args[0] === "send") return (hcSent.push(args), { code: sendCode, stdout: "" });
+	return { code: 1, stdout: "" };
+};
+out = await watchOnce([implNow], hcWith(team("idle", "done")), IOPTS, later(0), stateFile2, idleFile);
+check("round: first seen waiting: nothing sent, since when is on file", out === "" && hcSent.length === 0 && readWatchState(idleFile)["shop/add-login"] === NOW.toISOString(), show(readWatchState(idleFile)));
+out = await watchOnce([implNow], hcWith(team("idle", "done")), IOPTS, later(15), stateFile2, idleFile);
+check("round: idle for idleMinutes: the owner is told by hc send, the dispatcher gets no message", out === "" && hcSent.length === 1 && hcSent[0][1] === "t2" && hcSent[0][2].startsWith("[看門狗] [shop] add-login"), show([out, hcSent]));
+out = await watchOnce([implNow], hcWith(team("idle", "done")), IOPTS, later(20), stateFile2, idleFile);
+check("round: told once, not every minute", out === "" && hcSent.length === 1);
+out = await watchOnce([implNow], hcWith(team("idle", "done")), IOPTS, later(30), stateFile2, idleFile);
+check("round: still idle twice as long: now the dispatcher is told, the owner not again", out.startsWith('<atrium-watchdog count="1">') && out.includes("提醒過負責人也沒有動") && hcSent.length === 1, out);
+out = await watchOnce([implNow], hcWith(team("working", "done")), IOPTS, later(31), stateFile2, idleFile);
+check("round: work goes on: forgotten", out === "" && show(readWatchState(idleFile)) === "{}" && show(readWatchState(stateFile2)) === "{}");
+await watchOnce([implNow], hcWith(team("idle", "done"), 1), IOPTS, later(40), stateFile2, idleFile);
+out = await watchOnce([implNow], hcWith(team("idle", "done"), 1), IOPTS, later(55), stateFile2, idleFile);
+check("round: the owner cannot be told (hc send fails): the dispatcher is told instead", hcSent.length === 2 && out.startsWith('<atrium-watchdog count="1">') && out.includes("都閒著 15 分鐘"), out);
+
 // 6. settings --------------------------------------------------------------------------------
 const cfg = (content, env = {}) => {
 	const file = `${T}/cfg-${Math.random().toString(36).slice(2)}.json`;
@@ -188,6 +259,9 @@ const cfg = (content, env = {}) => {
 };
 const d = cfg(undefined);
 check("settings: defaults 120 and 10", d.config.watchdog.stallMinutes === 120 && d.config.watchdog.goneMinutes === 10 && !d.error, show(d));
+check("settings: idleMinutes defaults to 15", d.config.watchdog.idleMinutes === 15);
+check("settings: idleMinutes from the file (null: off) and from the environment (none: off)", cfg({ watchdog: { idleMinutes: null } }).config.watchdog.idleMinutes === null && cfg({ watchdog: { idleMinutes: 5 } }).config.watchdog.idleMinutes === 5 && cfg({ watchdog: { idleMinutes: 5 } }, { PI_ATRIUM_IDLE_MINUTES: "none" }).config.watchdog.idleMinutes === null && cfg(undefined, { PI_ATRIUM_IDLE_MINUTES: "30" }).config.watchdog.idleMinutes === 30);
+check("settings: a wrong idleMinutes is an error", !!cfg({ watchdog: { idleMinutes: 0 } }).error?.includes("watchdog.idleMinutes") && !!cfg(undefined, { PI_ATRIUM_IDLE_MINUTES: "soon" }).error?.includes("PI_ATRIUM_IDLE_MINUTES"));
 const f = cfg({ watchdog: { stallMinutes: null, goneMinutes: 3 } });
 check("settings: from the file, null turns stalls off", f.config.watchdog.stallMinutes === null && f.config.watchdog.goneMinutes === 3 && !f.error, show(f));
 const e = cfg({ watchdog: { stallMinutes: 60 } }, { PI_ATRIUM_STALL_MINUTES: "none", PI_ATRIUM_GONE_MINUTES: "7" });
