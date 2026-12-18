@@ -1,5 +1,5 @@
 // pi-atrium in the Herdr App: what waits on you, the requirements in flight, and the dispatcher kept in view.
-// Installed by pi-atrium's install.sh into ~/.config/herdr-app/mods/atrium; the pi-atrium layout places it.
+// Installed by pi-atrium's install.sh into ~/.config/herdr-app/mods/pi-atrium; the pi-atrium layout places it.
 //
 // Props { part }:
 //   "panel"      (default) the side panel. It reads `pi-atrium status` when the state folder changes (at most every few

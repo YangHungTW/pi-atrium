@@ -1,6 +1,6 @@
-// The atrium mod's logic (herdr-mods/atrium/lib.js): what it lists from `pi-atrium status`, the Dock badge,
+// The pi-atrium mod's logic (herdr-mods/pi-atrium/lib.js): what it lists from `pi-atrium status`, the Dock badge,
 // where the dispatcher is and how the layout's pin line is rewritten. The view itself (main.js) needs the Herdr App:
-// `herdr-app check ~/.config/herdr-app/mods/atrium` loads and renders it.
+// `herdr-app check ~/.config/herdr-app/mods/pi-atrium` loads and renders it.
 import "./no-real-remote.mjs";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
 	activeByProject, agentLabels, agentTree, askText, dispatcherLabel, paneRenames, targetLabel, groupAgents, markExited, projectOf, reqSpaceAction, within, worktreeSpace, dispatcherSpaceRename, dispatcherSpaceStep, DISPATCHER_SPACE_NAME, isAgentName, kindLabel, statusWord, topStatus, askTerminal, badgeText, diffMode, diffRows, lineSpan, selectedRows, dispatcherAddress, findTerminal, needsYou, parseChanges, pinnedAddress, pinText, pinVisible, unpinText,
-} from "../herdr-mods/atrium/lib.js";
+} from "../herdr-mods/pi-atrium/lib.js";
 
 const LAYOUT = readFileSync(fileURLToPath(new URL("../herdr-layouts/pi-atrium.json", import.meta.url)), "utf8");
 
@@ -169,7 +169,7 @@ const CJK_ALLOWED = {
 };
 
 test("the mod draws English: no Chinese in its JS outside comments and the allowed lines", () => {
-	const dir = fileURLToPath(new URL("../herdr-mods/atrium/", import.meta.url));
+	const dir = fileURLToPath(new URL("../herdr-mods/pi-atrium/", import.meta.url));
 	const files = readdirSync(dir).filter((f) => f.endsWith(".js") && !f.endsWith(".d.ts"));
 	assert.ok(files.includes("main.js") && files.includes("lib.js"));
 	const found = [];

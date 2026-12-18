@@ -21,7 +21,7 @@ import { checkoutOf } from "./lib/main-checkout.ts";
 import { type LsTerminal, ownerCounts, ownerWidgetLines } from "./lib/owner-widget.ts";
 import { researchDir } from "./lib/research.ts";
 import { dispatcherWidgetLines, ownerStatus, reqWidgetLines, researchWidgetLines, titleText, waitingCount } from "./lib/role-views.ts";
-import { parseRegister } from "../herdr-mods/atrium/names.js";
+import { parseRegister } from "../herdr-mods/pi-atrium/names.js";
 
 export const WIDGET_KEY = "pi-atrium-view";
 export const STATUS_KEY = "pi-atrium-progress";

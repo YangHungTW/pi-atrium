@@ -6,7 +6,7 @@
  */
 import { isOpen, type Requirement, statusText } from "./board-store.ts";
 import { agentName, officePrefix } from "./common.ts";
-import { agentLabel } from "../../herdr-mods/atrium/names.js";
+import { agentLabel } from "../../herdr-mods/pi-atrium/names.js";
 
 /** A live terminal as `hc ls --json` lists it. */
 export type LsTerminal = { address: string; name?: string | null; state?: string; status?: string | null; cwd?: string | null };

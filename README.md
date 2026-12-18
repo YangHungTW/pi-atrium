@@ -107,7 +107,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 | 全域規則 | `~/.pi/agent/AGENTS.md`（已存在就不覆蓋） |
 | 開發用 skill | `~/.agents/skills/<名稱>/`（已存在就不覆蓋），紀錄在 `~/.pi/atrium-state/skills-installed.json` |
 | webwright 的瀏覽器（選裝） | `~/.pi/webwright/` |
-| Herdr App 的 layout 和 atrium mod（有 Herdr App 時） | `~/.config/herdr-app/layouts/pi-atrium.json`、`~/.config/herdr-app/mods/atrium/`，紀錄在 `~/.pi/atrium-state/herdr-layout-installed.json`、`herdr-mod-installed/` |
+| Herdr App 的 layout 和 pi-atrium mod（有 Herdr App 時） | `~/.config/herdr-app/layouts/pi-atrium.json`、`~/.config/herdr-app/mods/pi-atrium/`，紀錄在 `~/.pi/atrium-state/herdr-layout-installed.json`、`herdr-mod-installed/` |
 | 成本與操作紀錄 | `~/.pi/ledger/YYYY-MM.jsonl` |
 | 看板事件（給 `pi-atrium events`） | `~/.pi/atrium-state/events.jsonl`（每行有流水號 `seq`） |
 
@@ -235,7 +235,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 
 在 `atrium.json` 設 `"herdr": { "layout": "<名稱>" }`（或 `PI_ATRIUM_HERDR_LAYOUT`，優先於設定檔），總管每次啟動時就會把 Herdr App 切到那個 layout。切換失敗（App 沒開、沒有這個 layout）只會顯示提醒，不影響工作；之後你在 App 裡怎麼換都可以。
 
-**附帶的 `pi-atrium` layout**（`herdr-layouts/pi-atrium.json`）加上 `atrium` mod（`herdr-mods/atrium/`）：
+**附帶的 `pi-atrium` layout**（`herdr-layouts/pi-atrium.json`）加上 `pi-atrium` mod（`herdr-mods/pi-atrium/`）：
 
 - **畫面文字是英文**：layout 的設定選項和 mod 自己畫的字（標題、按鈕、空狀態、角色和狀態字、樹的標籤）都是英文，下面用括號標出畫面上的字。從看板或 agent 來的內容照原文顯示，所以需求標題、卡住原因、權限確認細節、關卡名仍是中文，畫面會中英混雜；需求的狀態字由 mod 依狀態代碼（`implementing`、`blocked`…）自己產生，不用看板的中文 `statusLabel`（不認得的代碼才顯示看板的原字）。Changes 的「問 agent」送給 agent 的文字照舊是中文。
 
@@ -251,18 +251,18 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - Dock 圖示上的數字是等你處理的件數。
 - **總管固定在畫面下方**：切到 worktree 的 space 或別的分頁時，總管的終端還在下面，可以直接打字。你看的分頁本來就有總管時會自動收起，免得同一個終端出現兩次。Atrium 上方的 Hide Dispatcher／Pin Dispatcher 可以關掉這個功能。
 - 狀態資料夾一有變化（看板、確認、總管重開）就重新讀一次，另外每 30 秒讀一次（視窗看不到時不讀）。Atrium 只在 `~/.local/bin/pi-atrium`、`~/.pi/atrium-state` 找資料。每個 office 各有一份資料（`PI_ATRIUM_DATA`）時，要在 layout 的 `atrium` 區塊加 `props` 的 `command`、`state`，指到那個 office。
-- **總管的 space 叫 PI-Atrium**：Herdr 替沒人命名的 space 用第一個終端所在的資料夾當名稱，總管在 `~/Projects` 啟動就會顯示「Projects」。mod 在總管出現或換了終端時，找出總管終端所在的那個 space，用 `space.rename` 改名為「PI-Atrium」，只呼叫一次，不是每次重繪；當下還找不到（App 剛開、layout 還在載入，或總管只在釘選區塊）就等下次讀取再試，找到並處理過後就不再呼叫（邏輯在 `herdr-mods/atrium/lib.js` 的 `dispatcherSpaceStep`）。這件事由左側欄的 Agents 區塊做，沒用 pi-atrium layout 就不會改名。你自己命名過的 space 不會被改，其他 space 也一律不動；總管不在任何 space 的 pane 裡（例如只在下方釘選區塊）時什麼都不做。改名後 Herdr 把它當成有人命名的 space，總管之後換到別的 space，舊的那個仍叫 PI-Atrium。想改回自動名稱：在 App 裡對那個 space 改名，或 `herdr-app do space.rename --id <space id> --name ""`（給空字串就恢復 Herdr 自動取的名稱）。
+- **總管的 space 叫 PI-Atrium**：Herdr 替沒人命名的 space 用第一個終端所在的資料夾當名稱，總管在 `~/Projects` 啟動就會顯示「Projects」。mod 在總管出現或換了終端時，找出總管終端所在的那個 space，用 `space.rename` 改名為「PI-Atrium」，只呼叫一次，不是每次重繪；當下還找不到（App 剛開、layout 還在載入，或總管只在釘選區塊）就等下次讀取再試，找到並處理過後就不再呼叫（邏輯在 `herdr-mods/pi-atrium/lib.js` 的 `dispatcherSpaceStep`）。這件事由左側欄的 Agents 區塊做，沒用 pi-atrium layout 就不會改名。你自己命名過的 space 不會被改，其他 space 也一律不動；總管不在任何 space 的 pane 裡（例如只在下方釘選區塊）時什麼都不做。改名後 Herdr 把它當成有人命名的 space，總管之後換到別的 space，舊的那個仍叫 PI-Atrium。想改回自動名稱：在 App 裡對那個 space 改名，或 `herdr-app do space.rename --id <space id> --name ""`（給空字串就恢復 Herdr 自動取的名稱）。
 - 總管換了終端時，mod 會改寫 layout 檔裡 `dispatcher-pin` 那一行，只改那一行，其他不動。安裝和移除比對 layout 時會跳過這一行，所以這份 layout 仍然算是 pi-atrium 裝的。
 
 `install.sh` 看到 Herdr App（有 `~/.config/herdr-app`，或有 `herdr-app` 指令；`HERDR_APP_HOME`、`XDG_CONFIG_HOME` 照 Herdr App 的規則）時：
 
-- 把 layout 裝到 `~/.config/herdr-app/layouts/pi-atrium.json`，把 mod 裝到 `~/.config/herdr-app/mods/atrium/`，你其他的 layout 和 mod 不動。同名的檔案或資料夾是你自己的（不是 pi-atrium 裝的那份）時，先備份成 `.bak` 並警告（已經有不同的 `.bak` 時改存 `.bak.<時間>`，不覆蓋）；重跑時直接更新自己裝的那份。Herdr 自己寫進 mod 資料夾的 `jsconfig.json`、`*.d.ts` 不算你改的。
+- 把 layout 裝到 `~/.config/herdr-app/layouts/pi-atrium.json`，把 mod 裝到 `~/.config/herdr-app/mods/pi-atrium/`，你其他的 layout 和 mod 不動。0.8 以前 mod 裝在 `mods/atrium/`（跟 atrium 專案自己的 mod 同名）：重跑 `install.sh` 時，那裡還是舊版 pi-atrium 裝的那份就移除，是別的（atrium 的 mod、你改過的）就不動。同名的檔案或資料夾是你自己的（不是 pi-atrium 裝的那份）時，先備份成 `.bak` 並警告（已經有不同的 `.bak` 時改存 `.bak.<時間>`，不覆蓋）；重跑時直接更新自己裝的那份。Herdr 自己寫進 mod 資料夾的 `jsconfig.json`、`*.d.ts` 不算你改的。
 - 把 `atrium.json` 的 `herdr.layout` 設成 `"pi-atrium"`，已經有的設定檔也一樣（印出原本的值，方便改回去）。
 - 沒有 Herdr App，或加了 `--skip-herdr`，就不裝也不設定。
 
 不想每次啟動都切換：把 `herdr.layout` 改回 `null`（重跑 `install.sh` 會再設回 `"pi-atrium"`），或在 `atrium.env` 設 `PI_ATRIUM_HERDR_LAYOUT=<其他 layout>`。`uninstall.sh` 會移除它裝的 layout 和 mod（你改過的或你自己的不刪，`.bak` 會放回去），`herdr.layout` 是 `"pi-atrium"` 時改回 `null`。畫面對不對只能親眼確認：`herdr-app do layout.switch --name pi-atrium`；mod 能不能載入用 `herdr-app check ~/.config/herdr-app/mods/atrium` 檢查。
 
-**需求的 space**：`req_worktree` 預設只建 worktree，不在 Herdr App 開 space，免得需求一多側邊欄就塞滿。要看哪個需求，在 Agents 樹點它的標題：已經有開在這個 worktree 的 space（space 的資料夾，或裡面某個終端的目前資料夾，在 worktree 底下）就切過去，沒有就用 `space.new {folder: <worktree>}` 開一個不具名的 space，照 Herdr 的規則收在 repo 底下（邏輯在 `herdr-mods/atrium/lib.js` 的 `reqSpaceAction`）。需求完成後 space 不會自動關（裡面可能有你自己的終端），用 Herdr App 的 Remove worktree 時一起關掉就好。
+**需求的 space**：`req_worktree` 預設只建 worktree，不在 Herdr App 開 space，免得需求一多側邊欄就塞滿。要看哪個需求，在 Agents 樹點它的標題：已經有開在這個 worktree 的 space（space 的資料夾，或裡面某個終端的目前資料夾，在 worktree 底下）就切過去，沒有就用 `space.new {folder: <worktree>}` 開一個不具名的 space，照 Herdr 的規則收在 repo 底下（邏輯在 `herdr-mods/pi-atrium/lib.js` 的 `reqSpaceAction`）。需求完成後 space 不會自動關（裡面可能有你自己的終端），用 Herdr App 的 Remove worktree 時一起關掉就好。
 
 - 不用 atrium layout：在 `atrium.json` 設 `"herdr": { "worktreeSpace": "auto" }`（或 `atrium.env` 設 `PI_ATRIUM_HERDR_WORKTREE_SPACE=auto`，優先於設定檔），`req_worktree` 就照舊在建好 worktree 時開 space。預設值是 `"click"`；其他值是設定錯誤，跟其他設定鍵一樣在啟動時顯示（設定檔整份不用，環境變數只略過那一個）。
 - 不改設定、手動開：在 Herdr App 的側邊欄對 worktree 開一個 space，或執行 `req_worktree` 結果裡給的 `herdr-app do space.new --folder <worktree>`。
@@ -521,7 +521,7 @@ pi 會依各家 API 自己放 cache 標記（Anthropic、Bedrock 上的 Claude�
 
 每個 agent 顯示成「角色 - 人名 · 在做的事 (終端 id)」，例如 `worker - Mina · space-on-demand (t3p)`、`owner - Ada · pi-atrium (t2b)`、`dispatcher - Kai (t1j)`。Agents 樹裡掛在專案或需求底下的不寫在做的事（`owner - Ada (t2b)`、`worker - Mina (t3p)`），因為樹已經標出它屬於哪個專案、哪個需求；Others 裡的和 pane 名稱、訊息照舊寫完整。
 
-- **怎麼來**：由 herdr terminal 名稱算出來（`herdr-mods/atrium/names.js`，mod 和擴充共用同一份）。角色看名稱開頭（`owner-` owner、`w-` worker、`r-` reviewer、`v-` verifier、`q-` researcher、`a-` assistant、`admin-` admin、`dispatcher`）；在做的事是專案名（負責人）或去掉日期的需求 id；人名記在一份登記（`~/.pi/atrium-state/agent-names.json`，terminal 名稱去掉 office 前綴 → 人名）：每個 agent 啟動時（或 pi-atrium 第一次在訊息裡提到它時）登記，取它自己 terminal 名稱的雜湊對到的名字；登記裡已經有人用，就加一個由它自己名稱決定的字母（`Mina K`），字母用完再加數字。登記只增不改：terminal 結束、需求關掉都保留，重開就拿回原名，其他 agent 出現或結束也不會改到任何人的名字，登記裡也沒有兩個同名。代價是用過的名字不會釋出，一百個左右的 agent 之後，新的多半帶字母；想重來就刪掉這個檔案（之後的 agent 重新登記，名字可能變）。檔案讀不到（例如權限不足）、是空的或不是 JSON 物件時，pi-atrium 不會覆蓋它，也不會把它搬開。在你修好或刪掉檔案之前，所有 agent 都只顯示角色和在做的事，也不會登記新的名字；檔案裡原本的名字不會遺失，修好後就恢復。還沒登記的 agent 只顯示角色和在做的事（`worker · add-cart (t3p)`）。Herdr App 的 mod 只讀這份登記，所以畫面和訊息的名字一致。
+- **怎麼來**：由 herdr terminal 名稱算出來（`herdr-mods/pi-atrium/names.js`，mod 和擴充共用同一份）。角色看名稱開頭（`owner-` owner、`w-` worker、`r-` reviewer、`v-` verifier、`q-` researcher、`a-` assistant、`admin-` admin、`dispatcher`）；在做的事是專案名（負責人）或去掉日期的需求 id；人名記在一份登記（`~/.pi/atrium-state/agent-names.json`，terminal 名稱去掉 office 前綴 → 人名）：每個 agent 啟動時（或 pi-atrium 第一次在訊息裡提到它時）登記，取它自己 terminal 名稱的雜湊對到的名字；登記裡已經有人用，就加一個由它自己名稱決定的字母（`Mina K`），字母用完再加數字。登記只增不改：terminal 結束、需求關掉都保留，重開就拿回原名，其他 agent 出現或結束也不會改到任何人的名字，登記裡也沒有兩個同名。代價是用過的名字不會釋出，一百個左右的 agent 之後，新的多半帶字母；想重來就刪掉這個檔案（之後的 agent 重新登記，名字可能變）。檔案讀不到（例如權限不足）、是空的或不是 JSON 物件時，pi-atrium 不會覆蓋它，也不會把它搬開。在你修好或刪掉檔案之前，所有 agent 都只顯示角色和在做的事，也不會登記新的名字；檔案裡原本的名字不會遺失，修好後就恢復。還沒登記的 agent 只顯示角色和在做的事（`worker · add-cart (t3p)`）。Herdr App 的 mod 只讀這份登記，所以畫面和訊息的名字一致。
 - **在哪裡看得到**：Herdr App 的 Agents 樹、釘選總管區的標題、Changes 「問 agent」的清單、Needs you 的權限確認；pi-atrium 開的 agent 的 pane 名稱（你自己命名、或清掉過名稱的 pane 不會被改）；pi 狀態列；`owner_report` 的開頭、權限確認的細節、看門狗、outbox 補送和 `verify_report` 的通知。
 - **跟終端 id 的對應**：括號裡就是 herdr 的終端 id。herdr 自己發的通知（`<hc from="t2b owner-…">`、`t3p w-… is blocked`）和 `hc read`、`hc send` 仍用終端 id 和 terminal 名稱；名字只是顯示用，定址、ledger、看板、outbox 的機器欄位都照舊存終端位址（outbox 多一個 `name`）。看門狗和補送訊息裡名字後面括的是 terminal 名稱（例如 `owner - Ada · shop（owner-shop）`）。
 

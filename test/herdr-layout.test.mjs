@@ -8,11 +8,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { pinnedAddress, pinText } from "../herdr-mods/atrium/lib.js";
+import { pinnedAddress, pinText } from "../herdr-mods/pi-atrium/lib.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const LAYOUT = join(ROOT, "herdr-layouts/pi-atrium.json");
-const MOD = join(ROOT, "herdr-mods/atrium");
+const MOD = join(ROOT, "herdr-mods/pi-atrium");
 const MOD_FILES = readdirSync(MOD).sort();
 const T = mkdtempSync(join(process.env.PIKIT_TEST_TMP ?? tmpdir(), "pi-atrium-layout-"));
 after(() => rmSync(T, { recursive: true, force: true }));
@@ -55,7 +55,7 @@ function run(h, script, args = [], env = {}) {
 }
 const install = (h, env, ...more) => run(h, "install", ["--yes", "--no-skills", ...more], env);
 const dest = (h) => join(h, ".config/herdr-app/layouts/pi-atrium.json");
-const modDest = (h) => join(h, ".config/herdr-app/mods/atrium");
+const modDest = (h) => join(h, ".config/herdr-app/mods/pi-atrium");
 const modFiles = (dir) => readdirSync(dir).sort().map((f) => [f, read(join(dir, f))]);
 const shipped = () => MOD_FILES.map((f) => [f, read(join(MOD, f))]);
 const others = { backpressure: { maxAwaiting: 4, remindAt: 2 }, allowCommands: ["make"], allowWrite: [], projectsRoot: ["~/work"] };
@@ -70,7 +70,7 @@ test("repo layout: Herdr App's structure, the Atrium panel first, the dispatcher
 	assert.equal(byId.main.content.tab, "active");
 	assert.deepEqual(byId.spaces.content, { mod: "sheet-side", props: { part: "spaces" } });
 	// agents by project and role: atrium's list in the sidebar
-	assert.deepEqual(byId.agents.content, { mod: "atrium", props: { part: "agents" } });
+	assert.deepEqual(byId.agents.content, { mod: "pi-atrium", props: { part: "agents" } });
 	assert.equal(byId.tabs.content.mod, "sheet-tabs");
 	assert.equal(byId.panel.hidden, undefined);
 	assert.equal(byId["panel-body"].type, "stack");
@@ -83,16 +83,16 @@ test("repo layout: Herdr App's structure, the Atrium panel first, the dispatcher
 	const words = Object.values(l.options).flatMap((o) => [o.label, o.description, ...(o.choices ?? []).map((c) => c.label)]);
 	assert.ok(words.length > 4 && words.every((w) => typeof w === "string" && w && !/[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/.test(w)), words.join(" | "));
 	// Changes is atrium's list: a file's diff opens in the main area, not under the list
-	assert.deepEqual(byId.changes.content, { mod: "atrium", props: { part: "changes" } });
-	assert.deepEqual(byId["panel-body"].header.content, { mod: "atrium", props: { part: "panel-tabs" } });
-	assert.deepEqual(byId["panel-body"].children.map((c) => [c.id, c.content.mod]), [["atrium", "atrium"], ["changes", "atrium"], ["files", "files"]]);
+	assert.deepEqual(byId.changes.content, { mod: "pi-atrium", props: { part: "changes" } });
+	assert.deepEqual(byId["panel-body"].header.content, { mod: "pi-atrium", props: { part: "panel-tabs" } });
+	assert.deepEqual(byId["panel-body"].children.map((c) => [c.id, c.content.mod]), [["atrium", "pi-atrium"], ["changes", "pi-atrium"], ["files", "files"]]);
 	// hidden until the panel finds a dispatcher; the pin starts on its placeholder, one line the mod rewrites
 	assert.equal(byId["dispatcher-dock"].hidden, true);
-	assert.deepEqual(byId["dispatcher-head"].content, { mod: "atrium", props: { part: "pin-head" } });
-	assert.deepEqual(byId["dispatcher-pin"].content, { mod: "atrium", props: { part: "pin-empty" } });
+	assert.deepEqual(byId["dispatcher-head"].content, { mod: "pi-atrium", props: { part: "pin-head" } });
+	assert.deepEqual(byId["dispatcher-pin"].content, { mod: "pi-atrium", props: { part: "pin-empty" } });
 	assert.equal(pinnedAddress(read(LAYOUT)), null);
-	assert.equal(l.preview, "mods/atrium/preview.svg");
-	assert.ok(existsSync(join(ROOT, "herdr-mods/atrium/preview.svg")));
+	assert.equal(l.preview, "mods/pi-atrium/preview.svg");
+	assert.ok(existsSync(join(ROOT, "herdr-mods/pi-atrium/preview.svg")));
 });
 
 test("fresh install with Herdr App: layout installed, herdr.layout set; rerun updates without .bak; uninstall removes", () => {
@@ -235,7 +235,7 @@ test("mod: Herdr's own files in the folder are not a change; a file of yours mea
 	const mine = home();
 	mkdirSync(modDest(mine), { recursive: true });
 	writeFileSync(join(modDest(mine), "main.js"), "// mine\n");
-	assert.match(install(mine), /已備份你原本的 mods\/atrium 為 atrium\.bak/);
+	assert.match(install(mine), /已備份你原本的 mods\/pi-atrium 為 pi-atrium\.bak/);
 	assert.deepEqual(modFiles(`${modDest(mine)}.bak`), [["main.js", "// mine\n"]]);
 	assert.deepEqual(modFiles(modDest(mine)), shipped());
 	run(mine, "uninstall");
@@ -245,11 +245,58 @@ test("mod: Herdr's own files in the folder are not a change; a file of yours mea
 test("mod: an installed copy you changed stays at uninstall; a file an older pi-atrium shipped goes at the next install", () => {
 	const h = home();
 	install(h);
-	writeFileSync(join(h, ".pi/atrium-state/herdr-mod-installed/atrium/old.js"), "// older\n");
+	writeFileSync(join(h, ".pi/atrium-state/herdr-mod-installed/pi-atrium/old.js"), "// older\n");
 	writeFileSync(join(modDest(h), "old.js"), "// older\n");
 	install(h);
 	assert.deepEqual(modFiles(modDest(h)), shipped());
 	writeFileSync(join(modDest(h), "main.js"), "// edited\n");
 	run(h, "uninstall");
 	assert.equal(read(join(modDest(h), "main.js")), "// edited\n");
+});
+
+test("mod: renamed from mods/atrium; an older install's copy goes, atrium's own mod (or yours) stays", () => {
+	const OLD = (h) => join(h, ".config/herdr-app/mods/atrium");
+	const OLD_MINE = (h) => join(h, ".pi/atrium-state/herdr-mod-installed/atrium");
+	// an install before the rename: its copy at mods/atrium, kept in the state folder too
+	const h = home();
+	for (const d of [OLD(h), OLD_MINE(h)]) {
+		mkdirSync(d, { recursive: true });
+		writeFileSync(join(d, "main.js"), "// pi-atrium before 0.8\n");
+	}
+	assert.match(install(h), /移除舊名稱的 mod/);
+	assert.equal(existsSync(OLD(h)), false, "the old copy is gone");
+	assert.equal(existsSync(OLD_MINE(h)), false);
+	assert.deepEqual(modFiles(modDest(h)), shipped(), "and the mod is at mods/pi-atrium");
+	run(h, "uninstall");
+	assert.equal(existsSync(modDest(h)), false);
+
+	// atrium's own mod at mods/atrium (not what pi-atrium put there): never touched, by install or uninstall
+	const a = home();
+	mkdirSync(OLD(a), { recursive: true });
+	writeFileSync(join(OLD(a), "main.js"), "// the atrium project's mod\n");
+	mkdirSync(OLD_MINE(a), { recursive: true });
+	writeFileSync(join(OLD_MINE(a), "main.js"), "// pi-atrium before 0.8\n");
+	assert.match(install(a), /不是 pi-atrium 上次裝的那份，沒有動它/);
+	assert.deepEqual(modFiles(OLD(a)), [["main.js", "// the atrium project's mod\n"]]);
+	assert.equal(existsSync(OLD_MINE(a)), false, "the old state copy is dropped: nothing of pi-atrium's is there any more");
+	run(a, "uninstall");
+	assert.deepEqual(modFiles(OLD(a)), [["main.js", "// the atrium project's mod\n"]]);
+
+	// mods/atrium with no state copy at all (atrium only): not mentioned, not touched
+	const b = home();
+	mkdirSync(OLD(b), { recursive: true });
+	writeFileSync(join(OLD(b), "main.js"), "// the atrium project's mod\n");
+	assert.doesNotMatch(install(b), /mods\/atrium|舊名稱/);
+	assert.deepEqual(modFiles(OLD(b)), [["main.js", "// the atrium project's mod\n"]]);
+});
+
+test("a layout an older install wrote (the mod named atrium) is still the installed one: replaced without .bak", () => {
+	const h = home();
+	install(h);
+	const old = read(LAYOUT).replaceAll('"mod": "pi-atrium"', '"mod": "atrium"').replace('"mods/pi-atrium/preview.svg"', '"mods/atrium/preview.svg"');
+	writeFileSync(dest(h), pinText(old, "t1j"));
+	writeFileSync(join(h, ".pi/atrium-state/herdr-layout-installed.json"), old);
+	assert.doesNotMatch(install(h), /已備份你原本的 pi-atrium\.json/);
+	assert.equal(existsSync(`${dest(h)}.bak`), false);
+	assert.equal(read(dest(h)), read(LAYOUT));
 });

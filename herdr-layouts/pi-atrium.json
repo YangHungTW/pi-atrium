@@ -36,7 +36,7 @@
     }
   },
   "title": "pi-atrium",
-  "preview": "mods/atrium/preview.svg",
+  "preview": "mods/pi-atrium/preview.svg",
   "titlebar": "none",
   "traffic_lights": [12, 16],
   "background": "chrome",
@@ -74,7 +74,7 @@
               "type": "block",
               "size": { "weight": 1 },
               "min": 90,
-              "content": { "mod": "atrium", "props": { "part": "agents" } }
+              "content": { "mod": "pi-atrium", "props": { "part": "agents" } }
             }
           ]
         },
@@ -132,8 +132,8 @@
                       "max": 900,
                       "hidden": true,
                       "children": [
-                        { "id": "dispatcher-head", "type": "block", "size": { "px": 30 }, "content": { "mod": "atrium", "props": { "part": "pin-head" } } },
-                        { "id": "dispatcher-pin", "type": "block", "content": { "mod": "atrium", "props": { "part": "pin-empty" } } }
+                        { "id": "dispatcher-head", "type": "block", "size": { "px": 30 }, "content": { "mod": "pi-atrium", "props": { "part": "pin-head" } } },
+                        { "id": "dispatcher-pin", "type": "block", "content": { "mod": "pi-atrium", "props": { "part": "pin-empty" } } }
                       ]
                     }
                   ]
@@ -150,10 +150,10 @@
                       "id": "panel-body",
                       "type": "stack",
                       "active": "atrium",
-                      "header": { "content": { "mod": "atrium", "props": { "part": "panel-tabs" } }, "height": 34 },
+                      "header": { "content": { "mod": "pi-atrium", "props": { "part": "panel-tabs" } }, "height": 34 },
                       "children": [
-                        { "id": "atrium", "type": "block", "content": { "mod": "atrium", "props": { "part": "panel" } } },
-                        { "id": "changes", "type": "block", "content": { "mod": "atrium", "props": { "part": "changes" } } },
+                        { "id": "atrium", "type": "block", "content": { "mod": "pi-atrium", "props": { "part": "panel" } } },
+                        { "id": "changes", "type": "block", "content": { "mod": "pi-atrium", "props": { "part": "changes" } } },
                         { "id": "files", "type": "block", "content": { "mod": "files", "props": { "bare": true } } }
                       ]
                     }

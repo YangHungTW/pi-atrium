@@ -153,11 +153,12 @@ export function dispatcherAddress(fileText, terminals) {
 
 // The pin is one line of the layout file, written by hand so the panel can change it without touching anything else
 // (`layout.set` would also write the window's saved clicks into the file):
-//   { "id": "dispatcher-pin", "type": "block", "content": { "mod": "atrium", "props": { "part": "pin-empty" } } }
+//   { "id": "dispatcher-pin", "type": "block", "content": { "mod": "pi-atrium", "props": { "part": "pin-empty" } } }
 //   { "id": "dispatcher-pin", "type": "block", "content": { "terminal": "t1j" } }
 // install.sh and uninstall.sh compare layouts with unpinText, so a pinned copy is still the one pi-atrium installed.
-const EMPTY_TEXT = '{ "mod": "atrium", "props": { "part": "pin-empty" } }';
-const PIN_RE = /("id": "dispatcher-pin", "type": "block", "content": )(\{ "mod": "atrium", "props": \{ "part": "pin-empty" \} \}|\{ "terminal": "([A-Za-z0-9/_.-]+)" \})/;
+const EMPTY_TEXT = '{ "mod": "pi-atrium", "props": { "part": "pin-empty" } }';
+// "atrium" too: the mod's name before it was pi-atrium (a layout an older install wrote still reads as pi-atrium's).
+const PIN_RE = /("id": "dispatcher-pin", "type": "block", "content": )(\{ "mod": "(?:pi-)?atrium", "props": \{ "part": "pin-empty" \} \}|\{ "terminal": "([A-Za-z0-9/_.-]+)" \})/;
 const ADDRESS_RE = /^[A-Za-z0-9/_.-]+$/;
 
 /** What the pin shows: an address, null for the placeholder, undefined when the text has no pin line (or two). */
@@ -176,8 +177,14 @@ export function pinText(text, address) {
 	return String(text).replace(PIN_RE, (_all, head) => head + (want ? `{ "terminal": "${want}" }` : EMPTY_TEXT));
 }
 
-/** The text with the pin back on its placeholder: what install.sh compares. */
-export const unpinText = (text) => pinText(text, null) ?? String(text ?? "");
+/**
+ * The text with the pin back on its placeholder, written as this version writes it (an older layout's, with the
+ * mod named atrium, too): what install.sh compares.
+ */
+export const unpinText = (text) => {
+	const s = String(text ?? "");
+	return pinnedAddress(s) === undefined ? s : s.replace(PIN_RE, (_all, head) => head + EMPTY_TEXT);
+};
 
 /**
  * Should the pin be shown: the person wants it, the dispatcher runs, and the shown tab does not already have it

@@ -70,12 +70,20 @@ if command -v node >/dev/null && [ -f "$same" ]; then
     [ -f "$layout_dest.bak" ] && mv "$layout_dest.bak" "$layout_dest"
     echo "已移除 Herdr App layout：${layout_dest}"
   fi
-  mod_dest="$HERDR_APP_DIR/mods/atrium"
-  if [ -d "$mod_dest" ] && { node "$same" same-mod "$mod_dest" "$STATE_DIR/herdr-mod-installed/atrium" || node "$same" same-mod "$mod_dest" "$SRC/herdr-mods/atrium"; }; then
-    rm -rf "$mod_dest" "$STATE_DIR/herdr-mod-installed"
+  # mods/pi-atrium, and mods/atrium where an install before 0.8 put it (only when it is still that copy)
+  for name in pi-atrium atrium; do
+    mod_dest="$HERDR_APP_DIR/mods/$name"
+    mine="$STATE_DIR/herdr-mod-installed/$name"
+    if [ "$name" = atrium ]; then
+      [ -d "$mod_dest" ] && [ -d "$mine" ] && node "$same" same-mod "$mod_dest" "$mine" || continue
+    elif ! { [ -d "$mod_dest" ] && { node "$same" same-mod "$mod_dest" "$mine" || node "$same" same-mod "$mod_dest" "$SRC/herdr-mods/pi-atrium"; }; }; then
+      continue
+    fi
+    rm -rf "$mod_dest" "$mine"
     [ -d "$mod_dest.bak" ] && mv "$mod_dest.bak" "$mod_dest"
     echo "已移除 Herdr App mod：${mod_dest}"
-  fi
+  done
+  rmdir "$STATE_DIR/herdr-mod-installed" 2>/dev/null || true
 fi
 if [ -f "$ATRIUM_CONFIG" ] && command -v node >/dev/null; then
   CONFIG="$ATRIUM_CONFIG" node -e '

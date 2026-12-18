@@ -1,4 +1,4 @@
-// Agents' display names (herdr-mods/atrium/names.js, shared by the atrium mod and extensions/lib/agent-names.ts):
+// Agents' display names (herdr-mods/pi-atrium/names.js, shared by the atrium mod and extensions/lib/agent-names.ts):
 // "worker - Mina · add-cart", a name given once from the herdr terminal name and kept in a register, never two alike; and the
 // permission ask written with it and read back (extensions/lib/permission-ask.ts), old asks too.
 import "./no-real-remote.mjs";
@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { agentLabel, agentRole, parseRegister, PERSON_NAMES, register, withTerminal } from "../herdr-mods/atrium/names.js";
+import { agentLabel, agentRole, parseRegister, PERSON_NAMES, register, withTerminal } from "../herdr-mods/pi-atrium/names.js";
 
 const T = join(process.env.PIKIT_TEST_TMP, "agent-names");
 mkdirSync(T, { recursive: true });
