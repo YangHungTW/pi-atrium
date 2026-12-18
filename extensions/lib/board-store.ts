@@ -57,9 +57,9 @@ export interface Requirement extends CoreRequirement {
 	/** The model tier worker_start last started the worker on (lib/worker-tier.ts). */
 	workerTier?: WorkerTier;
 	/**
-	 * How many times this file was written (writeReq). Read with the requirement and checked when it is written
-	 * back: a write over a newer copy than the one read is refused (BoardConflict), not lost. Files from before
-	 * it count as 0.
+	 * How many times this file was written (writeReq). readReq always sets it (files from before it: 0), and
+	 * writeReq checks it: a write over a newer copy than the one read is refused (BoardConflict), not lost. An
+	 * object that was never read (no rev at all: a new requirement, or one put together whole) is written as is.
 	 */
 	rev?: number;
 }
@@ -90,6 +90,7 @@ function reqFile(project: string, id: string): string {
 export function readReq(project: string, id: string): Requirement | undefined {
 	try {
 		const r = JSON.parse(readFileSync(reqFile(project, id), "utf8")) as Requirement;
+		r.rev ??= 0; // read from the file: writeReq checks against it
 		r.prs ??= {};
 		r.verified ??= {};
 		r.history ??= [];
@@ -118,17 +119,17 @@ export function claimOwner(r: Requirement, save = true): boolean {
  * Writes `r` over its file, under `<file>.lock`, as a whole (a temporary file renamed into place, so a reader
  * never sees half of it). Refused with BoardConflict when the file is newer than the copy `r` was read from
  * (its `rev`): several pi processes (the owner, the dispatcher, the watchers) write the same requirement, and
- * a write from a stale copy used to drop what the other one wrote. On success r.rev is the new revision, so
- * the same object can be written again.
+ * a write from a stale copy used to drop what the other one wrote. An object with no rev was never read: it is
+ * written as is, over whatever is there. On success r.rev is the new revision, so the same object can be
+ * written again.
  */
 export function writeReq(r: Requirement): void {
 	const file = reqFile(r.project, r.id);
 	mkdirSync(join(BOARD_DIR, r.project), { recursive: true, mode: 0o700 });
 	withFileLock(file, () => {
 		const before = readReq(r.project, r.id);
-		const base = r.rev ?? 0;
 		const now = before?.rev ?? 0;
-		if (before && now !== base) throw new BoardConflict(r.project, r.id, base, now);
+		if (before && r.rev !== undefined && now !== r.rev) throw new BoardConflict(r.project, r.id, r.rev, now);
 		// the reason belongs to the blocked status: whatever moves the requirement on clears it
 		if (r.status !== "blocked") delete r.blocked;
 		const next = { ...r, rev: now + 1 };

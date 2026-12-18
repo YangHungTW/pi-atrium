@@ -175,7 +175,8 @@ async function scenario(name, reqs, body) {
 		["engine status", engine("status")],
 		["engine board --all", engine("board", "--all")],
 		...reqs.map((ref) => [`engine req get ${ref}`, engine("req", "get", ref)]),
-		...reqs.map((ref) => [`board ${ref}.json`, readFileSync(`${DATA}/board/${ref}.json`, "utf8")]),
+		// without rev, the write counter (lib/board-store.ts writeReq): it came after the fixtures and holds no state
+		...reqs.map((ref) => [`board ${ref}.json`, JSON.stringify((({ rev, ...r }) => r)(JSON.parse(readFileSync(`${DATA}/board/${ref}.json`, "utf8"))), null, 2)]),
 		["tools", tools.map((t, i) => `[${i}] ${t}`).join("\n")],
 	];
 	const got = normalize(parts.map(([title, body]) => `## ${title}\n${body.endsWith("\n") ? body : `${body}\n`}`).join("\n"));

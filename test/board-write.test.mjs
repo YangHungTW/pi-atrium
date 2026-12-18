@@ -56,21 +56,18 @@ again.title = "owner's title";
 writeReq(again);
 check("read again and redone: written, both changes there", readReq("shop", "a").title === "owner's title" && readReq("shop", "a").plan?.by === "person");
 
-// 3. a new object over an existing file (no rev) is refused once the file has moved on ----------------
-let err2;
-try {
-	writeReq(req("a"));
-} catch (e) {
-	err2 = e;
-}
-check("a fresh object for an id already written twice or more: refused", err2 instanceof BoardConflict, String(err2));
+// 3. an object that was never read (no rev at all) is written as is: a new requirement, or one put together whole --
+const whole = req("a", { title: "put together whole" });
+writeReq(whole);
+check("an object with no rev over an existing file: written (it was never read, so there is no copy to be stale)", readReq("shop", "a").title === "put together whole" && readReq("shop", "a").rev === 5 && whole.rev === 5, show(readReq("shop", "a")));
+check("readReq always gives a rev, so whatever is read is checked", readReq("shop", "a").rev !== undefined);
 
 // 4. files from before rev: revision 0 -----------------------------------------------------------
 writeFileSync(file("old"), JSON.stringify(req("old")));
 const old = readReq("shop", "old");
 old.title = "moved on";
 writeReq(old);
-check("a file without rev (written before it) is read as 0 and written as 1", readReq("shop", "old").rev === 1 && readReq("shop", "old").title === "moved on");
+check("a file without rev (written before it) is read as 0 and written as 1", old.rev === 1 && readReq("shop", "old").rev === 1 && readReq("shop", "old").title === "moved on");
 
 // 5. the lock: whole files, nothing left behind, a dead owner's lock taken over --------------------
 check("no lock or temporary file left in the board folder", readdirSync(join(BOARD_DIR, "shop")).every((f) => f.endsWith(".json")), show(readdirSync(join(BOARD_DIR, "shop"))));
