@@ -11,22 +11,13 @@
  * Without a UI nothing is shown and nothing is decided: the ask stays open with no deadline (the
  * person's choice) and counts as waiting; pendingAsks lists it, so a later session can show it again.
  *
- * Engine mode (PI_ATRIUM_ENGINE=1): the front end (atrium) answers in the store, so the call waits for the
- * answer there, with no deadline (the person's choice, 12/08): without a UI, the store only; with one, the
- * dialog and the store at once, the first to answer counts (a store answer dismisses the dialog through
- * its signal). The tool's signal aborting withdraws the ask (cancelled). An answer read from the store by
- * the person counts only with a source: this process's own dialog, or a token-checked command of the
- * engine interface (the same askId and choice in <DATA>/engine-decisions, lib/engine-decisions.ts, which the
- * sandbox cannot write; an `engine-decision` record in the ledger does not count). An answer by the host
- * under a policy counts only when this call says that policy holds (opts.auto). Anything else is not taken
- * (ledger "unverified-answer"): the core does not check who is who, and the flow store can be written by hand.
- *
- * In engine mode each ask opened, answered or withdrawn also adds awaiting.changed to the engine's events.
- * An answer from this session's dialog leaves its source in the ledger (ASK_DIALOG, lib/ask-view.ts).
+ * Nothing is ever read back from the store as an answer: only this session's dialog decides. Every agent runs
+ * as the person and can write the flow store, so an answer found there could not be told from one an agent
+ * wrote itself. An answer from this session's dialog leaves its source in the ledger (ASK_DIALOG, lib/ask-view.ts).
  *
  * The same ask is not opened twice: an open one with the same kind, subject, title and detail is waited on
  * again; one that differs in its detail only is withdrawn (superseded) and a new one opened. Each process
- * that waits on an ask (engine mode, or opts.owned) leaves <STATE>/ask-owners/<askId>.<pid>; at start, withdrawOrphanAsks withdraws
+ * that waits on an ask (opts.owned) leaves <STATE>/ask-owners/<askId>.<pid>; at start, withdrawOrphanAsks withdraws
  * (cancelled) the open asks whose every owner process is gone: nobody will ever take their answer.
  *
  * A policy (lib/confirm-policy.ts) answers in the person's place only through the core: the ask declares
@@ -46,11 +37,8 @@ import { initialState, step } from "../../packages/provenflow/src/step.ts";
 import type { FlowStore } from "../../packages/provenflow/src/store.ts";
 import type { Actor, Ask, Command, ConfirmKind, FlowState, Subject } from "../../packages/provenflow/src/types.ts";
 import { ASK_DIALOG, alive, askOwnersDir, sourcesSinceFile } from "./ask-view.ts";
-import { awaitingNow } from "./board-store.ts";
 import { appendLedger, clock, STATE_DIR } from "./common.ts";
-import { appendEvents } from "./events.ts";
-import { config, engineMode } from "./config.ts";
-import { decided as engineDecided } from "./engine-decisions.ts";
+import { config } from "./config.ts";
 import { FileStore } from "./flow-store.ts";
 
 /** The two choices of a confirm: its answer is one of them. */
@@ -84,19 +72,13 @@ export interface ConfirmViaOptions {
 	auto?: string;
 	/** Default: the file store under the data directory (flow-store.ts). */
 	store?: FlowStore;
-	/** Aborting it withdraws the ask while it waits (engine mode). Default: ctx.signal, the tool's. */
-	signal?: AbortSignal;
-	/** How often the store is read while waiting, in ms (default POLL_MS). */
-	pollMs?: number;
 	/** The ask's title and detail in the store, when they say more than the dialog does (lib/permission-ask.ts). */
 	stored?: { title: string; detail: string };
-	/** Without engine mode too: this process is the ask's owner while its dialog is shown (withdrawOrphanAsks). */
+	/** This process is the ask's owner while its dialog is shown (withdrawOrphanAsks). */
 	owned?: boolean;
 }
 
-/** How often a waiting confirm reads the store. */
-export const POLL_MS = 500;
-export { ASK_DIALOG, askOwnersDir, ENGINE_DECISION } from "./ask-view.ts";
+export { ASK_DIALOG, askOwnersDir } from "./ask-view.ts";
 
 /**
  * shown: false when there is no UI; the ask then stays open. askId: the ask in the flow store,
@@ -108,13 +90,9 @@ export interface ConfirmViaResult {
 	askId?: string;
 	/** The policy it was answered under (ask.autoAnswer committed); absent: the person answered, or no one yet. */
 	policy?: string;
-	/** Engine mode: where the answer came from; "store": the front end's, checked (see the top). */
-	via?: "dialog" | "store";
-	/** Engine mode: the wait ended without an answer that counts (withdrawn, cancelled, unverified). */
-	ended?: "withdrawn" | "cancelled" | "unverified";
 }
 
-type ConfirmCtx = { hasUI: boolean; ui: Pick<ExtensionContext["ui"], "confirm">; signal?: AbortSignal };
+type ConfirmCtx = { hasUI: boolean; ui: Pick<ExtensionContext["ui"], "confirm"> };
 
 /** For a caller with no pi ctx at all: like a session without a UI, the ask is recorded and waits. */
 export const NO_UI: ConfirmCtx = { hasUI: false, ui: { confirm: async () => false } };
@@ -125,7 +103,6 @@ const storeOf = (o?: { store?: FlowStore }) => o?.store ?? new FileStore();
 export async function confirmVia(ctx: ConfirmCtx, title: string, detail: string, opts: ConfirmViaOptions = {}): Promise<ConfirmViaResult> {
 	const store = storeOf(opts);
 	const kind = opts.kind ?? "choice";
-	const since = await lastSeqOf(store); // an answer to the ask comes after this
 	const askId = await openOnce(store, {
 		kind,
 		title: opts.stored?.title ?? title,
@@ -137,14 +114,6 @@ export async function confirmVia(ctx: ConfirmCtx, title: string, detail: string,
 	if (opts.auto && askId) {
 		const auto = await record(store, "ask.autoAnswer", HOST, { id: askId, choice: APPROVE, policy: opts.auto });
 		if (auto?.policy === opts.auto) return { ok: true, shown: false, askId, policy: opts.auto };
-	}
-	if (engineMode() && askId && since !== undefined) {
-		own(askId);
-		try {
-			return await waitBoth(ctx, store, askId, since, title, detail, opts);
-		} finally {
-			disown(askId);
-		}
 	}
 	if (!ctx.hasUI) return { ok: false, shown: false, ...(askId ? { askId } : {}) };
 
@@ -171,77 +140,6 @@ async function answerFromDialog(store: FlowStore, askId: string, ok: boolean) {
 	answeredHere.add(askId);
 	appendLedger({ type: ASK_DIALOG, askId, choice });
 	await record(store, "ask.answer", PERSON, { id: askId, choice });
-}
-
-/**
- * Engine mode: the store, and the dialog when there is a UI, at once; the first answer counts. The dialog's
- * answer is recorded as the person's (as without engine mode); the store's is checked for its source first.
- */
-async function waitBoth(ctx: ConfirmCtx, store: FlowStore, askId: string, since: number, title: string, detail: string, opts: ConfirmViaOptions): Promise<ConfirmViaResult> {
-	const stop = new AbortController(); // ends the other side once one has answered
-	const signal = opts.signal ?? ctx.signal;
-	const onAbort = () => stop.abort();
-	signal?.addEventListener("abort", onAbort, { once: true });
-	try {
-		if (signal?.aborted) stop.abort();
-		const fromStore = waitInStore(store, askId, since, stop.signal, opts.pollMs ?? POLL_MS).then((r) => ({ from: "store" as const, ...r }));
-		const fromDialog = ctx.hasUI
-			? ctx.ui.confirm(title, detail, { ...opts.dialog, signal: stop.signal }).then((ok) => ({ from: "dialog" as const, ok }))
-			: new Promise<never>(() => {});
-		const first = await Promise.race([fromStore, fromDialog]);
-		stop.abort(); // the dialog closes, or the store is no longer read
-		if (first.from === "dialog" && !signal?.aborted) {
-			await answerFromDialog(store, askId, first.ok);
-			return { ok: first.ok, shown: true, askId, via: "dialog" };
-		}
-		if (first.from === "store" && first.answer) {
-			const a = first.answer;
-			if (a.by.kind === "host" && a.policy && a.policy === opts.auto) return { ok: a.choice === APPROVE, shown: false, askId, policy: a.policy, via: "store" };
-			if (a.by.kind === "person" && (answeredHere.has(askId) || engineDecided(askId, a.choice))) return { ok: a.choice === APPROVE, shown: true, askId, via: "store" };
-			appendLedger({ type: "unverified-answer", askId, choice: a.choice, by: a.by });
-			return { ok: false, shown: false, askId, ended: "unverified" };
-		}
-		if (first.from === "store" && first.withdrawn) return { ok: false, shown: false, askId, ended: "withdrawn" };
-		// the tool's signal: nobody waits any more
-		await record(store, "ask.withdraw", HOST, { id: askId, reason: "cancelled" });
-		return { ok: false, shown: false, askId, ended: "cancelled" };
-	} finally {
-		signal?.removeEventListener("abort", onAbort);
-	}
-}
-
-type StoreAnswer = { choice: string | null; by: Actor; policy?: string };
-
-/** Read the store until the ask is answered or withdrawn, or `signal` aborts (then: {}). */
-async function waitInStore(store: FlowStore, askId: string, since: number, signal: AbortSignal, pollMs: number): Promise<{ answer?: StoreAnswer; withdrawn?: true }> {
-	let seq = since;
-	while (!signal.aborted) {
-		try {
-			for (const e of await store.readEvents(seq)) {
-				seq = e.seq;
-				if (e.type === "confirm.answered" && e.id === askId) return { answer: { choice: e.choice, by: e.by, ...(e.policy ? { policy: e.policy } : {}) } };
-				if (e.type === "confirm.withdrawn" && e.id === askId) return { withdrawn: true };
-			}
-		} catch (e) {
-			appendLedger({ type: "flow-ask-error", command: "wait", error: (e as Error).message });
-		}
-		await sleep(pollMs, signal);
-	}
-	return {};
-}
-
-const sleep = (ms: number, signal: AbortSignal) =>
-	new Promise<void>((done) => {
-		const t = setTimeout(done, ms);
-		signal.addEventListener("abort", () => (clearTimeout(t), done()), { once: true });
-	});
-
-async function lastSeqOf(store: FlowStore): Promise<number | undefined> {
-	try {
-		return await store.lastSeq();
-	} catch {
-		return undefined;
-	}
 }
 
 const sameSubject = (a?: Subject, b?: Subject) => JSON.stringify(Object.entries(a ?? {}).sort()) === JSON.stringify(Object.entries(b ?? {}).sort());
@@ -280,7 +178,7 @@ function disown(askId: string) {
 /**
  * At start: withdraw (cancelled) the open asks that processes waited on and that no live process waits on
  * any more: they were left by a pi that ended (or was killed) while it waited. An ask with no owner file
- * (opened without engine mode, or before this) is left as it is. Returns the ids withdrawn.
+ * (opened before this) is left as it is. Returns the ids withdrawn.
  */
 export async function withdrawOrphanAsks(opts: { store?: FlowStore } = {}): Promise<string[]> {
 	const store = storeOf(opts);
@@ -326,32 +224,13 @@ async function record(store: FlowStore, type: string, by: Actor, payload: Record
 				return undefined;
 			}
 			const done = await store.commit({ state: out.state, events: out.events, at: now, expectRev: rev });
-			if (done.ok) {
-				if (CHANGES_AWAITING.has(type) && engineMode()) awaitingChangedEvent(Object.keys(out.state.asks).length);
-				return out.reply.data ?? {};
-			}
+			if (done.ok) return out.reply.data ?? {};
 		}
 		appendLedger({ type: "flow-ask-error", command: type, code: "conflict" });
 	} catch (e) {
 		appendLedger({ type: "flow-ask-error", command: type, error: (e as Error).message });
 	}
 	return undefined;
-}
-
-/** The commands that open or close an ask: each changes what waits for the person (status awaiting). */
-const CHANGES_AWAITING = new Set(["ask.open", "ask.answer", "ask.autoAnswer", "ask.withdraw"]);
-
-/**
- * awaiting.changed in the engine's events (docs/engine-protocol.md): the PRs to verify and the open asks.
- * Engine mode only: the events are for the front end that runs pi-atrium in it (atrium); without it, the
- * events stay as they were before asks were counted (test/fixtures/baseline).
- */
-export function awaitingChangedEvent(openAsks: number) {
-	try {
-		appendEvents([{ type: "awaiting.changed", ...awaitingNow(openAsks) }]);
-	} catch (e) {
-		appendLedger({ type: "flow-ask-error", command: "awaiting.changed", error: (e as Error).message });
-	}
 }
 
 /**

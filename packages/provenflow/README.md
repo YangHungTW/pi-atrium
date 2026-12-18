@@ -324,6 +324,12 @@ pi-atrium 走核心的是這 7 處（S3 已完成）：board.ts 的 `open_pr`、
 
 共用的型別和 export 有變更時記在這裡，atrium 更新 vendor 時照這份調整。新的在前。
 
+### pi-atrium 0.8：拿掉引擎的寫入介面和引擎模式
+
+- atrium 專案沒有用 pi-atrium 當引擎，兩邊各走各的。下面 s4、s2、h2、S4b 的寫入介面（`engine pair`、`answer`、`decide`、`dispatch`）、引擎模式（`PI_ATRIUM_ENGINE=1`）、沙箱和 `engine-decisions/` 都從 pi-atrium 拿掉了；以下是當時的紀錄。
+- `pi-atrium` 只剩唯讀的 `engine info`、`status`、`board`、`req get`、`events`；寫入的子指令回 `unsupported`。
+- 「你本人」的回答只認 pi 確認視窗的來源（ledger 的 `ask-dialog`）；`flow/` 裡的回答不會被讀回來當成決定。
+
 ### 沙箱 s4：回答的來源記在 `<DATA>/engine-decisions/`
 
 - 核心的型別、export 和 `step` 的行為都沒有變，atrium 更新 vendor 時不用調整。`docs/engine.schema.json` 和 `answer`、`decide` 的輸出也沒有變。

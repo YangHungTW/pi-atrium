@@ -199,35 +199,13 @@ check(
 	show(badConfirmEnv),
 );
 
-// 4c. sandbox: engine mode's sandbox (lib/sandbox.ts) only gets more limits from here ------------------------
-check("no file: sandbox adds nothing (4800 and the built-in secrets are in lib/sandbox.ts)", show(none.config.sandbox) === show({ hubPorts: [], denyRead: [] }), show(none.config.sandbox));
-const sb = loadConfig(withFile({ sandbox: { hubPorts: [4801, 9000], denyRead: ["~/atrium/data", "/srv/hub"] } }));
-check(
-	"file: sandbox.hubPorts and sandbox.denyRead, ~ expanded",
-	sb.error === undefined && show(sb.config.sandbox) === show({ hubPorts: [4801, 9000], denyRead: [join(HOME, "atrium", "data"), "/srv/hub"] }),
-	show(sb),
-);
-const sbEnv = loadConfig({ ...withFile({ sandbox: { hubPorts: [4801] } }), PI_ATRIUM_SANDBOX_HUB_PORTS: "4802, 4803", PI_ATRIUM_SANDBOX_DENY_READ: "~/hub:/srv/x" });
-check(
-	"env beats file: PI_ATRIUM_SANDBOX_HUB_PORTS (commas or colons), PI_ATRIUM_SANDBOX_DENY_READ (colons)",
-	sbEnv.error === undefined && show(sbEnv.config.sandbox) === show({ hubPorts: [4802, 4803], denyRead: [join(HOME, "hub"), "/srv/x"] }),
-	show(sbEnv),
-);
-for (const [what, bad] of [
-	["a port out of range", { hubPorts: [70000] }],
-	["a port as text", { hubPorts: ["4801"] }],
-	["a relative folder", { denyRead: ["data"] }],
-	["an unknown field", { allowWrite: ["/"] }],
-]) {
-	const r = loadConfig(withFile({ sandbox: bad }));
-	check(`file: sandbox with ${what} refused, the whole file left out`, r.error?.includes("sandbox") && show(r.config.sandbox) === show({ hubPorts: [], denyRead: [] }), show(r));
+// 4c. sandbox: the engine mode's sandbox is gone; a file that still has the field stays valid, whatever it holds --
+for (const old of [{ hubPorts: [4801], denyRead: ["~/atrium/data"] }, {}, { anything: true }]) {
+	const r = loadConfig(withFile({ sandbox: old, backpressure: { maxAwaiting: 4 } }));
+	check(`file with sandbox ${show(old)}: no error, the rest of the file is used, no sandbox in the settings`, r.error === undefined && r.config.backpressure.maxAwaiting === 4 && r.config.sandbox === undefined, show(r));
 }
-const sbBadEnv = loadConfig({ ...withFile({ sandbox: { hubPorts: [4801] } }), PI_ATRIUM_SANDBOX_HUB_PORTS: "hub", PI_ATRIUM_SANDBOX_DENY_READ: "rel/x" });
-check(
-	"wrong sandbox variables: reported, left out alone (the file's value stays)",
-	sbBadEnv.error?.includes("PI_ATRIUM_SANDBOX_HUB_PORTS=hub") && sbBadEnv.error.includes("PI_ATRIUM_SANDBOX_DENY_READ=rel/x") && show(sbBadEnv.config.sandbox) === show({ hubPorts: [4801], denyRead: [] }),
-	show(sbBadEnv),
-);
+const sbEnv = loadConfig({ ...withFile({}), PI_ATRIUM_SANDBOX_HUB_PORTS: "hub" });
+check("PI_ATRIUM_SANDBOX_* is no longer read: no error", sbEnv.error === undefined, show(sbEnv));
 
 // 5. the rest of pi-atrium reads its folders from the settings --------------------------------
 mkdirSync(join(HOME, ".pi"), { recursive: true });

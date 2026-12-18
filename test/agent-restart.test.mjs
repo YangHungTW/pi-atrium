@@ -86,7 +86,6 @@ const { default: dispatchTools } = await import("../extensions/dispatch.ts");
 const { default: taskTools } = await import("../extensions/tasks.ts");
 const { readReq, writeReq } = await import("../extensions/lib/board-store.ts");
 const { taskRequirement } = await import("../extensions/lib/task-brief.ts");
-const { dispatch } = await import("../extensions/lib/dispatch.ts");
 
 const tools = {};
 const pi = {
@@ -248,26 +247,6 @@ test("task_start: an open task whose assistant finished is started again with th
 	assert.equal(ledger().filter((e) => e.type === "agent-restart" && e.name === `a-${ID}` && e.ok).length, 1);
 });
 
-test("engine dispatch (lib/dispatch.ts): a finished assistant with the name is restarted with the handoff", async () => {
-	const ID = "20261206-engine-task";
-	setTerm(`a-${ID}`, ended(`${TASKS}/${ID}`));
-	const res = await dispatch({ task: true, key: "k-restart-0001", id: ID, title: "engine", text: "整理資料" }, "fp");
-	assert.equal(res.ownerError, undefined, JSON.stringify(res));
-	assert.equal(res.owner, `a-${ID}`);
-	assert.deepEqual(calls().map((c) => c[0]), ["send", "run", "get", "rm", "run"]);
-	const m = term(`a-${ID}`).message;
-	assert.ok(m.startsWith("【交接】") && m.includes("TASK.md"), m);
-});
-
-test("engine dispatch: a restart that cannot start is an ownerError, tried once", async () => {
-	setTerm("owner-shop", ended(SHOP));
-	writeFileSync(`${T}/rmfail`, "");
-	const res = await dispatch({ project: "shop", task: false, key: "k-restart-0002", text: "x" }, "fp");
-	assert.equal(res.owner, null);
-	assert.match(res.ownerError.message, /hc rm/);
-	assert.equal(did("rm").length, 1);
-});
-
 test("a live terminal of the name in another folder: owner_dispatch and worker_start are name_conflict, nothing sent", async () => {
 	process.env.PI_ATRIUM_ROLE = "owner";
 	req("shop", WID, "implementing", "x", { worktree: WT });
@@ -292,20 +271,13 @@ test("agent_send: to a finished agent it says so and how to restart; sends and r
 	assert.deepEqual(term("owner-shop").sent, ["hi"]);
 });
 
-test("a finished terminal of the name in another folder is never removed: engine dispatch is name_conflict, a new task fails to start", async () => {
-	setTerm("owner-shop", ended(`${T}/elsewhere`));
-	const res = await dispatch({ project: "shop", task: false, key: "k-restart-0003", text: "x" }, "fp");
-	assert.equal(res.owner, null);
-	assert.equal(res.ownerError.kind, "name_conflict");
-	assert.equal(res.ownerError.retryable, true, "as every kind but invalid_params, usage, bad_request (docs/engine-protocol.md)");
-	assert.match(res.ownerError.message, /elsewhere/);
+test("a finished terminal of the name in another folder is never removed: a new task fails to start", async () => {
 	const ID = "20261207-new-task";
 	setTerm(`a-${ID}`, ended(`${T}/elsewhere`));
 	const r = out(await call("task_start", { title: "新任務", brief: "b", id: ID }));
 	assert.match(r, /啟動助理失敗/);
 	assert.equal(did("rm").length, 0);
-	assert.equal(did("run").length, 2, "one run each, no second");
-	assert.equal(term("owner-shop").state, "finished");
+	assert.equal(did("run").length, 1, "one run, no second");
 	assert.equal(term(`a-${ID}`).cwd, `${T}/elsewhere`);
 	assert.equal(ledger().filter((e) => e.type === "agent-restart").length, 0);
 });
@@ -322,21 +294,10 @@ test("a new task is never restarted, even when a finished terminal in its folder
 test("spawn_pending (its first start timed out, it may still be starting) is not ended: not removed, not restarted", async () => {
 	setTerm("owner-shop", { cwd: SHOP, state: "finished", reason: "spawn_pending" });
 	await assert.rejects(call("owner_dispatch", { project: "shop", request: "x" }), (e) => e.message.includes("start_failed") && e.message.includes("spawn_pending"));
-	const res = await dispatch({ project: "shop", task: false, key: "k-restart-0004", text: "x" }, "fp");
-	assert.equal(res.owner, null);
-	assert.match(res.ownerError.message, /spawn_pending/);
 	await assert.rejects(call("agent_send", { name: "owner-shop", text: "hi" }), (e) => !e.message.includes("已經結束"));
 	assert.equal(did("rm").length, 0);
-	assert.equal(did("run").length, 1, "only the engine's first run");
+	assert.equal(did("run").length, 0, "nothing started");
 	assert.equal(term("owner-shop").reason, "spawn_pending");
-});
-
-test("engine dispatch: hc not answering the run is not followed by a look or a restart", async () => {
-	setTerm("owner-shop", ended(SHOP));
-	writeFileSync(`${T}/runhang`, "");
-	const res = await dispatch({ project: "shop", task: false, key: "k-restart-0005", text: "x" }, "fp");
-	assert.equal(res.ownerError.kind, "unavailable");
-	assert.deepEqual(calls().map((c) => c[0]), ["send", "run"]);
 });
 
 test("task_start: a finished admin is restarted only after the person confirms, asked only once it is seen finished", async () => {

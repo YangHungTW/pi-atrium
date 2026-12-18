@@ -6,23 +6,18 @@
  * Read-only and synchronous, like the rest of engine status: it reads <flow>/state.json and the committed
  * part of <flow>/events.jsonl (flow-store.ts), and the ledger. No pi imports: bin/pi-atrium runs it.
  *
- * A source for an answer by the person: the same askId and choice either in the ledger, written by the
- * confirm dialog of a pi session (ASK_DIALOG), or in <DATA>/engine-decisions, written by a token-checked
- * command of the engine interface (lib/engine-decisions.ts). The core does not check who answers, so an
- * answer with neither was written by something else, and is shown as blocked. An `engine-decision` record in
- * the ledger is a record only, never a source: the ledger can be written in the sandbox, engine-decisions not.
+ * A source for an answer by the person: the same askId and choice in the ledger, written by the confirm
+ * dialog of a pi session (ASK_DIALOG). The core does not check who answers, so an answer without one was
+ * written by something else, and is shown as blocked.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Ask, Choice, ConfirmKind, Subject } from "../../packages/provenflow/src/types.ts";
 import { LEDGER_DIR, STATE_DIR } from "./common.ts";
-import { sourceKey, sources as engineSources } from "./engine-decisions.ts";
 import { flowDir } from "./flow-store.ts";
 
 /** The ledger record a pi session's confirm dialog writes when the person answers in it. */
 export const ASK_DIALOG = "ask-dialog";
-/** The ledger record a token-checked engine command writes when it answers an ask (S4b b6): a record, not a source. */
-export const ENGINE_DECISION = "engine-decision";
 /**
  * When pi-atrium started to record a source for every answer (written once, at a session start): answers
  * from before it were given without one and are not checked. Absent: every answer is checked.
@@ -148,9 +143,12 @@ function personAnswers(dir: string): UnsourcedAnswer[] {
 	return out;
 }
 
-/** askId and choice of every source: the dialogs' in the ledger, the engine interface's in engine-decisions. */
+/** How an answer's askId and choice are kept as one key. */
+const sourceKey = (askId: unknown, choice: unknown) => JSON.stringify([askId, choice]);
+
+/** askId and choice of every source: the dialogs' in the ledger. */
 function answerSources(): Set<string> {
-	const out = engineSources();
+	const out = new Set<string>();
 	if (!existsSync(LEDGER_DIR)) return out;
 	for (const f of readdirSync(LEDGER_DIR).filter((f) => f.endsWith(".jsonl"))) {
 		for (const line of readFileSync(join(LEDGER_DIR, f), "utf8").split("\n")) {
@@ -164,11 +162,6 @@ function answerSources(): Set<string> {
 		}
 	}
 	return out;
-}
-
-/** Whether the engine interface gave this answer: a source in engine-decisions (the ledger does not count). */
-export function hasSource(askId: string, choice: string | null): boolean {
-	return engineSources().has(sourceKey(askId, choice));
 }
 
 /** Where each process that waits on an ask says so: <askId>.<pid> (lib/ask-bridge.ts). */
