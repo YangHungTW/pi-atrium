@@ -10,13 +10,14 @@
  * It runs with your credentials, so each file runs only after you approve that exact file; any change asks again.
  * Tokens live in ~/.pi/atrium-credentials.env and are read by the provider itself, never by the model.
  */
+import { awayHint, awayNow, deferAsk } from "./away.ts";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { appendLedger, PLUGINS_DIR, QUICK_CMD_MS, STATE_DIR } from "./common.ts";
+import { appendLedger, PLUGINS_DIR, QUICK_CMD_MS, STATE_DIR, getRole } from "./common.ts";
 
 export const BUILTIN_PROVIDERS = ["github", "gitlab", "bitbucket", "bitbucket-dc"] as const;
 const BUILTIN_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "plugins", "pr");
@@ -98,6 +99,11 @@ async function approvePlugin(p: Provider, ctx: ExtensionContext | undefined): Pr
 	const approvals = loadApprovals();
 	if (approvals[p.file] === fp) return true;
 	if (!ctx?.hasUI) return `PR 外掛 ${p.file} 還沒經過使用者核准，或內容有變。請在互動模式執行，讓使用者核准。`;
+	// away mode (lib/away.ts): nobody to approve it now
+	if (awayNow()) {
+		deferAsk({ who: getRole(), ...(process.env.HC_TERMINAL_ID ? { terminal: process.env.HC_TERMINAL_ID } : {}), kind: "plugin", title: "PR 外掛要先核准才能執行", detail: p.file });
+		return `PR 外掛 ${p.file} 還沒經過使用者核准，或內容有變。${awayHint().trim()}`;
+	}
 	const preview = content.toString("utf8").split("\n").slice(0, 40).join("\n");
 	const ok = await ctx.ui.confirm(
 		approvals[p.file] ? "PR 外掛的內容有變更，要允許執行嗎？" : "第一次執行這個 PR 外掛，要允許嗎？",

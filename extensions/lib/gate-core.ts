@@ -57,6 +57,7 @@
  * Not set outside a git checkout or when the base ref is unknown. A reused result is of the same commit; the base
  * may have moved since, which the age limit bounds.
  */
+import { awayHint } from "./away.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -227,7 +228,7 @@ async function approved(
 		rememberCommands(scoped(key), cfg.commands); // for this requirement, as its plan approved them
 		return true;
 	}
-	if (!asked.shown) return `${what}指令（${key}）還沒經過使用者核准，或內容有變。請在互動模式執行，讓使用者核准。`;
+	if (!asked.shown) return `${what}指令（${key}）還沒經過使用者核准，或內容有變。請在互動模式執行，讓使用者核准。${awayHint()}`;
 	const ok = asked.ok;
 	appendLedger({ type: "gate-approval", file: key, decision: ok ? "approved" : "denied", commands: cfg.commands });
 	if (!ok) return `使用者未核准${what}指令：${key}`;

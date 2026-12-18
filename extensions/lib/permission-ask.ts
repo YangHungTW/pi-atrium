@@ -15,12 +15,14 @@
  * The ask is this process's while it waits (ask-owners): when the process dies, withdrawOrphanAsks withdraws it.
  * The person can also answer from the dispatcher's pane (/asks, lib/ask-relay.ts): that presses the keys in this
  * pane's dialog, which still decides alone; parsePermissionAsk reads back what askPermission stored.
+ * Away mode (lib/away.ts): no dialog and no ask in the store: refused, and kept for the person's return.
  */
 import { basename } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Subject } from "../../packages/provenflow/src/types.ts";
 import { confirmVia } from "./ask-bridge.ts";
 import { PERMISSION } from "./ask-view.ts";
+import { awayNow, deferAsk } from "./away.ts";
 import { displayName, withTerminal } from "./agent-names.ts";
 import { listReqs } from "./board-store.ts";
 import { agentName, getRole, ownerOf, realPath, slug, TASKS_PROJECT } from "./common.ts";
@@ -66,6 +68,11 @@ export async function askPermission(ctx: ExtensionContext, title: string, detail
 	const dialog = { blockedKind: "permission" } as const;
 	const who = asker(ctx.cwd);
 	const label = askerLabel(who);
+	// away mode (lib/away.ts): nobody to ask, so no dialog and no open ask (/asks would press keys in no dialog); kept for the person's return
+	if (awayNow()) {
+		deferAsk({ who: label, ...(process.env.HC_TERMINAL_ID ? { terminal: process.env.HC_TERMINAL_ID } : {}), kind: PERMISSION, rule, cwd: ctx.cwd, ...(who.subject?.project ? { project: who.subject.project } : {}), ...(who.subject?.req ? { req: who.subject.req } : {}), title, detail });
+		return false;
+	}
 	const res = await confirmVia(ctx, title, detail, {
 		kind: PERMISSION,
 		...(who.subject ? { subject: who.subject } : {}),

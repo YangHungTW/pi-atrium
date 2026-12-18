@@ -300,6 +300,7 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 指令：
 - `/status`：第一行是「等你驗證：N」，接著列出等你處理的事（等驗證的 PR、過期的實驗、等你收下的任務、待確認的計畫、卡住而需要你決定或去按權限確認的事），然後另外一組「在等其他需求，不需要你處理」（寫出等的是哪個需求、它現在的階段），再列出整個看板；加 `all` 會包含已結束的
 - `/asks`：在總管的 pane 回答 agent 的權限確認（兩筆以上先列出全部，可依序處理或直接選一筆；每筆再單獨顯示，選同意、拒絕或略過；程式替你到那個終端按鍵），見〈確認閘會攔什麼〉
+- `/away on`、`/away off`、`/away`：離開模式，你不在的時候用（睡覺、出門），見〈離開模式〉
 - `/board`：總管和負責人可用，翻看進行中的需求（負責人只看自己專案的），選一筆按 enter 看它的合約（REQ.md）和 worktree 裡的報告（SUMMARY.md、REVIEW.md、VERIFY.md；任務看 RESULT.md）
 - `/agents`：總管和負責人可用，翻看在跑的 agent 和狀態（負責人只看自己需求的和自己的研究員），選一個按 enter 看它終端最後 300 行輸出，不用切過去
 - `/handover`：換人。這個 agent 先寫一份交接摘要，然後在**同一個終端**開新的 session：重新讀 `atrium.env`（所以換模型會生效）、載入新安裝的程式、context 從零開始，新的 session 第一件事是讀交接檔。它啟動的其他 agent 不受影響，herdr 裡的名字也不變。`/handover all`：所有執行中的 agent 都換，各自閒下來時才換，正在做事或在等權限確認的做完才換；`/handover <終端編號>`（`/agents` 或 `hc ls` 看得到，例如 `t3p`）：只換那一個。每個角色都能用。見〈更新執行中的 agent〉
@@ -309,6 +310,28 @@ export PI_ADMIN_MODEL='anthropic/claude-opus-4-6'
 - 終端機的 `pi-atrium`：給 atrium 等前端讀的引擎介面（`pi-atrium status`、`board`、`req get`、`events --follow`，輸出 JSON），見 [docs/engine-protocol.md](docs/engine-protocol.md)
 
 每週看一次 `/metrics`。回退率偏高，就先補檢查、把 PR 切小，再加量；等你決策的時間偏長，就先清掉 `/status` 上的項目，再開新需求。
+
+### 離開模式
+
+你不在的時候，agent 不該停在等你的視窗上。在總管的 pane 輸入 `/away on`，回來時輸入 `/away off`；單獨的 `/away` 顯示狀態。這是你自己輸入的指令，不是工具：任何模型（包括總管）都不能替你開或關。只有總管有，總管關閉或引擎模式時沒有。
+
+開著的時候：
+
+- **不會代你核准任何事。** 離開模式只會擋下和留著。
+- **權限確認不跳視窗**：需要你確認的指令或寫入直接擋下，agent 會被告知「這不是拒絕，只是沒有人能核准」，先做不需要它的部分；真的非它不可才把需求或任務標成卡住。管理員的每一步核准、專案記憶的寫入、PR 外掛的核准也一樣。
+- **流程的確認留著**：開 prod PR、有風險的關卡指令、改過的閘門指令，跟沒有互動介面時一樣不會執行，確認留在紀錄裡等你。依政策通過的（計畫核准過的 staging PR）照常進行。
+- **要給你的回報先存起來**，不會叫醒總管；只是進度的回報本來就不另外通知。給負責人的回報照常送。
+- 已經開著的確認視窗不受影響，離開前可以先用 `/asks` 處理。
+- 總管的 pane 不受影響：你在那裡輸入的指令和它跳的確認照舊。你自己開的 pi（solo）也照舊問你。
+- 狀態列顯示「離開模式 · 開始時間」；離開模式還開著時啟動總管會提醒你。
+
+回來（`/away off`）：
+
+- 總管收到一份清單（`<atrium-away>`）：離開期間擋下的每個確認（哪個需求、誰、想做什麼；同一個動作試了幾次只列一次）和存起來的回報，由它整理後告訴你。
+- 每個被擋下過的 agent 會收到通知，可以照原本的做法再試一次；這時會照常跳確認，用 `/asks` 處理。
+
+紀錄在 ledger：`away`（開、關）、`away-deferred`（每個擋下的確認）、`away-back`（通知 agent）。狀態在 `<資料夾>/atrium-state/away.json`，擋下的確認在同一個資料夾的 `away-deferred.jsonl`。
+
 
 ### 不屬於任何專案的事
 
@@ -902,6 +925,7 @@ npm run lint:sh    # 需要 shellcheck
 | `routine` | worktree 裡的日常動作不問：`rm -r` 在 worktree 裡、`RAILS_ENV=test` 的 `db:` 任務、`curl` 打本機或 compose 服務、docker 的 `--env-file .env` 直接放行（ledger 記 `auto-allowed`、`by: "context"`）；超出的寫法（`rm -rf .`、`..`、指向外面的連結、`cd`、沒寫環境、`DATABASE_URL`、SQL、外部網址、`--resolve`、proxy、`cat .env`…）照舊問；主 checkout 沒有這個放行；`allowCommands` 的比對（`*` 蓋不到接在後面的指令）、要先核准整份清單、改了再問、蓋不掉 `git push`；全域的 `allowCommands`（`atrium.json`）：蓋不掉機密檔和專案清單蓋不掉的、預設清單每條都有理由、都會被問、沒有 `*`，沒核准時照舊擋、核准後放行並記 `by: "global-allow"`、清單改了再問；`req_worktree` 依 `worktreeFiles` 複製 `.env`、連結 `node_modules`，不放追蹤中的檔案、連到主 checkout 外的檔案、已經有的檔案 |
 | `bypass-fix` | 讓規則看錯指令的寫法照問或擋下：`rm -r` 目標的 brace expansion（`.pi-task/tmp/{..,a}/{..,a}/y`）和以 `.` 開頭的萬用字元、註解裡的引號（`grep foo f #'⏎rm -rf ~⏎#'`）、here-document、`$'…'`、反斜線換行、extglob 都不再被當成 worktree 裡的日常動作；`"rm" -rf`、`{rm,-rf,~}`、`rm ~ -rf`、`$'\x72m' -rf` 會問；`\r`、NBSP 直接擋（`odd-blank`）而不是無限遞迴；`allowCommands` 的 `*` 蓋不到 `#`、引號、反斜線、大括號；跟 `git archive origin/main` 的舊版逐條比較，沒有任何指令變成少問 |
 | `ask-relax` | 使用者核准的誤判不再問：檔名或只當文字的參數裡的 ssh（`hc-remote`）；反例照問（`ssh host`、`env ssh`、`xargs ssh`、`bash -c 'ssh …'`、`ssh $H`、`rg --pre ssh`、`git grep -O`、`man -P`、`./grep`、`git log --output=x.sh`、註解引號、`$[ ]`、大括號、萬用字元）；`ls ~/.ssh/…`、`test -e .env` 跟 main 一樣問；跟 `git archive origin/main` 的舊版逐條比較，只有 B4 少問，沒有指令多問 |
+| `away` | 離開模式：開著時權限確認不跳視窗、全部擋下（就算原本會被同意）並留下是誰、哪個終端、哪條規則、哪個需求和完整指令，不在 `flow/` 開確認；訊息說明不是拒絕、各角色該怎麼回報；deny 規則照舊；流程的確認留著不執行、依政策通過的照常；總管自己的 pane、solo 和引擎模式不受影響；要給使用者的回報存進 outbox、總管那一輪不取走，給負責人的照常；`/away off` 把擋下的確認和回報合成一則訊息交給總管、通知每個被擋下的 agent 一次、給負責人的回報留給下一輪；清單最多列 20 筆；`/away` 只有總管有、總管關閉時沒有 |
 | `permission-asks` | 權限確認也記進 `flow/`：視窗等著時是一筆開著的 `permission` 確認（規則、agent、終端、位置、完整指令、所屬需求、ask-owners），視窗本身和 ledger 照舊；回答後結束、發問的 pi 不在了就撤回；總管那一輪每筆只通知一次，`/status`、`board` 列在最前面，長指令註明還有幾個字元；直接寫進 `flow/` 的同意不算數（非引擎模式不讀、引擎模式改回自己的視窗決定），有 `engine-decisions/` 來源的才放行；沒有互動介面、`flow/` 寫不進去、deny 規則都照舊 |
 | `ask-relay` | 總管的 `/asks`：用假的 `hc` 和假的視窗，同意只在發問的終端按一次 `enter`、拒絕先按 `j` 看到箭頭在 No 才按 `enter`、略過和 esc 什麼都不按；兩筆以上先列出全部（每筆附指令），選一筆就只處理那一筆、esc 一筆都不處理；每一項檢查不成立（`ask-open`、`terminal`、`blocked-permission`、`owner-pid`、`owner-alive`、`ambiguous`、`pane`、`selection`、`hc`、`remote`、`admin`、`too-fast`）都不按 `enter`、說出是哪一項並記進 ledger；按了之後紀錄不相符或等不到都明確警告、不再按；沒有在等的確認時照實說；其他角色、總管關閉、引擎模式都沒有這個指令；任何角色註冊的工具都沒有多出來，`hc keys` 只有這一處會執行 |
 | `orphans` | 測試不留下孤兒程序：跑一個只有假 lane 的縮小版 `test/run.sh`（`PIKIT_RUN_LANES`，不安裝；兩條 lane 各留下子程序、不理 TERM 的 shell 和 sleep），送 TERM 後 3 秒內 lane 的程序都不在，接著它自己的 process group 也全部結束（每 100 ms 看一次，等事件、不等固定秒數）、exit 143、暫存資料夾刪掉；啟動它的程序被殺掉時（像 alarm 殺掉 npm）也一樣。只看、只送訊號給測試自己開的 group |

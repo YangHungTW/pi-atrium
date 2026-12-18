@@ -23,8 +23,8 @@ export interface OutboxEntry {
 	/** The address the report was meant for; absent when no dispatcher was known. */
 	to?: string;
 	text: string;
-	/** no-dispatcher: no dispatcher address on file; send-failed: hc send failed or did not run. */
-	why: "no-dispatcher" | "send-failed";
+	/** no-dispatcher: no dispatcher address on file; send-failed: hc send failed or did not run; away: the person is away (lib/away.ts), kept until they are back. */
+	why: "no-dispatcher" | "send-failed" | "away";
 	/** Who wrote it: the sender's herdr terminal, when it runs in herdr. */
 	from?: string;
 	/** The sender's display name ("worker - Mina · add-cart (t3p)", lib/agent-names.ts), when its session set one. */
@@ -101,6 +101,20 @@ export function takeOutbox(file = OUTBOX_FILE): OutboxEntry[] {
 	return out.sort((a, b) => a.ts.localeCompare(b.ts));
 }
 
+/**
+ * Put taken reports back as they are (their time and sender kept), for a later take: what is for the person
+ * while they are away (lib/away.ts). Never throws: what cannot be kept is in the ledger.
+ */
+export function keepOutbox(entries: OutboxEntry[], file = OUTBOX_FILE): void {
+	if (!entries.length) return;
+	try {
+		mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+		appendFileSync(file, entries.map((e) => `${JSON.stringify(e)}\n`).join(""), { mode: 0o600 });
+	} catch (e) {
+		for (const lost of entries) appendLedger({ type: "report-lost", why: lost.why, error: (e as Error).message, text: lost.text.slice(0, 200) });
+	}
+}
+
 type Exec = (cmd: string, args: string[], opts: { timeout: number }) => Promise<{ code: number }>;
 
 /**
@@ -173,7 +187,7 @@ export function outboxMessage(entries: OutboxEntry[], max = OUTBOX_SHOWN): strin
 	if (entries.length > shown.length) lines.unshift(`- （還有 ${entries.length - shown.length} 則更早的回報沒列出，在 ledger 裡 type 為 report-queued；需要時用 board 看最新狀態）`);
 	return [
 		`<atrium-outbox count="${entries.length}">`,
-		"這些回報當時沒送到你這裡（你沒在跑，或 hc send 失敗），現在補上。請照常轉告使用者，已經處理過的就略過：",
+		"這些回報當時沒送到你這裡（你沒在跑、hc send 失敗，或使用者不在），現在補上。請照常轉告使用者，已經處理過的就略過：",
 		...lines,
 		"</atrium-outbox>",
 	].join("\n");

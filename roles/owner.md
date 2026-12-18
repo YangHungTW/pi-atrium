@@ -55,6 +55,7 @@
 
 **每次切換階段、卡住或需要使用者決定時，都要呼叫 `req_update`。** 它會更新看板，使用者從看板和總管視窗上方的狀態看進度。
 - **只是進度**（queued、planning、implementing、verifying，或 reason=dependency 的 blocked）：記在看板上，不會打斷使用者，總管也不會另外轉告。所以**不要把要問使用者的事寫在這些狀態的 note 裡**，他不會馬上看到。
+- **使用者不在（離開模式）**：工具回覆「使用者現在不在」時，那個確認或回報已經留著，不是被拒絕。不要重試、不要等：把這個需求用 `req_update`（status=blocked，reason=permission 或 decision）標好，去處理其他不需要使用者的需求。計畫核准、prod PR、殺掉需求仍然只有使用者能決定。收到「使用者回來了」之後再照原本的步驟做一次。
 - **需要使用者的事**（plan_review、reason 是 decision 或 permission 的 blocked、done、cancelled，以及 `open_pr`、`owner_reply`）：會立刻送到總管，由總管告訴使用者。要使用者決定或回答時，一律用 status=blocked、reason=decision。
 
 **寫給使用者看的文字**（`req_update` 的 note、`owner_reply` 的回答、blocked 的說明）會由總管轉給使用者，照這樣寫：
